@@ -1,0 +1,220 @@
+import type { ColourSet, Marking, Net, Place, Token } from "@petrus/petri-net";
+import { placeId, transitionId } from "@petrus/petri-net";
+import type { Handler, HandlerTransition, Signal } from "@petrus/runtime";
+import type { Static, TSchema } from "typebox";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+import { nextReplyNumber, tail, withReply } from "./document.ts";
+
+/**
+ * The cycle of a chat in one Markdown file. A save of the file starts a cycle: `read` takes the message at the end
+ * of the file, `answer` gives it to the assistant, and `publish` writes the reply into the file. The one token that
+ * starts on `idle` moves through the cycle and comes back, so one cycle runs at a time and the reads and writes of
+ * the file by the handlers never overlap: `idle + read:busy + messages + answer:busy + replies + publish:busy = 1`
+ * at every commit.
+ */
+
+/**
+ * The number of a block of the document: at most 15 digits, as a marker can carry. A file whose highest block has
+ * the last number leaves none for a reply, so the result of `read` does not fit and no message goes on.
+ */
+const number = Type.Integer({ minimum: 1, maximum: 999_999_999_999_999 });
+
+/** A message read from the file, and the number of the block for its reply. */
+const Message = Type.Object({ n: number, text: Type.String() }, { additionalProperties: false });
+
+/** A reply to publish: `Reply` of the document. */
+const Reply = Type.Object(
+	{ n: number, question: Type.String(), answer: Type.String() },
+	{ additionalProperties: false },
+);
+
+/** A TypeBox schema becomes a colour set through `Value.Check`, so petri-net needs no schema library. */
+function colourSet(name: string, schema: TSchema): ColourSet {
+	return { name, contains: (token) => Value.Check(schema, token) };
+}
+
+const save: ColourSet = { name: "Save", contains: (token) => token === "save" };
+const turn: ColourSet = { name: "Turn", contains: (token) => token === "turn" };
+/** The value of a result that says nothing more than its variant. */
+const unit: ColourSet = { name: "Unit", contains: (token) => token === null };
+const message = colourSet("Message", Message);
+const reply = colourSet("Reply", Reply);
+
+/** One token for each "the file was saved". A save says only that the file may hold a message. */
+const saves: Place = { id: placeId("saves"), colourSet: save };
+/** The one token of the cycle, here while no cycle runs. */
+export const idle: Place = { id: placeId("idle"), colourSet: turn };
+export const messages: Place = { id: placeId("messages"), colourSet: message };
+export const replies: Place = { id: placeId("replies"), colourSet: reply };
+
+/** Reads the file after a save. It holds the cycle's token, so no other handler reads or writes the file meanwhile. */
+export const read: HandlerTransition<"save" | "turn"> = {
+	id: transitionId("read"),
+	variables: { save, turn },
+	guard: () => true,
+	inputs: [
+		{ place: saves, variables: ["save"] },
+		{ place: idle, variables: ["turn"] },
+	],
+	variants: {
+		message: { value: message, outputs: [{ place: messages, expression: (_binding, value) => [value] }] },
+		nothing: { value: unit, outputs: [{ place: idle, expression: ({ turn: token }) => [token] }] },
+	},
+};
+
+/** Gives a message to the assistant and waits for the end. Both variants give a reply to publish. */
+export const answer: HandlerTransition<"message"> = {
+	id: transitionId("answer"),
+	variables: { message },
+	guard: () => true,
+	inputs: [{ place: messages, variables: ["message"] }],
+	variants: {
+		answered: { value: reply, outputs: [{ place: replies, expression: (_binding, value) => [value] }] },
+		unanswered: { value: reply, outputs: [{ place: replies, expression: (_binding, value) => [value] }] },
+	},
+};
+
+/**
+ * Writes a reply into the file. Its end gives the cycle's token back, and one save: the write is a save of the
+ * file, so the next cycle reads what the user wrote while this one ran.
+ */
+export const publish: HandlerTransition<"reply"> = {
+	id: transitionId("publish"),
+	variables: { reply },
+	guard: () => true,
+	inputs: [{ place: replies, variables: ["reply"] }],
+	variants: {
+		published: {
+			value: unit,
+			outputs: [
+				{ place: idle, expression: () => ["turn"] },
+				{ place: saves, expression: () => ["save"] },
+			],
+		},
+	},
+};
+
+/** The net without its handler transitions; the runtime adds them from `markdownChatHandlers`. */
+export const markdownChat: Net = { places: [saves, idle, messages, replies], transitions: [] };
+
+/** The token of the cycle on `idle`. The host enqueues it once for a net instance. */
+export const initialMarking: Marking = { [idle.id]: ["turn"] };
+
+/** The tokens of one "the file was saved", for the host to enqueue. */
+export const saved: Marking = { [saves.id]: ["save"] };
+
+/**
+ * The chat file outside the net. The user can change it at any time, also between a read and a write. A `Version`
+ * names one state of the file's content: the net only hands it from a read back to a write.
+ */
+export type ChatFile<Version> = {
+	/** The text of the file and the version of that text. A missing file reads as the empty text. */
+	readonly read: () => Promise<{ readonly text: string; readonly version: Version }>;
+	/**
+	 * Writes `text`, which was computed from the text at `version`. When the file changed since that read, it writes
+	 * nothing and answers `changed`, so a write never removes what the user saved meanwhile.
+	 */
+	readonly write: (text: string, version: Version) => Promise<"written" | "changed">;
+};
+
+/**
+ * How a message to the assistant ended. `unanswered` is final: the same request can get no answer later. Its
+ * `reason` is a short name, such as `model_error`; `detail` is what more is known, such as the text of the error.
+ */
+type AssistantEnd =
+	| { readonly status: "answered"; readonly text: string }
+	| { readonly status: "unanswered"; readonly reason: string; readonly detail: string | undefined };
+
+/**
+ * The assistant outside the net. The request id names the message, so a second call with the same id, as after a
+ * crash, waits for the end of the first and asks nothing again. The call stops waiting when `signal` aborts.
+ */
+export type Assistant = {
+	readonly ask: (message: string, requestId: string, signal: Signal) => Promise<AssistantEnd>;
+};
+
+/**
+ * A message that got no answer, for the host to show. The file gets only a note with the reason, and the token of
+ * the reply holds only that note: the detail can be long, and nothing in the net reads it.
+ */
+export type Unanswered = {
+	/** The number of the block that holds the note. */
+	readonly n: number;
+	readonly reason: string;
+	readonly detail: string | undefined;
+};
+
+/** The token as a value of the schema. Its colour set has checked it, so another value is a bug in the net. */
+function valueOf<S extends TSchema>(schema: S, token: Token): Static<S> {
+	if (!Value.Check(schema, token)) {
+		throw new TypeError(`${JSON.stringify(token)} does not fit its colour set`);
+	}
+	return token;
+}
+
+/** The answer written for a message that got none, so the file shows the failure and the user can ask again. */
+function unansweredNote(reason: string): string {
+	return `The assistant did not answer this message (${reason}). Write the message again to ask again.`;
+}
+
+/** The user can save while `publish` works. Past this many changed files in a row the handler throws, and the runtime runs it again. */
+const publishAttempts = 3;
+
+/**
+ * Puts the reply into the file. A file that has the reply stays as it is: that is a second run after a crash. When
+ * the file changed between the read and the write, it reads again, so the reply goes into the newest text.
+ */
+async function publishReply<Version>(file: ChatFile<Version>, written: Static<typeof Reply>): Promise<void> {
+	for (let attempt = 0; attempt < publishAttempts; attempt += 1) {
+		const { text, version } = await file.read();
+		const next = withReply(text, written);
+		if (next === text || (await file.write(next, version)) === "written") {
+			return;
+		}
+	}
+	throw new Error(
+		`The file changed during each of ${String(publishAttempts)} attempts to write reply ${String(written.n)}.`,
+	);
+}
+
+/**
+ * The handlers of the three transitions, over the chat file and the assistant. `onUnanswered` gets each message
+ * that the assistant did not answer, once for each run of the handler: a run again after a crash calls it again.
+ */
+export function markdownChatHandlers<Version>(
+	file: ChatFile<Version>,
+	assistant: Assistant,
+	onUnanswered: (unanswered: Unanswered) => void,
+): readonly Handler[] {
+	const reader: Handler<"save" | "turn"> = {
+		transition: read,
+		run: async () => {
+			const { text } = await file.read();
+			const next = tail(text);
+			return next === ""
+				? { variant: "nothing", value: null }
+				: { variant: "message", value: { n: nextReplyNumber(text), text: next } };
+		},
+	};
+	const answerer: Handler<"message"> = {
+		transition: answer,
+		run: async (binding, { operationId, signal }) => {
+			const { n, text } = valueOf(Message, binding.message);
+			const end = await assistant.ask(text, operationId, signal);
+			if (end.status === "unanswered") {
+				onUnanswered({ n, reason: end.reason, detail: end.detail });
+				return { variant: "unanswered", value: { n, question: text, answer: unansweredNote(end.reason) } };
+			}
+			return { variant: "answered", value: { n, question: text, answer: end.text } };
+		},
+	};
+	const publisher: Handler<"reply"> = {
+		transition: publish,
+		run: async (binding) => {
+			await publishReply(file, valueOf(Reply, binding.reply));
+			return { variant: "published", value: null };
+		},
+	};
+	return [reader, answerer, publisher];
+}

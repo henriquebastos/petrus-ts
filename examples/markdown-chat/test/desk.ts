@@ -1,0 +1,251 @@
+import type { Context } from "@earendil-works/chord";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { CommitPublication, Conversation, SessionEnd } from "@earendil-works/pi-durable";
+import { createRegistry, Harness, MemoryStorage, SessionFailed } from "@earendil-works/pi-durable";
+import { definitionOrder } from "@petrus/petri-net";
+import { createRuntime } from "@petrus/runtime";
+import { Type } from "typebox";
+import { Value } from "typebox/value";
+import { durableAssistant } from "../src/durable-assistant.ts";
+import type { ChatFile, Unanswered } from "../src/net.ts";
+import { initialMarking, markdownChat, markdownChatHandlers, saved } from "../src/net.ts";
+import type { FauxModel } from "./faux-model.ts";
+
+/** The context of every Durable call in the tests. */
+export const context: Context = BACKGROUND_CONTEXT;
+
+/** The error of a process that died. */
+class Crashed extends Error {
+	override readonly name = "Crashed";
+}
+
+/**
+ * The error of a storage that got more commits than any test needs: the cycle of the net does not end, for example
+ * because one message is answered again and again. Such a run never waits on a timer, so Vitest's timeout cannot
+ * stop it; the budget and `flushLimit` make it fail at once.
+ */
+class Runaway extends Error {
+	override readonly name = "Runaway";
+}
+
+/** The longest run of the tests makes about 70 commits on one desk; a turn of the chat makes 11 to 13. */
+const commitBudget = 200;
+
+/** One process of the host: a new Harness, the net instance in its root conversation, and the handlers over the file. */
+export type Process = {
+	readonly conversation: Conversation;
+	/** Enqueues the first token of the cycle, as the host does at each start. */
+	readonly start: () => Promise<void>;
+	/** Enqueues one "the file was saved" under the request id `save:<name>`. */
+	readonly saved: (name: string) => Promise<void>;
+	/** The transitions that fired in the net instance, in the order of its log. A handler's end is `<transition>:<variant>`. */
+	readonly fired: () => Promise<readonly string[]>;
+	/** Runs the tasks until no task is left. It rejects with `Crashed` when the process died. */
+	readonly settle: () => Promise<void>;
+	readonly close: () => Promise<void>;
+};
+
+/** The number of tokens on each place that holds one, by the id of the place. */
+export type PlaceCounts = Readonly<Record<string, number>>;
+
+/** Durable storage in memory that outlives a process, the marking of each commit that landed, and what was reported. */
+export type Desk = {
+	/** A new process. It dies at its storage commit `crashAt` (counted from 0): that commit and every later one fail. */
+	readonly open: (file: ChatFile<number>, model: FauxModel, crashAt?: number) => Promise<Process>;
+	/** The marking of the net instance after each of its commits that landed, as the number of tokens on each place. */
+	readonly history: () => readonly PlaceCounts[];
+	/** The storage commits that landed, over all processes. */
+	readonly commits: () => number;
+	/** The errors that the Harnesses reported, such as a handler's throw. */
+	readonly reports: () => readonly unknown[];
+	/** The messages that the handlers gave to the host as not answered. */
+	readonly unanswered: () => readonly Unanswered[];
+};
+
+export function createDesk(): Desk {
+	const storage = new DiskStorage();
+	const reports: unknown[] = [];
+	const unanswered: Unanswered[] = [];
+	const history: PlaceCounts[] = [];
+	let time = 0;
+	const clock = { now: () => time };
+	return {
+		open: async (file, model, crashAt = Number.POSITIVE_INFINITY) => {
+			const bound = Promise.withResolvers<Conversation>();
+			const runtime = createRuntime({
+				name: "markdown-chat",
+				net: markdownChat,
+				policy: definitionOrder,
+				clock,
+				handlers: markdownChatHandlers(file, durableAssistant(bound.promise), (message) =>
+					unanswered.push(message),
+				),
+				retryDelayMs: 0,
+			});
+			const registry = createRegistry();
+			registry.install(runtime.extension);
+			storage.commitsLeft = crashAt;
+			const harness = await Harness.open(
+				storage,
+				{
+					models: model.models,
+					registry,
+					now: clock.now,
+					// The desk wakes every sleep itself (see `settled`), so the Harness arms no timer of its own.
+					onWake: () => undefined,
+					onReport: (error) => reports.push(error),
+				},
+				context,
+			);
+			harness.subscribeCommits((publication) => history.push(...markingsIn(publication)));
+			const conversation = await harness
+				.root(context, { agent: { model: model.ref } })
+				.catch(async (error: unknown) => {
+					await harness.close(context);
+					throw error;
+				});
+			bound.resolve(conversation);
+			const instance = runtime.instance(harness, conversation.id);
+			return {
+				conversation,
+				fired: async () => {
+					const { log } = await instance.state(context);
+					return log.flatMap((entry) => (entry.kind === "occurrence" ? [String(entry.transition)] : []));
+				},
+				start: async () => {
+					await instance.enqueue({ requestId: "start", tokens: initialMarking }, context);
+				},
+				saved: async (name) => {
+					await instance.enqueue({ requestId: `save:${name}`, tokens: saved }, context);
+				},
+				settle: () =>
+					settled(harness, (at) => {
+						time = Math.max(time, at);
+					}),
+				close: () => harness.close(context),
+			};
+		},
+		history: () => history,
+		commits: () => storage.landed,
+		reports: () => reports,
+		unanswered: () => unanswered,
+	};
+}
+
+/** True for the error of a process that the desk killed, as the storage threw it or as a later call carries it. */
+export function isPlantedCrash(error: unknown): boolean {
+	return error instanceof Crashed || (error instanceof SessionFailed && error.cause instanceof Crashed);
+}
+
+/** The kind of the Durable document that holds a net instance, so the history can tell it from Durable's own. */
+const netInstanceKind = "petrus.net-instance";
+
+/** What the history reads of a stored net instance: its marking, a list of tokens for each place. */
+const StoredNetInstance = Type.Object({ marking: Type.Record(Type.String(), Type.Array(Type.Unknown())) });
+
+/** The markings of the net instances that a commit stored. */
+function markingsIn(publication: CommitPublication): readonly PlaceCounts[] {
+	return publication.changes.flatMap((change) =>
+		change.type === "document" && change.record.kind === netInstanceKind ? [placeCounts(change.value)] : [],
+	);
+}
+
+/** Another shape throws: an empty marking would let an invariant pass without checking anything. */
+function placeCounts(stored: unknown): PlaceCounts {
+	if (!Value.Check(StoredNetInstance, stored)) {
+		throw new TypeError("a stored net instance has no marking");
+	}
+	return Object.fromEntries(Object.entries(stored.marking).map(([place, tokens]) => [place, tokens.length]));
+}
+
+/**
+ * Runs the tasks until no task is left. A task that sleeps, as a generation does before it asks the model again, has
+ * a handler waiting on it, so the clock moves to the end of each sleep at once. It rejects with `Crashed` when the
+ * process dies first.
+ */
+async function settled(harness: Harness, moveClockTo: (at: number) => void): Promise<void> {
+	let ended = false;
+	const died = harness.closed.then((end) => {
+		throw endError(end);
+	});
+	died.catch(() => undefined);
+	const quiet = async (): Promise<void> => {
+		for (let flushes = 0; !ended && !rested(harness, moveClockTo); flushes += 1) {
+			if (flushes === flushLimit) {
+				throw new Runaway(
+					`the tasks did not come to rest in ${String(flushLimit)} flushes: a handler waits for ever`,
+				);
+			}
+			await flush();
+		}
+	};
+	try {
+		harness.resume();
+		await Promise.race([quiet(), died]);
+	} finally {
+		ended = true;
+	}
+}
+
+/** The longest settle of the tests takes 3 flushes. Past this limit a task is running that never ends. */
+const flushLimit = 100;
+
+/** Why a Session that ended while a test waited on it makes the wait fail. */
+function endError(end: SessionEnd): Error {
+	const error = end.reason === "failed" ? end.error : undefined;
+	if (isPlantedCrash(error)) {
+		return new Crashed("the process died");
+	}
+	const runaway = error instanceof SessionFailed ? error.cause : error;
+	return runaway instanceof Runaway
+		? runaway
+		: new Error("the Session ended while the test waited on it", { cause: end });
+}
+
+/** True when no task can run and none sleeps. It ends the earliest sleep, when there is one, by moving the clock. */
+function rested(harness: Harness, moveClockTo: (at: number) => void): boolean {
+	const { active, at } = harness.wake();
+	if (at !== undefined) {
+		moveClockTo(at);
+		harness.resume();
+		return false;
+	}
+	return !active;
+}
+
+/**
+ * Lets the Harness finish its commits and start the next work. No test arms a timer, so this runs microtask turns.
+ * A handler's result, its commit and the start of the next handler's task take about 130 turns.
+ */
+async function flush(): Promise<void> {
+	for (let turn = 0; turn < 1_000; turn += 1) {
+		await Promise.resolve();
+	}
+}
+
+/**
+ * Memory storage that outlives each process over it: its close keeps the memory for the next one. A process lets
+ * `commitsLeft` commits land, and every later commit fails as a crash.
+ */
+class DiskStorage extends MemoryStorage {
+	commitsLeft = Number.POSITIVE_INFINITY;
+	landed = 0;
+
+	override async commit(...call: Parameters<MemoryStorage["commit"]>): ReturnType<MemoryStorage["commit"]> {
+		if (this.commitsLeft <= 0) {
+			throw new Crashed("the process died");
+		}
+		if (this.landed >= commitBudget) {
+			throw new Runaway(
+				`the storage got more than ${String(commitBudget)} commits: the cycle of the net does not end`,
+			);
+		}
+		this.commitsLeft -= 1;
+		this.landed += 1;
+		return super.commit(...call);
+	}
+
+	override close(): Promise<void> {
+		return Promise.resolve();
+	}
+}

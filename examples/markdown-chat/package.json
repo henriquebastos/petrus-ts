@@ -2,5 +2,15 @@
 	"name": "@petrus/example-markdown-chat",
 	"version": "0.0.0",
 	"private": true,
-	"type": "module"
+	"type": "module",
+	"dependencies": {
+		"@earendil-works/chord": "1.4.0",
+		"@earendil-works/pi-durable": "1.4.0",
+		"@petrus/petri-net": "workspace:*",
+		"@petrus/runtime": "workspace:*",
+		"typebox": "1.3.27"
+	},
+	"devDependencies": {
+		"@earendil-works/pi-ai": "1.4.0"
+	}
 }
