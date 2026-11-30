@@ -22,9 +22,20 @@ function ownedByControl(event: KeyboardEvent): boolean {
 	return event.target instanceof Element && event.target.closest(controls) !== null;
 }
 
+/**
+ * The keys that some keyboards type only with a modifier: AltGr, which a browser on Windows reports as Ctrl and
+ * Alt together, or Option. The key that the event names decides, so these act with that modifier too.
+ */
+const typedWithAlt: ReadonlySet<string> = new Set(["[", "]", "{", "}"]);
+
+/** A chord with Meta, or with Ctrl alone, is the browser's. So is one with Alt, but for a key that Alt may type. */
+function isChord(event: KeyboardEvent): boolean {
+	if (event.metaKey) return true;
+	return event.altKey ? !typedWithAlt.has(event.key) : event.ctrlKey;
+}
+
 function actionOf(event: KeyboardEvent): KeyAction | undefined {
-	if (event.metaKey || event.ctrlKey || event.altKey) return undefined;
-	return ownedByControl(event) ? undefined : actions.get(event.key);
+	return isChord(event) || ownedByControl(event) ? undefined : actions.get(event.key);
 }
 
 /**

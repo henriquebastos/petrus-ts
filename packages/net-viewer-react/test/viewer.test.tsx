@@ -133,7 +133,6 @@ test("the keys step, jump, play and go live, and a focused form control keeps it
 	press("]", screen.getByLabelText("Host choice"));
 	fireEvent.keyDown(document.body, { key: "]", ctrlKey: true });
 	fireEvent.keyDown(document.body, { key: "]", metaKey: true });
-	fireEvent.keyDown(document.body, { key: "]", altKey: true });
 	press("x");
 	expect(position()).toBe("1 / 4");
 	press(" ", screen.getByRole("button", { name: "Next event" }));
@@ -151,6 +150,29 @@ test("the keys step, jump, play and go live, and a focused form control keeps it
 	expect(screen.getByText("LIVE")).toBeDefined();
 	press("]");
 	expect(position()).toBe("4 / 4");
+});
+
+test("a bracket key acts with Alt, and with Ctrl and Alt; Meta, Ctrl alone, and Alt with another key do not act", () => {
+	render(viewer(5));
+	const modifiers = ["", "alt", "ctrl+alt", "ctrl", "meta", "meta+alt", "meta+ctrl", "meta+ctrl+alt"];
+	// `fireEvent` gives false for an event whose default action a listener prevented, as the viewer does for its keys.
+	const taken = (key: string): readonly string[] =>
+		modifiers.filter(
+			(held) =>
+				!fireEvent.keyDown(document.body, {
+					key,
+					altKey: held.includes("alt"),
+					ctrlKey: held.includes("ctrl"),
+					metaKey: held.includes("meta"),
+				}),
+		);
+	for (const bracket of ["[", "]", "{", "}"])
+		expect([bracket, taken(bracket)]).toStrictEqual([bracket, ["", "alt", "ctrl+alt"]]);
+	for (const other of [" ", "l"]) expect([other, taken(other)]).toStrictEqual([other, [""]]);
+	press("{");
+	fireEvent.keyDown(document.body, { key: "]", altKey: true });
+	fireEvent.keyDown(document.body, { key: "]", altKey: true, ctrlKey: true });
+	expect(position()).toBe("2 / 4");
 });
 
 test("a focused text field or text area keeps its keys, Space too", () => {
