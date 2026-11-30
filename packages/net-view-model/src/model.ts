@@ -1,4 +1,12 @@
-/** A place or transition identified independently of its display name. */
+/**
+ * A place or a transition. Two keys name it, and each field of this file says which it uses:
+ * - `id` is unique in the graph (`projectNet` writes `place:<name>` and `transition:<name>`). Arcs, a layout and
+ *   a display's selection use it.
+ * - `name` is the id that the net gives the place or the transition. Markings, enabled bindings and the `label`
+ *   of an occurrence use it, as the runtime's log does.
+ *
+ * `detail` is the name of a place's colour set, or the variables of a transition.
+ */
 export type ViewNode = {
 	readonly id: string;
 	readonly kind: "place" | "transition";
@@ -6,7 +14,7 @@ export type ViewNode = {
 	readonly detail: string;
 };
 
-/** One directed arc. Parallel arcs have different IDs. */
+/** One directed arc. `source` and `target` are ids of nodes, and `label` is the inscription. Parallel arcs have different ids. */
 export type ViewArc = {
 	readonly id: string;
 	readonly source: string;
@@ -20,19 +28,30 @@ export type NetGraph = { readonly nodes: readonly ViewNode[]; readonly arcs: rea
 /** A canvas coordinate. */
 export type Point = { readonly x: number; readonly y: number };
 
-/** Layout data is independent of topology and execution. Arc routes contain directed points. */
+/**
+ * Layout data is independent of topology and execution. `positions` is keyed by the id of a node; `routes` and
+ * `labels` are keyed by the id of an arc. A route holds the points of its arc from the source to the target.
+ */
 export type NetLayout = {
 	readonly positions: Readonly<Record<string, Point>>;
 	readonly routes: Readonly<Record<string, readonly Point[]>>;
 	readonly labels: Readonly<Record<string, Point>>;
 };
 
-/** Token values are opaque to a display. Multiplicity and order remain intact. */
+/**
+ * The tokens of each place, keyed by the name of the place. A display does not interpret a token, but each one
+ * must be a JSON value: `markingChange` compares tokens by `tokenKey` and throws for another value.
+ * Multiplicity and order remain intact.
+ */
 export type ViewMarking = Readonly<Record<string, readonly unknown[]>>;
 
-/** One display position. Enablement is supplied by Petrus, not inferred by a renderer. */
+/**
+ * One frame: the marking after one entry of the log, or the initial marking. Enablement is supplied by Petrus,
+ * not inferred by a renderer; `enabled[].transition` is the name of a transition.
+ */
 export type ViewFrame = {
 	readonly kind: "initial" | "ingress" | "occurrence";
+	/** By kind: a caption for the initial marking, the request id of the ingress, or the name of the transition that occurred. */
 	readonly label: string;
 	readonly at: number | null;
 	readonly binding: Readonly<Record<string, unknown>>;
@@ -47,8 +66,14 @@ export type ViewFrame = {
 export type Recording = NetGraph & {
 	readonly format: "petrus-recording-1";
 	readonly title: string;
+	/** Where the frames come from, in the host's words. */
 	readonly source: string;
 	readonly frames: readonly ViewFrame[];
+	/**
+	 * The marking that the host read from its store, while the marking of each frame is replayed from the log.
+	 * A host that checks its replay sends frames only when the last frame's marking is this one as a multiset;
+	 * the order of the tokens of a place may still differ.
+	 */
 	readonly committedMarking: ViewMarking;
 };
 
@@ -56,11 +81,12 @@ export type Recording = NetGraph & {
 export type ViewNote = {
 	readonly position: number;
 	readonly at: number;
+	/** Who wrote the line: the host, or the name of a part of it. */
 	readonly source: string;
 	readonly text: string;
 };
 
-/** Empty places have no entry. Prototype names are valid place names. */
+/** The tokens of the place with this name. Empty places have no entry. Prototype names are valid place names. */
 export function viewTokens(marking: ViewMarking, place: string): readonly unknown[] {
 	return Object.hasOwn(marking, place) ? (marking[place] ?? []) : [];
 }

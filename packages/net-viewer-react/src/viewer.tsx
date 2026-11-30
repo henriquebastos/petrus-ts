@@ -3,7 +3,7 @@ import { useState } from "react";
 import type { Recording, NetLayout, ViewFrame, ViewNote } from "@petrus/net-view-model";
 import { NetCanvas } from "./graph.tsx";
 import type { ClockText } from "./history.tsx";
-import { RunHistory, tickText } from "./history.tsx";
+import { markingBefore, RunHistory, tickText } from "./history.tsx";
 import { Inspector } from "./inspector.tsx";
 import type { KeyAction } from "./keys.ts";
 import { useKeys } from "./keys.ts";
@@ -14,7 +14,8 @@ import { StepInspector } from "./step-inspector.tsx";
 import { ThemeToggle, useTheme } from "./theme.tsx";
 import { Tape, Transport } from "./transport.tsx";
 
-type Live = "live" | "offline" | undefined;
+/** The feed of a running net instance, as the host sees it. `undefined` is a recording, which has no feed. */
+type Feed = "live" | "offline" | undefined;
 type RailTab = "history" | "log" | "node";
 
 const tabs: readonly (readonly [RailTab, string])[] = [
@@ -23,13 +24,13 @@ const tabs: readonly (readonly [RailTab, string])[] = [
 	["node", "Node"],
 ];
 const verbs: Readonly<Record<ViewFrame["kind"], string>> = { initial: "", ingress: "ingress ", occurrence: "fired " };
-/** Shown for a recording without frames, which `readRecording` rejects but a host may still pass. */
+/** Shown for a recording without frames, which `readRecording` of the view model rejects but a host may still pass. */
 const noFrame: ViewFrame = { kind: "initial", label: "No frames", at: null, binding: {}, marking: {}, enabled: [] };
 const noNotes: readonly ViewNote[] = [];
 
-function chipOf(live: Live, following: boolean, behind: number): { readonly kind: string; readonly label: string } {
-	if (live === undefined) return { kind: "recorded", label: "RECORDED" };
-	if (live === "offline") return { kind: "offline", label: "OFFLINE" };
+function chipOf(feed: Feed, following: boolean, behind: number): { readonly kind: string; readonly label: string } {
+	if (feed === undefined) return { kind: "recorded", label: "RECORDED" };
+	if (feed === "offline") return { kind: "offline", label: "OFFLINE" };
 	return following ? { kind: "live", label: "LIVE" } : { kind: "behind", label: `BEHIND ${String(behind)}` };
 }
 
@@ -109,12 +110,13 @@ function Rail({
 		<aside className="rail" aria-label="Observation rail">
 			<StepInspector
 				frame={props.frame}
-				before={recording.frames[cursor - 1]?.marking ?? noFrame.marking}
+				before={markingBefore(recording.frames, cursor)}
 				cursor={cursor}
 				last={Math.max(0, recording.frames.length - 1)}
 				clock={props.clock}
 				onFocus={(kind, name) => {
-					const node = recording.nodes.find((entry) => entry.kind === kind && entry.name === name);
+					// A frame names a place or a transition; the selection is the id of its node.
+					const node = recording.nodes.find((candidate) => candidate.kind === kind && candidate.name === name);
 					if (node) props.onSelect(node.id);
 				}}
 			/>
@@ -148,15 +150,15 @@ function keyActions(
 	};
 }
 
-/** What the rail shows when the host passes no notes or no way to write a time: no line, and logical ticks. */
-function shown(
+/** The notes and the clock of the rail. A host that passes no notes gets no line, and one that passes no clock gets logical ticks. */
+function notesAndClock(
 	notes: readonly ViewNote[] | undefined,
 	clock: ClockText | undefined,
 ): Pick<RailProps, "notes" | "clock"> {
 	return { notes: notes ?? noNotes, clock: clock ?? tickText };
 }
 
-/** The transition of the last occurrence among the frames that a forward step brought, if any. */
+/** The name of the transition of the last occurrence among the frames that a forward step brought, if any. */
 function firedSince(frames: readonly ViewFrame[], { pulse, since, cursor }: Navigation): string | null {
 	if (pulse === 0) return null;
 	return frames.slice(since, cursor + 1).findLast(({ kind }) => kind === "occurrence")?.label ?? null;
@@ -187,18 +189,21 @@ export function Viewer({
 	readonly clock?: ClockText | undefined;
 }): ReactElement {
 	const { frames } = recording;
-	const navigation = useNavigation(Math.max(0, frames.length - 1), live !== undefined, timer);
+	// An offline feed is still that of a running net instance: its reader keeps following.
+	const canFollow = live !== undefined;
+	const navigation = useNavigation(Math.max(0, frames.length - 1), canFollow, timer);
 	const { cursor, last, following, go } = navigation;
 	const [selected, setSelected] = useState("");
 	const [tab, setTab] = useState<RailTab>("history");
 	const [theme, nextTheme] = useTheme();
 	const frame = frames[cursor] ?? noFrame;
+	// The way back to the last frame of a live run is a jump to it: a reader who arrives there follows it.
 	const goLive =
-		live === undefined || following
-			? undefined
-			: () => {
+		canFollow && !following
+			? () => {
 					go(last);
-				};
+				}
+			: undefined;
 	const actions = keyActions(navigation, goLive);
 	useKeys((action) => {
 		actions[action]();
@@ -230,7 +235,7 @@ export function Viewer({
 					recording={recording}
 					frame={frame}
 					cursor={cursor}
-					{...shown(notes, clock)}
+					{...notesAndClock(notes, clock)}
 					selected={selected}
 					onSelect={select}
 					onJump={go}

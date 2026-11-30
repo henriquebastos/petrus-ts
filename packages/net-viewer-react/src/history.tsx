@@ -3,7 +3,10 @@ import { memo, useEffect, useRef } from "react";
 import type { ViewFrame, ViewMarking } from "@petrus/net-view-model";
 import { markingChange } from "@petrus/net-view-model";
 
-/** Writes the `at` of a frame or a note for a reader. The host knows what its clock counts. */
+/**
+ * Writes the `at` of a frame or a note for a reader. The host knows what its clock counts.
+ * The log, the step inspector and the viewer take the type from this file too.
+ */
 export type ClockText = (at: number) => string;
 
 /** A logical clock reading: the clock of a recording counts ticks, not milliseconds. */
@@ -91,6 +94,11 @@ const HistoryCard = memo(function HistoryCard({
 
 const noMarking: ViewMarking = {};
 
+/** The marking that a frame changed: that of the frame before it, and the empty marking before frame 0. */
+export function markingBefore(frames: readonly ViewFrame[], index: number): ViewMarking {
+	return frames[index - 1]?.marking ?? noMarking;
+}
+
 /** Every frame as a card. A click moves the cursor, and the card of the cursor stays in view. */
 export function RunHistory({
 	frames,
@@ -113,7 +121,7 @@ export function RunHistory({
 				<HistoryCard
 					key={index}
 					frame={frame}
-					before={frames[index - 1]?.marking ?? noMarking}
+					before={markingBefore(frames, index)}
 					index={index}
 					current={index === cursor}
 					clock={clock}

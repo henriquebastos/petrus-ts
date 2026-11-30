@@ -896,7 +896,7 @@ code {
 		12px var(--font-mono),
 		monospace;
 }
-.viewer .pin-chip {
+.viewer .go-live {
 	padding: 1px 8px;
 	border: 1px solid var(--line);
 	border-radius: 4px;
@@ -904,7 +904,7 @@ code {
 	color: var(--selection);
 	font-size: 12px;
 }
-.viewer .pin-chip:hover {
+.viewer .go-live:hover {
 	border-color: var(--line-strong);
 }
 .statusbar {

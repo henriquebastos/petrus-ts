@@ -29,7 +29,7 @@ function StepButton({
 	);
 }
 
-/** First, back, play or pause, forward, last, the position, and the way back to the live frontier. */
+/** First, back, play or pause, forward, last, the step of the cursor out of the last one, and the way back to the last frame of a live run. */
 export function Transport({
 	navigation,
 	goLive,
@@ -93,7 +93,7 @@ export function Transport({
 				{cursor} / {last}
 			</output>
 			{goLive && (
-				<button type="button" className="pin-chip" title="Follow the last frame again (l)" onClick={goLive}>
+				<button type="button" className="go-live" title="Follow the last frame again (l)" onClick={goLive}>
 					Go live
 				</button>
 			)}
@@ -116,17 +116,17 @@ export function Tape({
 		<nav className="tape" aria-label="Event timeline" data-dense={frames.length > 40}>
 			<span className="tape-lane">events</span>
 			<div className="tape-track">
-				{frames.map((entry, index) => (
+				{frames.map((frame, index) => (
 					<button
 						key={index}
 						type="button"
 						className="tick"
 						style={{ left: left(index) }}
-						data-kind={entry.kind}
+						data-kind={frame.kind}
 						data-tick={index}
 						aria-current={index === cursor ? "step" : undefined}
-						aria-label={`Go to event ${String(index)}: ${entry.label}`}
-						title={`${String(index)} · ${entry.kind} · ${entry.label}`}
+						aria-label={`Go to event ${String(index)}: ${frame.label}`}
+						title={`${String(index)} · ${frame.kind} · ${frame.label}`}
 						onClick={() => {
 							onJump(index);
 						}}

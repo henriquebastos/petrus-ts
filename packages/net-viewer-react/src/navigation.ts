@@ -6,12 +6,16 @@ export type PlayTimer = (milliseconds: number, tick: () => void) => () => void;
 /** Slower than a forward step's travel animation, so each step of a play is seen whole. */
 const playInterval = 650;
 
-/** While `following`, the reader is at the last frame, whatever `cursor` holds. */
-type Position = { readonly cursor: number; readonly following: boolean; readonly playing: boolean };
+/** What the reader last asked for. While `following`, the reader is at the last frame, whatever `cursor` holds. */
+type Reader = { readonly cursor: number; readonly following: boolean; readonly playing: boolean };
 
 /**
- * What the controls show and do. `pulse` rises on each forward step and is 0 after a jump;
- * the frames from `since` to `cursor` are the ones that the step brought.
+ * What the controls show and do. `cursor` and `last` are indexes of frames. `pulse` rises on each forward step
+ * and is 0 after a jump. Only while it is not 0 does `since` mean something: the frames from `since` to `cursor`
+ * are the ones that the step brought.
+ *
+ * `go` jumps to a frame and ends a play. It stops at frame 0 itself; `settle` stops it at the last frame, and
+ * makes a reader who arrives there follow it. So a jump to `last` is also the way back to a live run.
  */
 export type Navigation = {
 	readonly cursor: number;
@@ -24,15 +28,19 @@ export type Navigation = {
 	readonly togglePlay: () => void;
 };
 
-/** A live reader starts at the last frame and follows it. A reader of a recording starts at the first ingress. */
-function start(last: number, live: boolean): Position {
-	return { cursor: live ? last : Math.min(1, last), following: live, playing: false };
+/**
+ * A reader who may follow starts at the last frame and follows it. A reader of a recording starts at frame 1,
+ * the first after the initial marking and so most often the first ingress; nothing checks its kind. Without a
+ * frame 1 the start is frame 0.
+ */
+function start(last: number, canFollow: boolean): Reader {
+	return { cursor: canFollow ? last : Math.min(1, last), following: canFollow, playing: false };
 }
 
-/** A reader who reaches the last frame follows it, and a play ends there. */
-function settle(position: Position, last: number): Position {
-	if (position.cursor < last) return position;
-	if (position.following && !position.playing) return position;
+/** A reader who reaches the last frame, or asks for one past it, follows the last frame, and a play ends there. */
+function settle(reader: Reader, last: number): Reader {
+	if (reader.cursor < last) return reader;
+	if (reader.following && !reader.playing) return reader;
 	return { cursor: last, following: true, playing: false };
 }
 
@@ -45,7 +53,8 @@ function wentForward(seen: Seen, cursor: number, last: number): boolean {
 
 /**
  * A step to the next frame travels. So does growth under a reader at the last frame: a commit appends several
- * frames at once, and `since` is the first of them. Any other move is a jump and does not travel.
+ * frames at once, and `since` is the first of them. Any other move is a jump and does not travel: its `pulse`
+ * is 0, and the `since` written with it is read by nobody.
  */
 function travelled(seen: Seen, cursor: number, last: number): Seen {
 	if (cursor === seen.cursor) return { ...seen, last };
@@ -53,8 +62,11 @@ function travelled(seen: Seen, cursor: number, last: number): Seen {
 }
 
 function useTravel(cursor: number, last: number): Seen {
+	// No step has happened yet: `pulse` is 0, so the first `since` is read by nobody.
 	const [seen, setSeen] = useState<Seen>({ cursor, last, pulse: 0, since: cursor });
 	if (seen.cursor === cursor && seen.last === last) return seen;
+	// Derived state, set during render: React renders again at once with `next`, and that render returns above,
+	// because `next` holds this `cursor` and this `last`.
 	const next = travelled(seen, cursor, last);
 	setSeen(next);
 	return next;
@@ -67,21 +79,27 @@ function usePlay(active: boolean, timer: PlayTimer, step: () => void): void {
 	}, [active, timer, step]);
 }
 
-function stepForward(position: Position): Position {
-	return { ...position, cursor: position.cursor + 1 };
+function stepForward(reader: Reader): Reader {
+	return { ...reader, cursor: reader.cursor + 1 };
 }
 
-/** The cursor over frames that may grow between renders. Only a live reader follows the last frame. */
-export function useNavigation(last: number, live: boolean, timer: PlayTimer): Navigation {
-	const [stored, setStored] = useState(() => start(last, live));
-	const position = settle(stored, last);
-	if (position !== stored) setStored(position);
-	const following = live && position.following;
-	const cursor = following ? last : Math.min(position.cursor, last);
+/**
+ * The cursor over frames that may grow between renders. `canFollow` is true for the frames of a running net
+ * instance: only their reader follows the last frame. The stored reader of a recording may say `following` too,
+ * after it reached the end; `canFollow` masks it.
+ */
+export function useNavigation(last: number, canFollow: boolean, timer: PlayTimer): Navigation {
+	const [stored, setStored] = useState(() => start(last, canFollow));
+	const reader = settle(stored, last);
+	// Set during render: React renders again at once with the settled reader, and `settle` returns a settled
+	// reader as it is, so that render sets nothing.
+	if (reader !== stored) setStored(reader);
+	const following = canFollow && reader.following;
+	const cursor = following ? last : Math.min(reader.cursor, last);
 	const step = useCallback(() => {
 		setStored(stepForward);
 	}, []);
-	usePlay(position.playing && cursor < last, timer, step);
+	usePlay(reader.playing && cursor < last, timer, step);
 	const { pulse, since } = useTravel(cursor, last);
 	return {
 		cursor,
@@ -89,12 +107,12 @@ export function useNavigation(last: number, live: boolean, timer: PlayTimer): Na
 		pulse,
 		since,
 		following,
-		playing: position.playing,
+		playing: reader.playing,
 		go: (next) => {
 			setStored({ cursor: Math.max(0, next), following: false, playing: false });
 		},
 		togglePlay: () => {
-			setStored({ cursor, following: false, playing: !position.playing });
+			setStored({ cursor, following: false, playing: !reader.playing });
 		},
 	};
 }

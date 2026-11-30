@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 /** What a key asks of the viewer. */
 export type KeyAction = "back" | "forward" | "first" | "last" | "play" | "live";
@@ -23,18 +23,25 @@ function actionOf(event: KeyboardEvent): KeyAction | undefined {
 	return ownedByControl(event) ? undefined : actions.get(event.key);
 }
 
-/** Listens on the document, because the viewer fills the page and the canvas does not keep the focus. */
+/**
+ * Listens on the document, because the viewer fills the page and the canvas does not keep the focus.
+ * The listener is attached once and calls the `act` of the last render, so a caller may pass a new function each time.
+ */
 export function useKeys(act: (action: KeyAction) => void): void {
+	const latest = useRef(act);
+	useEffect(() => {
+		latest.current = act;
+	});
 	useEffect(() => {
 		function onKey(event: KeyboardEvent): void {
 			const action = actionOf(event);
 			if (action === undefined) return;
 			event.preventDefault();
-			act(action);
+			latest.current(action);
 		}
 		document.addEventListener("keydown", onKey);
 		return () => {
 			document.removeEventListener("keydown", onKey);
 		};
-	}, [act]);
+	}, []);
 }

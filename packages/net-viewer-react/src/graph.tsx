@@ -12,21 +12,32 @@ type NodeData = {
 	readonly detail: string;
 	readonly tokens: number;
 	readonly bindings: number;
-	readonly active: boolean;
-	readonly flash: number;
+	/** The frame at the cursor is an occurrence of this transition. */
+	readonly occurring: boolean;
+	/** The pulse of the forward step in which this transition fired, and 0 for every other node. */
+	readonly firedPulse: number;
 };
 type DisplayNode = Node<NodeData, "petri">;
 
 /** Node coordinates supplied by a host, independently of its layout engine. */
 export type NodePositions = NetLayout["positions"];
 
+/**
+ * Each node has a handle in and a handle out on each side, with the ids `in-top`, `out-right` and so on: the
+ * values of React Flow's `Position` are `top`, `right`, `bottom` and `left`, and `arcHandles` writes the same
+ * ids as literals. The handles decide only the ends of the Bezier curve that `ReplayEdge` draws for an arc
+ * without a route; an arc with a route follows the route.
+ */
 const sides = [Position.Top, Position.Right, Position.Bottom, Position.Left] as const;
 /** A place shows one dot per token up to this number, and the number itself above it. */
 const dotLimit = 4;
 /** A small margin, so a wide net is not drawn smaller than it must be; a small net stops near its natural size. */
 const fitOptions = { padding: 0.08, maxZoom: 1.2 } as const;
 const colorModes = { system: "system", mocha: "dark", latte: "light" } as const;
-const arrows = { dimmed: "petrus-arrow", active: "petrus-arrow", selected: "petrus-arrow-selected" } as const;
+/** The ids of the two arrowheads that `ArcMarkers` defines. */
+const arrowheads = { plain: "petrus-arrow", selected: "petrus-arrow-selected" } as const;
+/** The arrowhead of each tone of an arc. Dimmed and enabled arcs differ in the opacity of the line, not in the head. */
+const arrowheadOf = { dimmed: arrowheads.plain, enabled: arrowheads.plain, selected: arrowheads.selected } as const;
 
 function counted(count: number, noun: string): string {
 	return `${String(count)} ${noun}${count === 1 ? "" : "s"}`;
@@ -48,9 +59,9 @@ function PlaceShape({ tokens }: { readonly tokens: number }): ReactElement {
 	);
 }
 
-/** The flash plays once when the bar is mounted, so a new `key` replays it for each forward step. */
-function Bar({ flash }: { readonly flash: boolean }): ReactElement {
-	return <div className="shape" data-flash={flash} />;
+/** The flash of a fired transition plays once when the bar is mounted, so a new `key` replays it for each forward step. */
+function Bar({ fired }: { readonly fired: boolean }): ReactElement {
+	return <div className="shape" data-flash={fired} />;
 }
 
 function tipState({ kind, tokens, bindings }: NodeData): string {
@@ -77,14 +88,18 @@ function PetriNode({ data, selected }: NodeProps<DisplayNode>): ReactElement {
 		<div
 			className={`petri-node ${data.kind}`}
 			data-selected={selected}
-			data-active={data.active}
+			data-active={data.occurring}
 			data-enabled={data.bindings > 0}
 			data-tokens={data.tokens}
 		>
 			{sides.map((side) => (
 				<Handle key={`in-${side}`} id={`in-${side}`} type="target" position={side} isConnectable={false} />
 			))}
-			{data.kind === "place" ? <PlaceShape tokens={data.tokens} /> : <Bar key={data.flash} flash={data.flash > 0} />}
+			{data.kind === "place" ? (
+				<PlaceShape tokens={data.tokens} />
+			) : (
+				<Bar key={data.firedPulse} fired={data.firedPulse > 0} />
+			)}
 			<div className="node-name">{data.name}</div>
 			<NodeTip data={data} />
 			{sides.map((side) => (
@@ -97,7 +112,8 @@ function PetriNode({ data, selected }: NodeProps<DisplayNode>): ReactElement {
 const nodeTypes = { petri: PetriNode };
 const edgeTypes = { replay: ReplayEdge };
 
-function position(positions: NodePositions, id: string): { x: number; y: number } {
+/** The layout's point for a node: the top-left corner of its shape. */
+function cornerOf(positions: NodePositions, id: string): { x: number; y: number } {
 	const found = positions[id];
 	if (found === undefined) throw new Error(`No layout for ${id}`);
 	return found;
@@ -108,8 +124,8 @@ function arcHandles(
 	source: string,
 	target: string,
 ): { sourceHandle: string; targetHandle: string } {
-	const from = position(positions, source);
-	const to = position(positions, target);
+	const from = cornerOf(positions, source);
+	const to = cornerOf(positions, target);
 	const dx = to.x - from.x;
 	const dy = to.y - from.y;
 	if (Math.abs(dx) > Math.abs(dy)) {
@@ -122,28 +138,34 @@ function arcHandles(
 		: { sourceHandle: "out-top", targetHandle: "in-bottom" };
 }
 
-/** The node's display state at one frame. `flash` reaches only the bar of the transition that just fired. */
-function nodeState(node: NodeData, frame: ViewFrame, flash: (transition: string) => number): NodeData {
+/**
+ * The node's display state at one frame. A frame speaks of places and transitions by name, so the node is found
+ * by `node.name`. Only the transition that fired in the last forward step gets the pulse.
+ */
+function nodeState(node: NodeData, frame: ViewFrame, firedName: string | null, pulse: number): NodeData {
 	if (node.kind === "place") return { ...node, tokens: viewTokens(frame.marking, node.name).length };
 	return {
 		...node,
 		bindings: frame.enabled.filter(({ transition }) => transition === node.name).length,
-		active: frame.kind === "occurrence" && node.name === frame.label,
-		flash: flash(node.name),
+		occurring: frame.kind === "occurrence" && node.name === frame.label,
+		firedPulse: node.name === firedName ? pulse : 0,
 	};
 }
 
-/** A selected node shows its arcs. An arc into an enabled transition is solid, and every other arc is dim. */
-function arcTone(arc: ViewArc, selected: string, enabled: ReadonlySet<string>): keyof typeof arrows {
-	if (arc.source === selected || arc.target === selected) return "selected";
-	return enabled.has(arc.target) ? "active" : "dimmed";
+/**
+ * A selected node shows its arcs. An arc into an enabled transition is solid, and every other arc is dim.
+ * `selectedId` and `enabledIds` are ids of nodes, as the ends of an arc are.
+ */
+function arcTone(arc: ViewArc, selectedId: string, enabledIds: ReadonlySet<string>): keyof typeof arrowheadOf {
+	if (arc.source === selectedId || arc.target === selectedId) return "selected";
+	return enabledIds.has(arc.target) ? "enabled" : "dimmed";
 }
 
 function ArcMarkers(): ReactElement {
 	return (
 		<svg className="arc-markers" aria-hidden="true">
 			<defs>
-				{[arrows.dimmed, arrows.selected].map((id) => (
+				{Object.values(arrowheads).map((id) => (
 					<marker
 						key={id}
 						id={id}
@@ -168,7 +190,7 @@ export function NetCanvas({
 	frame,
 	layout,
 	pulse,
-	fired,
+	fired: firedName,
 	selected,
 	theme,
 	onSelect,
@@ -178,39 +200,42 @@ export function NetCanvas({
 	readonly layout: NetLayout;
 	/** Rises on each forward step. 0 shows no travel. */
 	readonly pulse: number;
-	/** The transition whose arcs carry the travel and whose bar flashes. */
+	/** The name of the transition whose arcs carry the travel and whose bar flashes. */
 	readonly fired: string | null;
 	readonly selected: string;
 	readonly theme: ViewerTheme;
 	readonly onSelect: (id: string) => void;
 }): ReactElement {
 	const { positions } = layout;
-	// Keep React Flow's measured dimensions when replay changes the display data.
+	// Keep React Flow's measured dimensions when the frame changes the display data. The state takes the nodes
+	// and their corners once, at mount, while the routes below are read at each render: a host with a new layout
+	// mounts a new canvas, by `key`.
 	const [measuredNodes, , onNodesChange] = useNodesState<DisplayNode>(
 		recording.nodes.map((node) => ({
 			id: node.id,
 			type: "petri",
-			position: position(positions, node.id),
+			position: cornerOf(positions, node.id),
 			data: {
 				name: node.name,
 				kind: node.kind,
 				detail: node.detail,
 				tokens: 0,
 				bindings: 0,
-				active: false,
-				flash: 0,
+				occurring: false,
+				firedPulse: 0,
 			},
 		})),
 	);
 	const nodes: DisplayNode[] = measuredNodes.map((node) => ({
 		...node,
 		selected: selected === node.id,
-		data: nodeState(node.data, frame, (transition) => (transition === fired ? pulse : 0)),
+		data: nodeState(node.data, frame, firedName, pulse),
 	}));
-	const enabled = new Set(nodes.filter(({ data }) => data.bindings > 0).map(({ id }) => id));
-	const travelling = nodes.find(({ data }) => data.flash > 0)?.id ?? null;
+	const enabledIds = new Set(nodes.filter(({ data }) => data.bindings > 0).map(({ id }) => id));
+	// An arc knows its ends by id, so the fired transition goes to the arcs as an id.
+	const firedId = nodes.find(({ data }) => data.firedPulse > 0)?.id ?? null;
 	const edges: Edge[] = recording.arcs.map((arc) => {
-		const tone = arcTone(arc, selected, enabled);
+		const tone = arcTone(arc, selected, enabledIds);
 		return {
 			...arc,
 			...arcHandles(positions, arc.source, arc.target),
@@ -218,11 +243,11 @@ export function NetCanvas({
 			className: `arc-${tone}`,
 			data: {
 				pulse,
-				transition: travelling,
+				firedId,
 				route: layout.routes[arc.id] ?? [],
 				labelPosition: layout.labels[arc.id],
 			},
-			markerEnd: arrows[tone],
+			markerEnd: arrowheadOf[tone],
 			label: tone === "selected" ? arc.label : undefined,
 		};
 	});

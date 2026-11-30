@@ -6,6 +6,11 @@ import { viewTokens } from "./model.ts";
 /** The tokens that left and the tokens that arrived between two markings. A place without a difference has no entry. */
 export type MarkingChange = { readonly removed: ViewMarking; readonly added: ViewMarking };
 
+/**
+ * A JSON value by its shape: null, a boolean, a number, a string, an array of these or an object of these.
+ * It does not look at the class of an object: a `Date` or a `Map` has no enumerable property of its own, and
+ * passes as an empty object.
+ */
 function isToken(value: unknown): value is Token {
 	if (value === null || ["boolean", "number", "string"].includes(typeof value)) return true;
 	if (Array.isArray(value)) return value.every(isToken);
