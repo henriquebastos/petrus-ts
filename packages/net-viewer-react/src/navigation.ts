@@ -99,6 +99,11 @@ export function useNavigation(last: number, canFollow: boolean, timer: PlayTimer
 	const step = useCallback(() => {
 		setStored(stepForward);
 	}, []);
+	// The same function at each render: the history passes it to every card, and a card that gets the props it
+	// had is not rendered again.
+	const go = useCallback((next: number) => {
+		setStored({ cursor: Math.max(0, next), following: false, playing: false });
+	}, []);
 	usePlay(reader.playing && cursor < last, timer, step);
 	const { pulse, since } = useTravel(cursor, last);
 	return {
@@ -108,9 +113,7 @@ export function useNavigation(last: number, canFollow: boolean, timer: PlayTimer
 		since,
 		following,
 		playing: reader.playing,
-		go: (next) => {
-			setStored({ cursor: Math.max(0, next), following: false, playing: false });
-		},
+		go,
 		togglePlay: () => {
 			setStored({ cursor, following: false, playing: !reader.playing });
 		},

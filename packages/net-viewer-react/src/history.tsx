@@ -61,7 +61,11 @@ function EnabledPills({ enabled }: { readonly enabled: ViewFrame["enabled"] }): 
 	);
 }
 
-/** A card depends only on its two frames, so a growing history renders only its new cards. */
+/**
+ * A card is rendered again only when a prop changes. Its two frames do not change, the viewer passes the same
+ * `onJump` at each render, and the host is asked to do so with `clock`: so a growing history renders only its
+ * new cards, and the card that the cursor leaves or reaches.
+ */
 const HistoryCard = memo(function HistoryCard({
 	frame,
 	before,

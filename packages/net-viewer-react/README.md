@@ -24,6 +24,7 @@ A value longer than one line of the rail is folded to the start of that line; th
 Below are three tabs. RUN HISTORY has one card per frame; a click moves the cursor, and the cursor's card stays in view.
 A card shows the kind of its frame and the same marking change as counts per place, such as `orders −1`.
 The change has the title "Marking change (derived)", and the card's accessible name says so before the kind and the counts.
+A frame that arrives renders its own card, and no earlier card again.
 LOG lists the `notes` prop. A note belongs to the step after which the host wrote it, `position - 1`;
 it is dimmed when `position > cursor + 1`.
 NODE is the inspector of the selected node: every token value of a place, or the enabled bindings of a transition.
@@ -32,7 +33,8 @@ Tests: `test/viewer.test.tsx`
 "the step inspector shows an occurrence's binding and its removed and added tokens as JSON per place",
 "the step inspector folds a long token value to one line that the reader can open",
 "a click on a history card or a tape tick moves the cursor, and the rail keeps the cursor's card in view",
-"a history card says that its marking change is derived, in a title and in its accessible name" and
+"a history card says that its marking change is derived, in a title and in its accessible name",
+"a frame that arrives renders its own history card, and no card of an earlier frame again" and
 "the LOG tab dims a note written after a later frame than the cursor's, and not one written after the cursor's".
 
 ## 1b Navigation and live frames

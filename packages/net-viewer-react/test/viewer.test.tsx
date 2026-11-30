@@ -253,6 +253,26 @@ test("a history card says that its marking change is derived, in a title and in 
 	expect(named(/Marking change \(derived\): initial$/)).toStrictEqual([cards[0]]);
 });
 
+test("a frame that arrives renders its own history card, and no card of an earlier frame again", () => {
+	// A card writes the time of its frame at each render, so the host's clock counts the renders of the cards.
+	const written: number[] = [];
+	const clock = (at: number): string => {
+		written.push(at);
+		return `t${String(at)}`;
+	};
+	const live = (count: number): ReactElement => (
+		<Viewer recording={recordingOf(count)} layout={layout} timer={idle} live="live" clock={clock} />
+	);
+	const { rerender } = render(live(4));
+	// At the first frame, which has no time, the cursor stays where it is when a frame arrives.
+	press("{");
+	expect(position()).toBe("0 / 3");
+	written.length = 0;
+	rerender(live(5));
+	expect(position()).toBe("0 / 4");
+	expect(written).toStrictEqual([3]);
+});
+
 test("the LOG tab dims a note written after a later frame than the cursor's, and not one written after the cursor's", () => {
 	// `position` counts the frames that existed, so a line written after frame 1 has position 2 and belongs to step 1.
 	const notes: readonly ViewNote[] = [
