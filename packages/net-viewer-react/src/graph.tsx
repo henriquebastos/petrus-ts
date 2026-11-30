@@ -6,19 +6,25 @@ import { viewTokens } from "@petrus/net-view-model";
 import { ReplayEdge } from "./replay-edge.tsx";
 import type { ViewerTheme } from "./theme.tsx";
 
-type NodeData = {
+type PlaceData = {
+	readonly kind: "place";
 	readonly name: string;
-	readonly kind: ViewNode["kind"];
 	readonly detail: string;
-	/** The number of tokens of a place at the frame, and 0 for a transition. */
+	/** The number of tokens of the place at the frame. */
 	readonly tokenCount: number;
-	/** The number of enabled bindings of a transition at the frame, and 0 for a place. */
+};
+type TransitionData = {
+	readonly kind: "transition";
+	readonly name: string;
+	readonly detail: string;
+	/** The number of enabled bindings of the transition at the frame. */
 	readonly bindingCount: number;
 	/** The frame at the cursor is an occurrence of this transition. */
 	readonly occurring: boolean;
-	/** The pulse of the forward step in which this transition fired, and 0 for every other node. */
+	/** The pulse of the forward step in which this transition fired, and 0 for every other transition. */
 	readonly firedPulse: number;
 };
+type NodeData = PlaceData | TransitionData;
 type DisplayNode = Node<NodeData, "petri">;
 
 /** Node coordinates supplied by a host, independently of its layout engine. */
@@ -68,9 +74,9 @@ function Bar({ fired }: { readonly fired: boolean }): ReactElement {
 	return <div className="shape" data-flash={fired} />;
 }
 
-function tipState({ kind, tokenCount, bindingCount }: NodeData): string {
-	if (kind === "place") return counted(tokenCount, "token");
-	return bindingCount > 0 ? counted(bindingCount, "enabled binding") : "not enabled";
+function tipState(data: NodeData): string {
+	if (data.kind === "place") return counted(data.tokenCount, "token");
+	return data.bindingCount > 0 ? counted(data.bindingCount, "enabled binding") : "not enabled";
 }
 
 function NodeTip({ data }: { readonly data: NodeData }): ReactElement {
@@ -86,16 +92,24 @@ function NodeTip({ data }: { readonly data: NodeData }): ReactElement {
 	);
 }
 
+/**
+ * The state of a node as attributes, for `style.css` and for a host's checks. Every node has all three, so a
+ * place is never active or enabled, and a transition has 0 tokens.
+ */
+function stateAttributes(data: NodeData): {
+	readonly "data-active": boolean;
+	readonly "data-enabled": boolean;
+	readonly "data-tokens": number;
+} {
+	return data.kind === "place"
+		? { "data-active": false, "data-enabled": false, "data-tokens": data.tokenCount }
+		: { "data-active": data.occurring, "data-enabled": data.bindingCount > 0, "data-tokens": 0 };
+}
+
 /** Displays supplied counts and enablement. The browser never evaluates the net. */
 function PetriNode({ data, selected }: NodeProps<DisplayNode>): ReactElement {
 	return (
-		<div
-			className={`petri-node ${data.kind}`}
-			data-selected={selected}
-			data-active={data.occurring}
-			data-enabled={data.bindingCount > 0}
-			data-tokens={data.tokenCount}
-		>
+		<div className={`petri-node ${data.kind}`} data-selected={selected} {...stateAttributes(data)}>
 			{sides.map((side) => (
 				<Handle key={`in-${side}`} id={`in-${side}`} type="target" position={side} isConnectable={false} />
 			))}
@@ -140,6 +154,13 @@ function arcHandles(
 	return dy > 0
 		? { sourceHandle: "out-bottom", targetHandle: "in-top" }
 		: { sourceHandle: "out-top", targetHandle: "in-bottom" };
+}
+
+/** The display state of a node before any frame is read: `nodeState` fills in the counts of each frame. */
+function unmarked({ kind, name, detail }: ViewNode): NodeData {
+	return kind === "place"
+		? { kind, name, detail, tokenCount: 0 }
+		: { kind, name, detail, bindingCount: 0, occurring: false, firedPulse: 0 };
 }
 
 /**
@@ -221,15 +242,7 @@ export function NetCanvas({
 			id: node.id,
 			type: "petri",
 			position: cornerOf(positions, node.id),
-			data: {
-				name: node.name,
-				kind: node.kind,
-				detail: node.detail,
-				tokenCount: 0,
-				bindingCount: 0,
-				occurring: false,
-				firedPulse: 0,
-			},
+			data: unmarked(node),
 		})),
 	);
 	const nodes: DisplayNode[] = measuredNodes.map((node) => ({
@@ -238,9 +251,11 @@ export function NetCanvas({
 		selected: selected === node.id,
 		data: nodeState(node.data, frame, firedName, pulse),
 	}));
-	const enabledIds = new Set(nodes.filter(({ data }) => data.bindingCount > 0).map(({ id }) => id));
+	const enabledIds = new Set(
+		nodes.filter(({ data }) => data.kind === "transition" && data.bindingCount > 0).map(({ id }) => id),
+	);
 	// An arc knows its ends by id, so the fired transition goes to the arcs as an id: that of the one node with a pulse.
-	const firedId = nodes.find(({ data }) => data.firedPulse > 0)?.id ?? null;
+	const firedId = nodes.find(({ data }) => data.kind === "transition" && data.firedPulse > 0)?.id ?? null;
 	const edges: Edge[] = recording.arcs.map((arc) => {
 		const tone = arcTone(arc, selected, enabledIds);
 		return {
