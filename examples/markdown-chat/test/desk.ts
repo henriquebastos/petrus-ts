@@ -99,9 +99,12 @@ export type Desk = {
 	readonly unanswered: () => readonly Unanswered[];
 	/** The numbers of the blocks that the handlers said they wrote. */
 	readonly published: () => readonly number[];
+	/** The time of the desk's clock. It starts at 0 and moves only to the end of a sleep that a task waits on. */
+	readonly now: () => number;
 };
 
-export function createDesk(): Desk {
+/** `retryDelayMs` is how long the task of a transition sleeps before it runs work again that threw. */
+export function createDesk(retryDelayMs = 0): Desk {
 	const storage = new DiskStorage();
 	const reports: unknown[] = [];
 	const unanswered: Unanswered[] = [];
@@ -128,7 +131,7 @@ export function createDesk(): Desk {
 						published: (n) => published.push(n),
 						unanswered: (message) => unanswered.push(message),
 					},
-					0,
+					retryDelayMs,
 				),
 				// More starts than the storage takes commits, so the commit budget stops a cycle first.
 				startLimit: commitBudget,
@@ -182,6 +185,7 @@ export function createDesk(): Desk {
 		reports: () => reports,
 		unanswered: () => unanswered,
 		published: () => published,
+		now: clock.now,
 	};
 }
 

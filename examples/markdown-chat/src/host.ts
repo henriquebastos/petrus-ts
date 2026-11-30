@@ -239,8 +239,8 @@ export async function openHost(options: HostOptions): Promise<Host> {
 			});
 		}
 	};
-	// The runtime pauses an instance that has made all the starts of this run of the host. The host asks after each
-	// save that it enqueues: a paused instance would take the save and start nothing for it.
+	// The runtime pauses an instance that has made all the starts of this run of the host: it takes the saves and
+	// starts nothing for them. The host asks after each save that it enqueues, and after each commit (below).
 	const failWhenPaused = async (): Promise<void> => {
 		if ((await instance.budget(context)).paused) {
 			const made = `the net made the ${String(options.startLimit)} starts of transitions of one start of the host`;
@@ -250,6 +250,15 @@ export async function openHost(options: HostOptions): Promise<Host> {
 	const enqueueSave = async (requestId: string): Promise<void> => {
 		await instance.enqueue({ requestId, tokens: oneSave }, context);
 		await failWhenPaused();
+	};
+	// The commit of the end of a transition can pause the instance too: the end of `read` puts a message that
+	// `answer` may not start, and then no save follows. Durable makes this call inside the commit, where the host
+	// must not read, so the look at the budget runs in a later microtask. It says nothing while the host closes,
+	// and nothing of a read that fails: a storage or a Harness that fails ends the host by itself.
+	const lookAfterCommit = (): void => {
+		void Promise.resolve()
+			.then(() => (closing ? undefined : failWhenPaused()))
+			.catch(() => undefined);
 	};
 	const reporter = createSaveReporter({
 		bootId: options.bootId,
@@ -275,6 +284,8 @@ export async function openHost(options: HostOptions): Promise<Host> {
 		await instance.enqueue({ requestId: "start", tokens: initialMarking }, context);
 		await options.observe?.(observation);
 		await grantStarts(instance, options.startLimit);
+		// Not before the grant: until then the instance may still be paused by the run before this one.
+		harness.subscribeCommits(lookAfterCommit);
 		await enqueueSave(saveRequestId(options.bootId, 0));
 		harness.resume();
 		// The system arms its watch a moment after it starts, and reports no change before that. So the start of the

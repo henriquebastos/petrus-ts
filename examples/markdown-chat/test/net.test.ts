@@ -35,8 +35,8 @@ const resting: PlaceCounts = { [idle.id]: 1 };
 /** The desks of the running test. After each test of the chat, every commit of each of them must hold one token in the cycle. */
 const desks: Desk[] = [];
 
-function newDesk(): Desk {
-	const desk = createDesk();
+function newDesk(retryDelayMs?: number): Desk {
+	const desk = createDesk(retryDelayMs);
 	desks.push(desk);
 	return desk;
 }
@@ -398,13 +398,15 @@ describe("markdown chat", () => {
 		expect(desk.reports()).toStrictEqual([]);
 	});
 
-	test("publish throws after the file changed at each of its three attempts, and its next run writes the block", async () => {
-		const desk = newDesk();
+	test("publish throws after the file changed at each of its three attempts, and its next run, one retry delay later, writes the block", async () => {
+		const desk = newDesk(60_000);
 		const file = memoryFile("First?\n");
 		const model = fauxModel();
 		const edited = savedAfterReads(file, (reads, text) => (reads >= 2 && reads <= 4 ? `${text} ` : undefined));
 		await hosted(desk, edited, model, (process) => save(process, "1"));
 		expect(desk.reports()).toStrictEqual([new Error("The file changed during each of 3 attempts to write reply 1.")]);
+		// Nothing else sleeps in this turn, so the clock of the desk moved by the one sleep before the second run.
+		expect(desk.now()).toBe(60_000);
 		expect(file.text()).toBe(`${lines("First?", "", ...block(1, answerTo("First?")))}\n\n   `);
 		expect(file.writes()).toBe(1);
 		expect(desk.history().at(-1)).toStrictEqual(resting);

@@ -78,13 +78,13 @@ time, so reads and writes of the file never overlap. Test: `test/net.test.ts` "e
 
 ## 4 Stops and crashes
 
-Work can run again: `answer` finds its submission under the operation's id, and `publish` its block. So no
-stop loses a message or answers one twice:
+Work can run again: `answer` finds its submission under the operation's id, `publish` its block. No stop
+loses a message or answers one twice:
 
 - A stop at any commit. Test: `test/net.test.ts` "a stop at any commit of a turn leaves one block and the message once in the transcript".
-- Ctrl+C closes the host, with exit code 0. Test: `test/main.test.ts` "SIGINT during an answer exits with 0, and the next start gives the one block".
+- Ctrl+C closes the host: exit code 0. Test: `test/main.test.ts` "SIGINT during an answer exits with 0, and the next start gives the one block".
 - A killed process. Test: `test/main.test.ts` "a kill during an answer leaves one block and the message once in the transcript".
-- Durable parks a task cut off five times in a row; a start runs it again (`Harness.retryTask`). Test: `test/main.test.ts` "after five kills during one answer the sixth start runs the parked tasks again".
+- Durable parks a task cut off five times running; a start runs it again (`Harness.retryTask`). Test: `test/main.test.ts` "after five kills during one answer the sixth start runs the parked tasks again".
 - A new start continues the conversation. Test: `test/host.test.ts` "a new host over the same directory continues the conversation".
 - A save between the read and the write of `publish` refuses the write; `publish` reads again. Test:
   `test/net.test.ts` "a save by the user between the read and the write of publish survives, and the block is
@@ -93,9 +93,9 @@ stop loses a message or answers one twice:
   `test/net.test.ts` "a model error gives its error text to the host, and the block holds only the note with the
   reason".
 - Exit code 1: a failed Harness, close or start (one line), a second Ctrl+C, a broken watch, or 10,000 starts
-  of transitions in one run, about 2,000 turns; a new start goes on. Tests: `test/host.test.ts` "a watch that
-  breaks is logged and ends the host as failed, with exit code 1" and "a host that made the starts of one run
-  ends as failed, and a new start goes on".
+  of transitions in one run, about 2,000 turns. Tests: `test/host.test.ts` "a watch that
+  breaks is logged and ends the host as failed, with exit code 1", "a host that made the starts of one run
+  ends as failed, and a new start goes on" and "a pause at the end of a transition ends the host".
 - Exit code 2, with one line: a wrong command line, or a path that cannot be the chat file. Test:
   `test/main.test.ts` "a directory as the chat file prints one line and no stack, and exits with 2".
 

@@ -386,6 +386,22 @@ describe("openHost", () => {
 		expect(await askedIn(storage)).toStrictEqual(["First?", "Second?"]);
 	});
 
+	test("a pause at the end of a transition ends the host", async () => {
+		writeFileSync(file, "First?\n");
+		const model = fauxModel();
+		// The one start is that of `read`. Its end puts the message, and `answer` finds no start left: the pause
+		// comes in the commit of that end, and no save follows it, as no watch reports here and no time passes.
+		const { host, logs } = await hostOver(new DiskStorage(), model, {
+			startLimit: 1,
+			watch: () => () => undefined,
+			setTimer: createTimers().setTimer,
+		});
+		const paused = "the net made the 1 starts of transitions of one start of the host; start the host again to go on";
+		expect(await host.ended).toStrictEqual({ reason: "failed", error: new Error(paused) });
+		expect(logs.slice(1)).toStrictEqual([`report start limit: ${paused}`, `failed: ${paused}`]);
+		expect(model.requests()).toStrictEqual([]);
+	});
+
 	test("a storage that fails at a commit of the start makes openHost reject, at each of those commits", async () => {
 		const model = fauxModel();
 		const failures: unknown[] = [];
