@@ -42,8 +42,8 @@ function frameCountAfter(message: LiveMessage): number | undefined {
 
 /**
  * A feed with no follower yet: its snapshot is `starting`, so a display that connects now learns that the host
- * has not opened its net instance yet. The notes are kept for the life of the feed, so a display that connects late still
- * gets every line that this run of the host printed.
+ * has not opened its net instance yet. The notes are kept for the life of the feed, so a display that connects
+ * late still gets every line that this run of the host printed.
  */
 export function createLiveFeed(clock: Clock): LiveFeed {
 	let snapshot = (): LiveMessage => ({ type: "starting" });

@@ -153,6 +153,20 @@ test("a host that is starting is a wait and no failure, and a starting after a r
 	expect(position()).toBe("2 / 4");
 });
 
+test("a page that keeps its net while the host starts again says OFFLINE, not LIVE, until the recording comes", async () => {
+	const source = fakeSource();
+	render(app(source.open));
+	source.send(snapshotOf(3));
+	await screen.findByRole("heading", { name: "chat.md" });
+	expect([chip(), position()]).toStrictEqual(["LIVE", "3 / 3"]);
+	source.send({ type: "starting" });
+	expect([chip(), position()]).toStrictEqual(["OFFLINE", "3 / 3"]);
+	// The connection is not lost, so there is nothing to connect again.
+	expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
+	source.send(snapshotOf(4));
+	expect([chip(), position()]).toStrictEqual(["LIVE", "4 / 4"]);
+});
+
 test("a text that is no live message is shown as a failure, not as a net", () => {
 	const source = fakeSource();
 	render(app(source.open));

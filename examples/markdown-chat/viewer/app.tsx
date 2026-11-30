@@ -177,14 +177,13 @@ function WaitOrProblemScreen({
 }
 
 /**
- * The `live` prop of the viewer for each state of the connection. The frames are live only while messages
- * come, so a connection that is still being made counts as offline.
+ * The `live` prop of the viewer. The frames are live only while messages come and the host follows its net
+ * instance. So a connection that is lost or still being made counts as offline, and so does a view that keeps
+ * its recording while the host is starting or has failed: that recording grows no more.
  */
-const viewerLive: Readonly<Record<Connection, "live" | "offline">> = {
-	connecting: "offline",
-	live: "live",
-	offline: "offline",
-};
+function viewerLive(connection: Connection, status: LiveView["status"]["type"]): "live" | "offline" {
+	return connection === "live" && status === "following" ? "live" : "offline";
+}
 
 /** What the page adds to the viewer's header: the way to open a feed again that is lost. */
 function HeaderTools({
@@ -206,7 +205,7 @@ function problemOf(view: LiveView, layout: LayoutResult): string | null {
 /**
  * Shows the net of the running host and follows its commits. It shows only what the feed could check: a failure
  * of the feed replaces the net with its message. A host that is starting is no failure: the page waits, and
- * keeps the net that it has. The page changes nothing in the host.
+ * keeps the net that it has, as one that is offline. The page changes nothing in the host.
  */
 export function App({
 	open,
@@ -238,7 +237,7 @@ export function App({
 			recording={view.recording}
 			layout={layout.layout}
 			timer={timer}
-			live={viewerLive[connection]}
+			live={viewerLive(connection, view.status.type)}
 			notes={view.notes}
 			clock={clock}
 			toolbar={<HeaderTools connection={connection} reconnect={reconnect} />}
