@@ -119,6 +119,15 @@ function comparableName(name: string): string {
 	return name.normalize("NFC").toLowerCase();
 }
 
+/**
+ * How far a host is towards its end. `closing` is a close that somebody asked for. `failing` is the close that the
+ * host starts itself, with the error that it ends as failed for.
+ */
+type Ending =
+	| { readonly kind: "open" }
+	| { readonly kind: "closing" }
+	| { readonly kind: "failing"; readonly error: unknown };
+
 /** The Harness of this run of the host, with the runtime of the net over the file and the conversation's assistant. */
 async function openHarness(
 	options: HostOptions,
@@ -229,16 +238,18 @@ export async function openHost(options: HostOptions): Promise<Host> {
 		endWatch();
 		await reporter.stop();
 	};
-	let closing = false;
-	let broken: { readonly error: unknown } | undefined;
+	let ending: Ending = { kind: "open" };
 	const close = async (): Promise<void> => {
-		closing = true;
+		if (ending.kind === "open") {
+			ending = { kind: "closing" };
+		}
 		await stopReporting();
 		await harness.close(context);
 	};
 	const ended = harness.closed.then(async (end): Promise<SessionEnd> => {
 		await stopReporting();
-		const how: SessionEnd = end.reason === "closed" && broken !== undefined ? { reason: "failed", ...broken } : end;
+		const how: SessionEnd =
+			end.reason === "closed" && ending.kind === "failing" ? { reason: "failed", error: ending.error } : end;
 		log.line(how.reason === "closed" ? "closed" : `failed: ${messageOf(how.error)}`);
 		return how;
 	});
@@ -247,8 +258,8 @@ export async function openHost(options: HostOptions): Promise<Host> {
 	// run of the host reads the file. A close that already runs keeps its own end.
 	const fail = (about: string, error: unknown): void => {
 		log.report(about, error);
-		if (!closing) {
-			broken = { error };
+		if (ending.kind === "open") {
+			ending = { kind: "failing", error };
 			close().catch((failure: unknown) => {
 				log.report("close", failure);
 			});
@@ -272,7 +283,7 @@ export async function openHost(options: HostOptions): Promise<Host> {
 	// and nothing of a read that fails: a storage or a Harness that fails ends the host by itself.
 	const lookAfterCommit = (): void => {
 		void Promise.resolve()
-			.then(() => (closing ? undefined : failWhenPaused()))
+			.then(() => (ending.kind === "open" ? failWhenPaused() : undefined))
 			.catch(() => undefined);
 	};
 	const reporter = createSaveReporter({
