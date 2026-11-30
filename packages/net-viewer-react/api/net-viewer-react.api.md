@@ -10,6 +10,10 @@ import type { ReactElement } from 'react';
 import type { ReactNode } from 'react';
 import type { Recording } from '@petrus/net-view-model';
 import type { ViewFrame } from '@petrus/net-view-model';
+import type { ViewNote } from '@petrus/net-view-model';
+
+// @public
+export type ClockText = (at: number) => string;
 
 // @public
 export function Inspector(input: {
@@ -25,7 +29,9 @@ export function NetCanvas(input: {
     readonly frame: ViewFrame;
     readonly layout: NetLayout;
     readonly pulse: number;
+    readonly fired: string | null;
     readonly selected: string;
+    readonly theme: ViewerTheme;
     readonly onSelect: (id: string) => void;
 }): ReactElement;
 
@@ -33,11 +39,21 @@ export function NetCanvas(input: {
 export type NodePositions = NetLayout["positions"];
 
 // @public
+export type PlayTimer = (milliseconds: number, tick: () => void) => () => void;
+
+// @public
 export function Viewer(input: {
     readonly recording: Recording;
     readonly layout: NetLayout;
+    readonly timer: PlayTimer;
     readonly toolbar?: ReactNode;
+    readonly live?: "live" | "offline" | undefined;
+    readonly notes?: readonly ViewNote[] | undefined;
+    readonly clock?: ClockText | undefined;
 }): ReactElement;
+
+// @public
+export type ViewerTheme = (typeof themes)[number];
 
 // (No @packageDocumentation comment for this package)
 

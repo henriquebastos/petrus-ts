@@ -28,7 +28,8 @@ const budgets: Readonly<Record<string, Budget>> = {
 	// The follower of a running instance adds one value module.
 	"packages/runtime-replay/src/index.ts": { maxFiles: 24, forbid: [/^node:/, /^packages\/runtime\//] },
 	"packages/net-viewer-react/src/index.ts": {
-		maxFiles: 26,
+		// The rail (history, step inspector, log), the transport, navigation, keys and the theme are one module each.
+		maxFiles: 33,
 		forbid: [/^node:/, /^packages\/(runtime|runtime-replay|net-layout)\//],
 	},
 };

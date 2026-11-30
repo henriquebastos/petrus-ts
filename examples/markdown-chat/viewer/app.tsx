@@ -1,8 +1,9 @@
 import type { ReactElement } from "react";
 import { useEffect, useRef, useState } from "react";
-import type { LiveView, NetLayout, Recording, ViewNote } from "@petrus/net-view-model";
+import type { LiveView, NetLayout, Recording } from "@petrus/net-view-model";
 import { applyLive, readLiveMessage } from "@petrus/net-view-model";
 import { layoutNet } from "@petrus/net-layout";
+import type { ClockText, PlayTimer } from "@petrus/net-viewer-react";
 import { Viewer } from "@petrus/net-viewer-react";
 
 /**
@@ -13,12 +14,6 @@ export type LiveSource = (listener: {
 	readonly message: (data: string) => void;
 	readonly error: () => void;
 }) => () => void;
-
-/**
- * Calls `tick` every so many milliseconds until the function it returns is called. The page's entry makes it from
- * the browser's timer. `Viewer` will export this type as `PlayTimer`, for its play control.
- */
-export type PlayTimer = (milliseconds: number, tick: () => void) => () => void;
 
 type Connection = "connecting" | "live" | "offline";
 
@@ -116,9 +111,16 @@ function useLayout(instance: string | null, recording: Recording | null): Laid {
 	return laid.identity === identity ? laid : notLaid;
 }
 
-function Reconnect({ reconnect }: { readonly reconnect: () => void }): ReactElement {
+/** Opens the feed again. In the viewer's header it takes the look of the header's own buttons. */
+function Reconnect({
+	reconnect,
+	inHeader,
+}: {
+	readonly reconnect: () => void;
+	readonly inHeader: boolean;
+}): ReactElement {
 	return (
-		<button type="button" onClick={reconnect}>
+		<button type="button" className={inHeader ? "header-button" : undefined} onClick={reconnect}>
 			Reconnect
 		</button>
 	);
@@ -145,48 +147,44 @@ function Screen({
 			<p className="eyebrow">PETRUS / MARKDOWN CHAT</p>
 			<h1>{problem === null ? headings[connection] : "Cannot show this net"}</h1>
 			{problem !== null && <p role="alert">{problem}</p>}
-			{connection === "offline" && <Reconnect reconnect={reconnect} />}
+			{connection === "offline" && <Reconnect reconnect={reconnect} inHeader={false} />}
 		</main>
 	);
 }
 
-/** The lines of the host's terminal, oldest first, each at the replay position it was written at. */
-function HostLog({ notes }: { readonly notes: readonly ViewNote[] }): ReactElement {
-	return (
-		<aside className="host-log" aria-label="Host log">
-			<ol>
-				{notes.map((note, index) => (
-					<li key={index}>
-						<small>{note.position}</small> {note.text}
-					</li>
-				))}
-			</ol>
-		</aside>
-	);
-}
+/** What the viewer's chip says of each state of the feed: the frames are live only while messages come. */
+const chips: Readonly<Record<Connection, "live" | "offline">> = {
+	connecting: "offline",
+	live: "live",
+	offline: "offline",
+};
 
-function Status({
+/** What the page adds to the viewer's header: the way to open a feed again that is lost. */
+function HeaderTools({
 	connection,
 	reconnect,
 }: {
 	readonly connection: Connection;
 	readonly reconnect: () => void;
-}): ReactElement {
-	return (
-		<>
-			<span className="status" role="status" aria-label="Connection">
-				{connection === "live" ? "Live" : "Offline"}
-			</span>
-			{connection === "offline" && <Reconnect reconnect={reconnect} />}
-		</>
-	);
+}): ReactElement | null {
+	return connection === "offline" ? <Reconnect reconnect={reconnect} inHeader /> : null;
 }
 
 /**
  * Shows the net of the running host and follows its commits. It shows only what the feed could check: a failure
  * of the feed replaces the net with its message. The page changes nothing in the host.
  */
-export function App({ open, timer: _timer }: { readonly open: LiveSource; readonly timer: PlayTimer }): ReactElement {
+export function App({
+	open,
+	timer,
+	clock,
+}: {
+	readonly open: LiveSource;
+	/** The interval of the viewer's play control. */
+	readonly timer: PlayTimer;
+	/** Writes a time of the host's clock, which counts milliseconds. */
+	readonly clock: ClockText;
+}): ReactElement {
 	const { view, connection, reconnect } = useFeed(open);
 	const laid = useLayout(view.instance, view.recording);
 	const problem = view.failed ?? laid.problem;
@@ -194,15 +192,15 @@ export function App({ open, timer: _timer }: { readonly open: LiveSource; readon
 		return <Screen connection={connection} problem={problem} reconnect={reconnect} />;
 	}
 	return (
-		<>
-			{/* When Viewer takes them, `timer`, `live` (from `connection`) and `notes` go here: HostLog below goes away. */}
-			<Viewer
-				key={laid.identity}
-				recording={view.recording}
-				layout={laid.layout}
-				toolbar={<Status connection={connection} reconnect={reconnect} />}
-			/>
-			<HostLog notes={view.notes} />
-		</>
+		<Viewer
+			key={laid.identity}
+			recording={view.recording}
+			layout={laid.layout}
+			timer={timer}
+			live={chips[connection]}
+			notes={view.notes}
+			clock={clock}
+			toolbar={<HeaderTools connection={connection} reconnect={reconnect} />}
+		/>
 	);
 }

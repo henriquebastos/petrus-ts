@@ -2,11 +2,13 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test } from "vitest";
 import type { Recording } from "@petrus/net-view-model";
+import type { PlayTimer } from "@petrus/net-viewer-react";
 import { App } from "../viewer/app.tsx";
 import { Viewer } from "@petrus/net-viewer-react";
 
 beforeAll(() => {
 	// jsdom has no layout. The browser proof checks measured nodes, edges and viewport controls.
+	Element.prototype.scrollIntoView = (): undefined => undefined;
 	globalThis.ResizeObserver = class {
 		observe(): undefined {
 			return undefined;
@@ -20,6 +22,9 @@ beforeAll(() => {
 	};
 });
 afterEach(cleanup);
+
+/** These tests never play, so the timer never ticks. */
+const timer: PlayTimer = () => () => undefined;
 
 const recording: Recording = {
 	format: "petrus-recording-1",
@@ -65,8 +70,12 @@ test("navigates both history boundaries and preserves duplicate and changed toke
 				routes: {},
 				labels: {},
 			}}
+			timer={timer}
 		/>,
 	);
+	fireEvent.click(screen.getByRole("tab", { name: "Node" }));
+	expect(screen.queryByRole("list", { name: "Token values" })).toBeNull();
+	fireEvent.change(screen.getByLabelText("Selected node"), { target: { value: "place:orders" } });
 	expect(within(screen.getByRole("list", { name: "Token values" })).getAllByText('"first"')).toHaveLength(2);
 	fireEvent.click(screen.getByRole("button", { name: "Next event" }));
 	expect(within(screen.getByRole("list", { name: "Token values" })).getByText(/"next": "second"/)).toBeDefined();
@@ -78,12 +87,14 @@ test("navigates both history boundaries and preserves duplicate and changed toke
 	expect(screen.getByRole("button", { name: "Previous event" })).toHaveProperty("disabled", true);
 	fireEvent.click(screen.getByRole("button", { name: "Final frame" }));
 	expect(screen.getByRole("button", { name: "Final frame" })).toHaveProperty("disabled", true);
-	fireEvent.change(screen.getByLabelText("Replay position"), { target: { value: "1" } });
+	fireEvent.click(screen.getByRole("button", { name: "Go to event 1: initial-orders" }));
 	fireEvent.change(screen.getByLabelText("Selected node"), { target: { value: "transition:produce" } });
-	expect(screen.getByText("Enabled bindings")).toBeDefined();
-	expect(screen.getByText(/"slot": "slot"/)).toBeDefined();
+	const inspector = within(screen.getByRole("complementary", { name: "Node inspector" }));
+	expect(inspector.getByText("Enabled bindings")).toBeDefined();
+	expect(inspector.getByText(/"slot": "slot"/)).toBeDefined();
 	fireEvent.change(screen.getByLabelText("Selected node"), { target: { value: "place:free" } });
 	expect(within(screen.getByRole("list", { name: "Token values" })).getAllByText('"slot"')).toHaveLength(2);
+	fireEvent.click(screen.getByRole("tab", { name: "Run history" }));
 	const orders = document.querySelector('[data-id="place:orders"]');
 	if (orders === null) throw new Error("The orders node was not rendered");
 	fireEvent.click(orders);
@@ -94,7 +105,7 @@ test("loads a validated recording after a failed request and an explicit retry",
 	let attempts = 0;
 	const request: typeof fetch = () =>
 		Promise.resolve(++attempts === 1 ? new Response("unavailable", { status: 503 }) : Response.json(recording));
-	render(<App request={request} />);
+	render(<App request={request} timer={timer} />);
 	expect(screen.getByText("Loading the recorded run…")).toBeDefined();
 	expect((await screen.findByRole("alert")).textContent).toContain("503");
 	fireEvent.click(screen.getByRole("button", { name: "Try again" }));
@@ -105,15 +116,15 @@ test("loads a validated recording after a failed request and an explicit retry",
 });
 
 test("rejects an invalid recording rather than showing an empty net", async () => {
-	render(<App request={() => Promise.resolve(Response.json({ frames: [] }))} />);
+	render(<App request={() => Promise.resolve(Response.json({ frames: [] }))} timer={timer} />);
 	expect((await screen.findByRole("alert")).textContent).toContain("invalid format");
-	expect(screen.queryByLabelText("Replay position")).toBeNull();
+	expect(screen.queryByRole("navigation", { name: "Event timeline" })).toBeNull();
 });
 
 test("an aborted request cannot replace a newer recording with its error", async () => {
 	const pending = Promise.withResolvers<Response>();
-	const { rerender } = render(<App request={() => pending.promise} />);
-	rerender(<App request={() => Promise.resolve(Response.json(recording))} />);
+	const { rerender } = render(<App request={() => pending.promise} timer={timer} />);
+	rerender(<App request={() => Promise.resolve(Response.json(recording))} timer={timer} />);
 	expect(await screen.findByRole("heading", { name: recording.title })).toBeDefined();
 	await act(async () => {
 		pending.reject(new Error("stale request"));

@@ -2,7 +2,8 @@
 
 The host shows producer-consumer, dining-philosopher, and PR-review recordings through the same viewer packages.
 It supports pan, zoom, node selection, token inspection, and history navigation. It cannot change or fire the net.
-The viewer follows the system color preference, including changes while the page is open.
+The viewer follows the system color preference, including changes while the page is open, until the reader picks a theme.
+`../../../packages/net-viewer-react/README.md` describes the rail, the keys, and the live mode, which this host does not use.
 
 From the repository root:
 
@@ -26,7 +27,7 @@ Test: `../test/recording.test.ts` "records real handler runs with conserved slot
 ## 1a Inspection preserves coloured tokens
 
 The producer-consumer graph has eight places, four transitions, and twelve arcs. The busy places hold handler bindings.
-The result places receive handler results. Select a node on the canvas or through the inspector's selector.
+The result places receive handler results. Select a node on the canvas or through the selector of the NODE tab.
 Place inspection shows every token value, including duplicates. Transition inspection shows enabled bindings
 computed by Petrus TS. Enabled binding elements can compete for the same tokens.
 
@@ -46,6 +47,7 @@ The log does not retain Jensen step boundaries. Equal timestamps do not identify
 The clock records logical ticks, not elapsed milliseconds. The browser only reads the recording.
 
 The initial position shows the first ingress. The first-frame button shows the empty instance before that ingress.
+The step inspector derives its marking change from two neighbouring frames, so it is not an occurrence's own record.
 The final frame contains three used items and two free slots. Reload returns to the first ingress.
 ELK supplies automatic node placement and arc routes through the separate layout package.
 The package accepts other valid Petrus nets. The example selector offers two classical recordings and three PR-review recordings.
@@ -61,7 +63,7 @@ The orb supplies this executable. `knip.json` permits that external binary only 
 pnpm --filter @petrus/example-classics verify:viewer http://localhost:5300
 ```
 
-`../verify-viewer.ts` uses the browser controls at all 121 positions across five recordings. It checks node counts, arcs, enabled
+`../verify-viewer.ts` uses the tape ticks and the NODE tab at all 121 positions across five recordings. It checks node counts, arcs, enabled
 transitions, inspected token values, final items, and reload against the served recording.
 The recorder tests exercise real Durable tasks. The UI tests use jsdom without layout.
 Browser inspection is still required for layout and pointer behavior.

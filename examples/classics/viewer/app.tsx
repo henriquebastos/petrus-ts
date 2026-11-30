@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { Recording, NetLayout } from "@petrus/net-view-model";
 import { readRecording } from "@petrus/net-view-model";
 import { layoutNet } from "@petrus/net-layout";
+import type { PlayTimer } from "@petrus/net-viewer-react";
 import { Viewer } from "@petrus/net-viewer-react";
 
 type Load =
@@ -11,7 +12,7 @@ type Load =
 	| { readonly kind: "failed"; readonly message: string };
 
 /** Loads one validated, display-only recording. A failed load never becomes an empty net. */
-export function App({ request }: { readonly request: typeof fetch }): ReactElement {
+export function App({ request, timer }: { readonly request: typeof fetch; readonly timer: PlayTimer }): ReactElement {
 	const [load, setLoad] = useState<Load>({ kind: "loading" });
 	const [attempt, setAttempt] = useState(0);
 	const [file, setFile] = useState("run.json");
@@ -38,6 +39,7 @@ export function App({ request }: { readonly request: typeof fetch }): ReactEleme
 				key={file}
 				recording={load.recording}
 				layout={load.layout}
+				timer={timer}
 				toolbar={
 					<select
 						aria-label="Example net"

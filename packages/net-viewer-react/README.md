@@ -2,20 +2,73 @@
 
 `NetCanvas`, `Inspector`, and `Viewer` consume the display types from `../net-view-model/src/index.ts`.
 The canvas needs topology, layout, a frame, and selection callbacks. The inspector needs the selected node and frame.
-`Viewer` composes these components with a compact header, event strip, and back and forward controls.
-Its optional toolbar slot lets the host add controls without changing the viewer.
+`Viewer` composes them into one page: a header with a source chip, the canvas at the left, a rail at the right,
+then a tape of ticks, a transport row, and a status line. Its optional toolbar slot lets the host add controls.
 
 The host supplies layout. This package has no ELK, runtime replay, or Durable dependency.
-Mount a new viewer with a different React key when changing the recording or topology.
-The example host in `../../examples/classics/viewer/app.tsx` uses the same viewer for both classical nets.
+The host also supplies `timer`, the interval that play uses, so the package never reads a clock.
+The optional `clock` writes the `at` of a frame or a note in the history cards, the LOG and the step inspector.
+Without it a time is a logical tick, `t<at>`. A host whose clock counts milliseconds passes one that gives a time
+of day, as `../../examples/markdown-chat/viewer/main.tsx` does, and keeps it the same function between renders.
+Test: `test/viewer.test.tsx`
+"the history cards, the LOG and the step inspector write a time as a logical tick, or as the host's clock says".
+Mount a new viewer with a different React key when the instance, the recording, or the topology changes.
+The example host in `../../examples/classics/viewer/app.tsx` uses the same viewer for all its nets.
+
+## 1a The rail
+
+The step inspector is at the top: kind, label, time, the binding, the marking change, and the enabled bindings.
+"Marking change: removed / added (derived)" is `markingChange` of the frame before and the frame at the cursor.
+It lists token values as JSON per place. It is not the occurrence's own record.
+Below are three tabs. RUN HISTORY has one card per frame; a click moves the cursor, and the cursor's card stays in view.
+LOG lists the `notes` prop. A note belongs to the step after which the host wrote it, `position - 1`;
+it is dimmed when `position > cursor + 1`.
+NODE is the inspector of the selected node: every token value of a place, or the enabled bindings of a transition.
+
+Tests: `test/viewer.test.tsx`
+"the step inspector shows an occurrence's binding and its removed and added tokens as JSON per place",
+"a click on a history card or a tape tick moves the cursor, and the rail keeps the cursor's card in view" and
+"the LOG tab dims a note written after a later frame than the cursor's, and not one written after the cursor's".
+
+## 1b Navigation and live frames
+
+The transport has first, back, play or pause, forward, last, and `cursor / last`. The keys are `[` and `]` to step,
+`{` and `}` for the ends, Space for play, and `l` for "Go live". A focused text or choice control keeps its keys.
+Play steps forward on `timer` and stops at the last frame.
+
+With no `live` prop the chip reads `RECORDED` and the cursor starts at the first ingress.
+With `live`, `recording.frames` may be longer on a later render. The cursor is derived: while the reader follows,
+it is the last frame. A step back stops following and the chip reads `BEHIND n`.
+A step to the last frame, or "Go live", follows again. `live="offline"` shows `OFFLINE`.
+A cursor past the end is shown at the last frame.
+
+Tests: `test/viewer.test.tsx` "a live viewer follows the last frame as frames arrive, until the reader steps back",
+"Go live and a step to the last frame both follow again",
+"the keys step, jump, play and go live, and a focused form control keeps its keys" and
+"play steps forward on the injected timer and stops at the last frame".
+
+## 1c Look
 
 Load React Flow's stylesheet, then the public `@petrus/net-viewer-react/style.css` export.
-The default stylesheet includes document-level theme and reset rules for the full-page viewer.
-It follows the system light or dark preference. Hosts can instead provide their own styles.
+The stylesheet includes document-level theme and reset rules for a full-page viewer.
+The palette is Catppuccin Latte and Mocha. It follows the system preference until the reader picks a theme
+with the header button, which sets `data-theme` on the document root. The fonts are Inter and JetBrains Mono
+when the system has them, and system fonts otherwise. The package downloads no font.
 
-Adjacent forward occurrences animate input arcs, then output arcs. Backward moves and jumps do not animate execution.
+A place is a 50-unit circle with one dot per token up to four, and the count above that.
+A transition is a 20-by-50 bar: green when enabled, grey when not, with a ring in the firing colour on the last occurrence.
+Arcs into an enabled transition are solid and the others are dim. A node shows a tooltip on hover.
+
+A forward step animates: dots travel the input arcs, then the output arcs, and the bar flashes.
+Frames that arrive under a following reader animate the last occurrence among them. Backward moves and jumps do not animate.
 The dots indicate arc flow, not token multiplicity or elapsed runtime. Reduced-motion preference disables them.
 The displayed marking is the selected frame, not a temporary animation state.
+
+Tests: `test/viewer.test.tsx` "a place shows one dot per token up to four and a count above that, and each node has a tooltip",
+"the theme toggle moves from the system theme to Mocha, to Latte and back, and a new viewer keeps the choice" and
+"frames that arrive under a following reader flash the last occurrence that arrived, and a jump does not".
+
+## 1d Limits
 
 The viewer cannot fire transitions, edit topology, save layout, or import files.
 `../../examples/classics/verify-viewer.ts` checks the built app in Chromium.

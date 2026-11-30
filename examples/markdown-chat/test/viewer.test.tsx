@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { LiveMessage } from "@petrus/net-view-model";
+import type { ReactElement } from "react";
 import { afterEach, beforeAll, expect, test } from "vitest";
 import type { LiveSource } from "../viewer/app.tsx";
 import { App } from "../viewer/app.tsx";
@@ -8,6 +9,7 @@ import { framesOf, recordingOf, snapshotOf } from "./live-messages.ts";
 
 beforeAll(() => {
 	// jsdom has no layout. A browser checks the measured nodes, arcs and viewport controls.
+	Element.prototype.scrollIntoView = (): undefined => undefined;
 	globalThis.ResizeObserver = class {
 		observe(): undefined {
 			return undefined;
@@ -24,6 +26,13 @@ afterEach(cleanup);
 
 /** No test here plays a recording, so no tick ever comes. */
 const noTimer = (): (() => void) => () => undefined;
+
+/** A clock that the tests can read, in the place of the browser's time of day. */
+const clock = (at: number): string => `at ${String(at)}`;
+
+function app(open: LiveSource): ReactElement {
+	return <App open={open} timer={noTimer} clock={clock} />;
+}
 
 /** The feed of a host, in the hands of a test. */
 function fakeSource(): {
@@ -60,62 +69,74 @@ function fakeSource(): {
 	};
 }
 
-function connection(): string | null {
-	return screen.getByRole("status", { name: "Connection" }).textContent;
+/** The viewer's chip: `LIVE`, `BEHIND n` or `OFFLINE`. */
+function chip(): string | null | undefined {
+	return document.querySelector(".chip")?.textContent;
 }
 
-function positions(): number {
-	return within(screen.getByLabelText<HTMLSelectElement>("Replay position")).getAllByRole("option").length;
+/** The viewer's position, as `cursor / last`; `undefined` while no viewer is shown. */
+function position(): string | undefined {
+	return document.querySelector(".transport output")?.textContent;
 }
 
-test("shows the net of the snapshot, follows the frames that come, and lists the lines of the host's log", async () => {
+/** The lines of the viewer's LOG tab. */
+function logLines(): readonly (string | null)[] {
+	fireEvent.click(screen.getByRole("tab", { name: "Log" }));
+	const list = screen.queryByRole("list", { name: "Host log" });
+	return list === null
+		? []
+		: within(list)
+				.getAllByRole("listitem")
+				.map((line) => line.textContent);
+}
+
+test("shows the net of the snapshot, follows the frames that come, and lists the lines of the host's log with the times of the given clock", async () => {
 	const source = fakeSource();
-	render(<App open={source.open} timer={noTimer} />);
+	render(app(source.open));
 	expect(screen.getByRole("heading", { name: "Connecting to the host…" })).toBeDefined();
 	source.send(snapshotOf(1));
 	expect(await screen.findByRole("heading", { name: "chat.md" })).toBeDefined();
-	expect(connection()).toBe("Live");
-	expect(positions()).toBe(2);
+	expect([chip(), position()]).toStrictEqual(["LIVE", "1 / 1"]);
 	source.send(framesOf(1, 3));
-	expect(positions()).toBe(4);
-	source.send({ type: "note", seq: 0, note: { position: 4, at: 1, source: "host", text: "block 1 written" } });
-	source.send({ type: "note", seq: 0, note: { position: 4, at: 1, source: "host", text: "block 1 written" } });
-	const log = within(screen.getByRole("complementary", { name: "Host log" })).getAllByRole("listitem");
-	expect(log.map((line) => line.textContent)).toStrictEqual(["4 block 1 written"]);
+	expect([chip(), position()]).toStrictEqual(["LIVE", "3 / 3"]);
+	expect(document.querySelector('.card[aria-current="step"] .card-time')?.textContent).toBe("at 3");
+	source.send({ type: "note", seq: 0, note: { position: 4, at: 7, source: "host", text: "block 1 written" } });
+	source.send({ type: "note", seq: 0, note: { position: 4, at: 7, source: "host", text: "block 1 written" } });
+	expect(logLines()).toStrictEqual(["hostat 7 · s3block 1 written"]);
+	expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
 	expect(source.counts()).toStrictEqual({ opened: 1, closed: 0 });
 });
 
 test("frames that do not follow the frames it holds make it open the feed again, and the next snapshot replaces the net", async () => {
 	const source = fakeSource();
-	render(<App open={source.open} timer={noTimer} />);
+	render(app(source.open));
 	source.send(snapshotOf(1));
 	await screen.findByRole("heading", { name: "chat.md" });
 	source.send(framesOf(3, 4));
 	expect(source.counts()).toStrictEqual({ opened: 2, closed: 1 });
-	expect(positions()).toBe(2);
+	expect(position()).toBe("1 / 1");
 	source.send(snapshotOf(4));
-	expect(positions()).toBe(5);
-	expect(connection()).toBe("Live");
+	expect([chip(), position()]).toStrictEqual(["LIVE", "4 / 4"]);
 });
 
 test("a failure of the feed replaces the net with its message, and the next snapshot shows the net again", async () => {
 	const source = fakeSource();
-	render(<App open={source.open} timer={noTimer} />);
+	render(app(source.open));
 	source.send({ type: "failed", message: "The host has not opened its net instance yet." });
 	expect(screen.getByRole("alert").textContent).toBe("The host has not opened its net instance yet.");
 	source.send(snapshotOf(1));
 	expect(await screen.findByRole("heading", { name: "chat.md" })).toBeDefined();
 	source.send({ type: "failed", message: "Replay differs from the committed marking" });
 	expect(screen.getByRole("alert").textContent).toBe("Replay differs from the committed marking");
-	expect(screen.queryByLabelText("Replay position")).toBeNull();
+	expect(position()).toBeUndefined();
 	source.send(snapshotOf(2));
-	expect(positions()).toBe(3);
+	expect(position()).toBe("2 / 2");
 	expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("a text that is no live message is shown as a failure, not as a net", () => {
 	const source = fakeSource();
-	render(<App open={source.open} timer={noTimer} />);
+	render(app(source.open));
 	source.send("{");
 	expect(screen.getByRole("alert").textContent).toContain("SyntaxError");
 	source.send(
@@ -126,7 +147,7 @@ test("a text that is no live message is shown as a failure, not as a net", () =>
 
 test("a lost connection shows that the host does not answer, and Reconnect opens the feed again", async () => {
 	const source = fakeSource();
-	render(<App open={source.open} timer={noTimer} />);
+	render(app(source.open));
 	source.fail();
 	expect(screen.getByRole("heading", { name: "The host does not answer" })).toBeDefined();
 	fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
@@ -135,29 +156,34 @@ test("a lost connection shows that the host does not answer, and Reconnect opens
 	source.send(snapshotOf(2));
 	await screen.findByRole("heading", { name: "chat.md" });
 	source.fail();
-	expect(connection()).toBe("Offline");
-	expect(positions()).toBe(3);
+	// The viewer keeps the net that it has, and its chip says that the feed is gone.
+	expect([chip(), position()]).toStrictEqual(["OFFLINE", "2 / 2"]);
 	fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
 	expect(source.counts()).toStrictEqual({ opened: 3, closed: 2 });
-	source.send(snapshotOf(3));
-	expect(connection()).toBe("Live");
+	// Until a message comes the frames are not live, and a second Reconnect has nothing to do.
+	expect(chip()).toBe("OFFLINE");
 	expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
-	expect(positions()).toBe(4);
+	source.send(snapshotOf(3));
+	expect([chip(), position()]).toStrictEqual(["LIVE", "3 / 3"]);
+	expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
 });
 
-test("a snapshot of another instance lays the net out again, mounts a new viewer, and drops the log of the old one", async () => {
+test("a snapshot of the same instance keeps the reader's place, and one of another instance mounts a new viewer without the old log", async () => {
 	const source = fakeSource();
-	render(<App open={source.open} timer={noTimer} />);
+	render(app(source.open));
 	source.send(snapshotOf(3));
 	await screen.findByRole("heading", { name: "chat.md" });
 	source.send({ type: "note", seq: 0, note: { position: 4, at: 1, source: "host", text: "block 1 written" } });
-	fireEvent.click(screen.getByRole("button", { name: "Final frame" }));
-	expect(connection()).toBe("Live");
-	expect(screen.getByLabelText<HTMLSelectElement>("Replay position").value).toBe("3");
-	source.send(snapshotOf(3, "state@2"));
-	// The net is away while the new one is laid out, and the new viewer starts at its own first position.
+	fireEvent.click(screen.getByRole("button", { name: "Previous event" }));
+	expect([chip(), position()]).toStrictEqual(["BEHIND 1", "2 / 3"]);
+	source.send(snapshotOf(4));
+	expect([chip(), position()]).toStrictEqual(["BEHIND 2", "2 / 4"]);
+	expect(logLines()).toHaveLength(1);
+	source.send(snapshotOf(4, "state@2"));
+	// The net is away while the new one is laid out. The new viewer follows the last frame, as every new one does.
 	expect(screen.getByRole("heading", { name: "Laying out the net…" })).toBeDefined();
 	await screen.findByRole("heading", { name: "chat.md" });
-	expect(screen.getByLabelText<HTMLSelectElement>("Replay position").value).toBe("1");
-	expect(within(screen.getByRole("complementary", { name: "Host log" })).queryAllByRole("listitem")).toHaveLength(0);
+	expect([chip(), position()]).toStrictEqual(["LIVE", "4 / 4"]);
+	expect(logLines()).toStrictEqual([]);
+	expect(screen.getByText("The host supplied no log lines.")).toBeDefined();
 });

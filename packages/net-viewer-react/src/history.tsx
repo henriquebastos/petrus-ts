@@ -1,0 +1,125 @@
+import type { ReactElement } from "react";
+import { memo, useEffect, useRef } from "react";
+import type { ViewFrame, ViewMarking } from "@petrus/net-view-model";
+import { markingChange } from "@petrus/net-view-model";
+
+/** Writes the `at` of a frame or a note for a reader. The host knows what its clock counts. */
+export type ClockText = (at: number) => string;
+
+/** A logical clock reading: the clock of a recording counts ticks, not milliseconds. */
+export const tickText: ClockText = (at) => `t${String(at)}`;
+
+function Deltas({
+	marking,
+	sign,
+	side,
+}: {
+	readonly marking: ViewMarking;
+	readonly sign: string;
+	readonly side: "removed" | "added";
+}): ReactElement {
+	return (
+		<>
+			{Object.entries(marking).map(([place, tokens]) => (
+				<span key={place} className="delta" data-side={side}>
+					{place} {sign}
+					{tokens.length}
+				</span>
+			))}
+		</>
+	);
+}
+
+function EnabledPills({ enabled }: { readonly enabled: ViewFrame["enabled"] }): ReactElement | null {
+	const transitions = [...new Set(enabled.map(({ transition }) => transition))];
+	if (transitions.length === 0) return null;
+	return (
+		<div className="pills">
+			<span className="pills-caption">enabled</span>
+			{transitions.map((transition) => (
+				<span key={transition} className="pill">
+					{transition}
+				</span>
+			))}
+		</div>
+	);
+}
+
+/** A card depends only on its two frames, so a growing history renders only its new cards. */
+const HistoryCard = memo(function HistoryCard({
+	frame,
+	before,
+	index,
+	current,
+	clock,
+	onJump,
+}: {
+	readonly frame: ViewFrame;
+	readonly before: ViewMarking;
+	readonly index: number;
+	readonly current: boolean;
+	readonly clock: ClockText;
+	readonly onJump: (index: number) => void;
+}): ReactElement {
+	const { removed, added } = markingChange(before, frame.marking);
+	return (
+		<li>
+			<button
+				type="button"
+				className="card"
+				data-kind={frame.kind}
+				aria-current={current ? "step" : undefined}
+				onClick={() => {
+					onJump(index);
+				}}
+			>
+				<span className="card-header">
+					<span className="step-badge">s{index}</span>
+					<span className="card-label">{frame.label}</span>
+					<span className="card-time">{frame.at === null ? "" : clock(frame.at)}</span>
+				</span>
+				<span className="card-change">
+					<span className="card-kind">{frame.kind}</span>
+					<Deltas marking={removed} sign="−" side="removed" />
+					<Deltas marking={added} sign="+" side="added" />
+				</span>
+				<EnabledPills enabled={frame.enabled} />
+			</button>
+		</li>
+	);
+});
+
+const noMarking: ViewMarking = {};
+
+/** Every frame as a card. A click moves the cursor, and the card of the cursor stays in view. */
+export function RunHistory({
+	frames,
+	cursor,
+	clock,
+	onJump,
+}: {
+	readonly frames: readonly ViewFrame[];
+	readonly cursor: number;
+	readonly clock: ClockText;
+	readonly onJump: (index: number) => void;
+}): ReactElement {
+	const list = useRef<HTMLOListElement>(null);
+	useEffect(() => {
+		list.current?.querySelector('[aria-current="step"]')?.scrollIntoView({ block: "nearest" });
+	}, [cursor]);
+	return (
+		<ol ref={list} className="history" aria-label="Run history">
+			{frames.map((frame, index) => (
+				<HistoryCard
+					key={index}
+					frame={frame}
+					before={frames[index - 1]?.marking ?? noMarking}
+					index={index}
+					current={index === cursor}
+					clock={clock}
+					onJump={onJump}
+				/>
+			))}
+		</ol>
+	);
+}

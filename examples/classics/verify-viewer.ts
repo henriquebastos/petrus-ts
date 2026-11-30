@@ -45,7 +45,7 @@ const observation = Type.Object({
 });
 
 const inspect = `({
- nodes: Object.fromEntries([...document.querySelectorAll('.react-flow__node')].map(n => [n.dataset.id, n.querySelector('.shape').textContent])),
+ nodes: Object.fromEntries([...document.querySelectorAll('.react-flow__node')].map(n => [n.dataset.id, n.querySelector('.petri-node').dataset.tokens])),
  enabled: [...document.querySelectorAll('.transition[data-enabled="true"] .node-name')].map(n => n.textContent),
  tokens: [...document.querySelectorAll('.tokens pre')].map(n => JSON.parse(n.textContent)),
  edges: document.querySelectorAll('.react-flow__edge').length,
@@ -62,9 +62,15 @@ function assertPlaceCounts(
 	}
 }
 
+/** The node inspector is one tab of the rail. A new viewer opens on the run history. */
+function openNodeTab(): void {
+	browser("click", '.tabs [role="tab"]:nth-of-type(3)');
+}
+
 function verifyFrames(run: Recording, defaultPlace: string): void {
+	openNodeTab();
 	for (const [index, frame] of run.frames.entries()) {
-		browser("select", "#event-choice", String(index));
+		browser("click", `[data-tick="${String(index)}"]`);
 		const place = Object.keys(frame.marking).find((id) => id.includes(":busy")) ?? defaultPlace;
 		browser("select", "#node-choice", `place:${place}`);
 		const {
@@ -94,7 +100,7 @@ try {
 	browser("reload");
 	browser("wait", "--text", "Producer & consumer");
 	assert.equal(parseJson(browser("eval", "--json", inspect), observation).data.result.cursor, "1 / 19");
-	const colors = ["body", ".inspector", ".tokens li", ".react-flow__controls-button"].map(
+	const colors = ["body", ".rail", ".card", ".react-flow__controls-button"].map(
 		(selector) => `getComputedStyle(document.querySelector('${selector}')).backgroundColor`,
 	);
 	const light = colors.map((query) => browser("eval", query));
@@ -123,7 +129,9 @@ try {
 	);
 	for (const scenario of ["skip-b", "arrival-first", "selection-first"] as const) {
 		const file = `pr-${scenario}.json`;
-		const run = readRecording(await (await fetch(new URL(file, url), { headers: { Connection: "close" } })).json());
+		// The preview server closes idle connections, and fetch may pick one that it has just closed: ask once more.
+		const request = (): Promise<Response> => fetch(new URL(file, url), { headers: { Connection: "close" } });
+		const run = readRecording(await (await request().catch(request)).json());
 		assert.deepEqual(
 			run,
 			readRecording(JSON.parse(await readFile(new URL(`viewer/public/${file}`, import.meta.url), "utf8"))),

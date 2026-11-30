@@ -23,6 +23,14 @@ const open: LiveSource = (listener) => {
 
 const container = document.getElementById("root");
 if (container === null) throw new Error("The viewer root is missing");
+/** The host's clock counts milliseconds: a time of it is shown as the time of day here, as `HH:MM:SS`. */
+const timeOfDay = new Intl.DateTimeFormat(undefined, {
+	hour: "2-digit",
+	minute: "2-digit",
+	second: "2-digit",
+	hourCycle: "h23",
+});
+
 createRoot(container).render(
 	<App
 		open={open}
@@ -32,5 +40,6 @@ createRoot(container).render(
 				clearInterval(handle);
 			};
 		}}
+		clock={(at) => timeOfDay.format(at)}
 	/>,
 );

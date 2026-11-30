@@ -17,15 +17,15 @@ export function Inspector({
 	const node = recording.nodes.find(({ id }) => id === selected);
 	return (
 		<aside className="inspector" aria-label="Node inspector">
-			<p className="eyebrow">INSPECTOR</p>
 			<label htmlFor="node-choice">Selected node</label>
 			<select
 				id="node-choice"
-				value={selected}
+				value={node?.id ?? ""}
 				onChange={(event) => {
 					onSelect(event.target.value);
 				}}
 			>
+				{node === undefined && <option value="">Choose a node, or click one on the canvas</option>}
 				{recording.nodes.map((entry) => (
 					<option key={entry.id} value={entry.id}>
 						{entry.name} · {entry.kind}
@@ -33,13 +33,6 @@ export function Inspector({
 				))}
 			</select>
 			{node && <NodeDetails node={node} frame={frame} />}
-			<div className="event-detail">
-				<h3>Current event</h3>
-				<p className="event-kind">{frame.kind}</p>
-				<strong>{frame.label}</strong>
-				<p className="muted">Logical time: {frame.at ?? "not started"}</p>
-				<pre aria-label="Event binding">{JSON.stringify(frame.binding, null, 2)}</pre>
-			</div>
 			<details className="provenance">
 				<summary>About this recording</summary>
 				<p className="muted">
@@ -74,7 +67,7 @@ function NodeDetails({
 					<p className="muted">
 						Computed by Petrus TS at this replay position. Enabled does not mean selected to fire.
 					</p>
-					<pre>
+					<pre className="json">
 						{JSON.stringify(
 							frame.enabled.filter(({ transition }) => transition === node.name).map(({ binding }) => binding),
 							null,

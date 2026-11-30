@@ -10,6 +10,10 @@ Place IDs and transition IDs have separate prefixes. Parallel arcs keep separate
 The host must create topology from a valid net and provide JSON-compatible tokens for serialized recordings.
 Guards and arc expressions remain in Petrus. They are not display strings that the viewer can execute.
 
+`markingChange` gives the multiset difference of two markings per place: the tokens removed and the tokens added.
+Tokens are equal when their `tokenKey` is equal. A token that an occurrence takes and puts back is on neither side.
+`ViewNote` is one line of a host's log, with the number of frames that existed when the host wrote it.
+
 `NetLayout` is separate data: node positions, directed point lists for arc routes, and arc-label positions.
 It contains no React objects. A host can supply saved layout data or call a layout package.
 
@@ -40,3 +44,4 @@ Test: `test/marking-change.test.ts`
 
 Tests: `test/model.test.ts` "displays an empty net and treats prototype names as token keys".
 `../../examples/classics/test/recording.test.ts` "projection preserves parallel arcs and separates place IDs from transition IDs".
+`test/marking-change.test.ts` "before minus removed plus added is after, and no place has an equal token on both sides".

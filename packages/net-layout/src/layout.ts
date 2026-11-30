@@ -15,15 +15,15 @@ export async function layoutNet(graph: NetGraph): Promise<NetLayout> {
 			"elk.algorithm": "layered",
 			"elk.direction": "RIGHT",
 			"elk.spacing.nodeNode": "60",
-			"elk.layered.spacing.nodeNodeBetweenLayers": "60",
+			"elk.layered.spacing.nodeNodeBetweenLayers": "36",
 			"elk.nodeLabels.placement": "OUTSIDE V_BOTTOM H_CENTER",
 			"elk.randomSeed": "1",
 		},
 		children: graph.nodes.map(({ id, name, kind }) => ({
 			id,
-			width: kind === "transition" ? 16 : 44,
-			height: 44,
-			labels: [{ text: name, width: name.length * 8 + 8, height: 22 }],
+			width: kind === "transition" ? 20 : 50,
+			height: 50,
+			labels: [{ text: name, width: name.length * 7 + 8, height: 20 }],
 		})),
 		edges: graph.arcs.map(
 			({ id, source, target, label }): ElkExtendedEdge => ({

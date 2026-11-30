@@ -1,149 +1,254 @@
 import type { ReactElement, ReactNode } from "react";
 import { useState } from "react";
-import type { Recording, NetLayout } from "@petrus/net-view-model";
+import type { Recording, NetLayout, ViewFrame, ViewNote } from "@petrus/net-view-model";
 import { NetCanvas } from "./graph.tsx";
+import type { ClockText } from "./history.tsx";
+import { RunHistory, tickText } from "./history.tsx";
 import { Inspector } from "./inspector.tsx";
+import type { KeyAction } from "./keys.ts";
+import { useKeys } from "./keys.ts";
+import { NoteLog } from "./log.tsx";
+import type { Navigation, PlayTimer } from "./navigation.ts";
+import { useNavigation } from "./navigation.ts";
+import { StepInspector } from "./step-inspector.tsx";
+import { ThemeToggle, useTheme } from "./theme.tsx";
+import { Tape, Transport } from "./transport.tsx";
 
-/** Navigates a recorded run without changing any execution state. */
+type Live = "live" | "offline" | undefined;
+type RailTab = "history" | "log" | "node";
+
+const tabs: readonly (readonly [RailTab, string])[] = [
+	["history", "Run history"],
+	["log", "Log"],
+	["node", "Node"],
+];
+const verbs: Readonly<Record<ViewFrame["kind"], string>> = { initial: "", ingress: "ingress ", occurrence: "fired " };
+/** Shown for a recording without frames, which `readRecording` rejects but a host may still pass. */
+const noFrame: ViewFrame = { kind: "initial", label: "No frames", at: null, binding: {}, marking: {}, enabled: [] };
+const noNotes: readonly ViewNote[] = [];
+
+function chipOf(live: Live, following: boolean, behind: number): { readonly kind: string; readonly label: string } {
+	if (live === undefined) return { kind: "recorded", label: "RECORDED" };
+	if (live === "offline") return { kind: "offline", label: "OFFLINE" };
+	return following ? { kind: "live", label: "LIVE" } : { kind: "behind", label: `BEHIND ${String(behind)}` };
+}
+
+function Header({
+	title,
+	chip,
+	children,
+}: {
+	readonly title: string;
+	readonly chip: ReturnType<typeof chipOf>;
+	readonly children: ReactNode;
+}): ReactElement {
+	return (
+		<header className="topbar">
+			<div className="topbar-side">
+				<span className="brand">petrus</span>
+				<h1>{title}</h1>
+			</div>
+			<span className="chip" data-kind={chip.kind} title="Where these frames come from">
+				{chip.label}
+			</span>
+			<div className="topbar-side topbar-end">{children}</div>
+		</header>
+	);
+}
+
+function Tabs({ tab, onTab }: { readonly tab: RailTab; readonly onTab: (tab: RailTab) => void }): ReactElement {
+	return (
+		<div className="tabs" role="tablist" aria-label="Rail">
+			{tabs.map(([id, label]) => (
+				<button
+					key={id}
+					type="button"
+					role="tab"
+					aria-selected={tab === id}
+					onClick={() => {
+						onTab(id);
+					}}
+				>
+					{label}
+				</button>
+			))}
+		</div>
+	);
+}
+
+type RailProps = {
+	readonly recording: Recording;
+	readonly frame: ViewFrame;
+	readonly cursor: number;
+	readonly notes: readonly ViewNote[];
+	readonly clock: ClockText;
+	readonly selected: string;
+	readonly onSelect: (id: string) => void;
+	readonly onJump: (index: number) => void;
+};
+
+function TabPanel({ tab, ...props }: RailProps & { readonly tab: RailTab }): ReactElement {
+	if (tab === "history")
+		return (
+			<RunHistory frames={props.recording.frames} cursor={props.cursor} clock={props.clock} onJump={props.onJump} />
+		);
+	if (tab === "log") return <NoteLog notes={props.notes} cursor={props.cursor} clock={props.clock} />;
+	return (
+		<Inspector recording={props.recording} frame={props.frame} selected={props.selected} onSelect={props.onSelect} />
+	);
+}
+
+/** The step at the cursor above the tabs: the run history, the host's log, and the selected node. */
+function Rail({
+	tab,
+	onTab,
+	...props
+}: RailProps & { readonly tab: RailTab; readonly onTab: (tab: RailTab) => void }): ReactElement {
+	const { recording, cursor } = props;
+	return (
+		<aside className="rail" aria-label="Observation rail">
+			<StepInspector
+				frame={props.frame}
+				before={recording.frames[cursor - 1]?.marking ?? noFrame.marking}
+				cursor={cursor}
+				last={Math.max(0, recording.frames.length - 1)}
+				clock={props.clock}
+				onFocus={(kind, name) => {
+					const node = recording.nodes.find((entry) => entry.kind === kind && entry.name === name);
+					if (node) props.onSelect(node.id);
+				}}
+			/>
+			<Tabs tab={tab} onTab={onTab} />
+			<div className="tab-panel" role="tabpanel">
+				<TabPanel tab={tab} {...props} />
+			</div>
+		</aside>
+	);
+}
+
+function keyActions(
+	{ cursor, last, go, togglePlay }: Navigation,
+	goLive: (() => void) | undefined,
+): Readonly<Record<KeyAction, () => void>> {
+	return {
+		back: () => {
+			go(cursor - 1);
+		},
+		forward: () => {
+			go(cursor + 1);
+		},
+		first: () => {
+			go(0);
+		},
+		last: () => {
+			go(last);
+		},
+		play: togglePlay,
+		live: () => goLive?.(),
+	};
+}
+
+/** What the rail shows when the host passes no notes or no way to write a time: no line, and logical ticks. */
+function shown(
+	notes: readonly ViewNote[] | undefined,
+	clock: ClockText | undefined,
+): Pick<RailProps, "notes" | "clock"> {
+	return { notes: notes ?? noNotes, clock: clock ?? tickText };
+}
+
+/** The transition of the last occurrence among the frames that a forward step brought, if any. */
+function firedSince(frames: readonly ViewFrame[], { pulse, since, cursor }: Navigation): string | null {
+	if (pulse === 0) return null;
+	return frames.slice(since, cursor + 1).findLast(({ kind }) => kind === "occurrence")?.label ?? null;
+}
+
+/**
+ * Navigates frames without changing any execution state. With `live`, `recording.frames` may grow between
+ * renders: the reader follows the last frame until they move back. The host mounts a new viewer, by `key`,
+ * when the instance or the topology changes. `clock` writes the `at` of a frame or a note; without it the reading
+ * is a logical tick, `t<at>`. A host whose clock counts milliseconds passes one that gives a time of day, and
+ * keeps it the same function between renders.
+ */
 export function Viewer({
 	recording,
 	layout,
+	timer,
 	toolbar,
+	live,
+	notes,
+	clock,
 }: {
 	readonly recording: Recording;
 	readonly layout: NetLayout;
+	readonly timer: PlayTimer;
 	readonly toolbar?: ReactNode;
+	readonly live?: "live" | "offline" | undefined;
+	readonly notes?: readonly ViewNote[] | undefined;
+	readonly clock?: ClockText | undefined;
 }): ReactElement {
-	const [position, setPosition] = useState({ cursor: Math.min(1, recording.frames.length - 1), pulse: 0 });
-	const { cursor, pulse } = position;
-	function setCursor(next: number): void {
-		setPosition({ cursor: next, pulse: next === cursor + 1 ? pulse + 1 : 0 });
+	const { frames } = recording;
+	const navigation = useNavigation(Math.max(0, frames.length - 1), live !== undefined, timer);
+	const { cursor, last, following, go } = navigation;
+	const [selected, setSelected] = useState("");
+	const [tab, setTab] = useState<RailTab>("history");
+	const [theme, nextTheme] = useTheme();
+	const frame = frames[cursor] ?? noFrame;
+	const goLive =
+		live === undefined || following
+			? undefined
+			: () => {
+					go(last);
+				};
+	const actions = keyActions(navigation, goLive);
+	useKeys((action) => {
+		actions[action]();
+	});
+	function select(id: string): void {
+		setSelected(id);
+		setTab("node");
 	}
-	const [selected, setSelected] = useState(recording.nodes[0]?.id ?? "");
-	const frame = recording.frames[cursor];
-	if (frame === undefined) throw new Error("The replay cursor is outside the recording");
 	return (
 		<main className="viewer">
-			<header className="topbar">
-				<span className="brand">petrus</span>
-				<h1>{recording.title}</h1>
-				<span className="status">Read only</span>
+			<Header title={recording.title} chip={chipOf(live, following, last - cursor)}>
 				{toolbar}
-			</header>
+				<ThemeToggle theme={theme} onNext={nextTheme} />
+			</Header>
 			<div className="workspace">
-				<section className="canvas-panel" aria-label="Net canvas">
-					<div className="canvas-heading">
-						<span>
-							Executable net{" "}
-							<small>
-								{recording.nodes.length} nodes · {recording.arcs.length} arcs
-							</small>
-						</span>
-						<span className="legend">
-							<i /> enabled <b /> last occurrence
-						</span>
-					</div>
-					<div className="canvas">
-						<NetCanvas
-							recording={recording}
-							layout={layout}
-							frame={frame}
-							pulse={pulse}
-							selected={selected}
-							onSelect={setSelected}
-						/>
-					</div>
+				<section className="canvas" aria-label="Net canvas">
+					<NetCanvas
+						recording={recording}
+						layout={layout}
+						frame={frame}
+						pulse={navigation.pulse}
+						fired={firedSince(frames, navigation)}
+						selected={selected}
+						theme={theme}
+						onSelect={select}
+					/>
 				</section>
-				<Inspector recording={recording} frame={frame} selected={selected} onSelect={setSelected} />
+				<Rail
+					recording={recording}
+					frame={frame}
+					cursor={cursor}
+					{...shown(notes, clock)}
+					selected={selected}
+					onSelect={select}
+					onJump={go}
+					tab={tab}
+					onTab={setTab}
+				/>
 			</div>
-			<nav className="event-strip" aria-label="Event timeline">
-				<span className="eyebrow">EVENTS</span>
-				<div className="event-track">
-					{recording.frames.map((entry, index) => (
-						<button
-							key={index}
-							type="button"
-							className="event-tick"
-							data-kind={entry.kind}
-							aria-current={index === cursor ? "step" : undefined}
-							aria-label={`Go to event ${String(index)}: ${entry.label}`}
-							title={`${String(index)} · ${entry.kind} · ${entry.label}`}
-							onClick={() => {
-								setCursor(index);
-							}}
-						>
-							<i />
-							<span>{index}</span>
-						</button>
-					))}
-				</div>
-			</nav>
-			<section className="timeline" aria-label="Replay navigation">
-				<div className="transport">
-					<button
-						type="button"
-						aria-label="First frame"
-						disabled={cursor === 0}
-						onClick={() => {
-							setCursor(0);
-						}}
-					>
-						⏮
-					</button>
-					<button
-						type="button"
-						aria-label="Previous event"
-						disabled={cursor === 0}
-						onClick={() => {
-							setCursor(cursor - 1);
-						}}
-					>
-						←
-					</button>
-					<output aria-live="polite">
-						{cursor} / {recording.frames.length - 1}
-					</output>
-					<button
-						type="button"
-						aria-label="Next event"
-						disabled={cursor === recording.frames.length - 1}
-						onClick={() => {
-							setCursor(cursor + 1);
-						}}
-					>
-						→
-					</button>
-					<button
-						type="button"
-						aria-label="Final frame"
-						disabled={cursor === recording.frames.length - 1}
-						onClick={() => {
-							setCursor(recording.frames.length - 1);
-						}}
-					>
-						⏭
-					</button>
-				</div>
-				<label htmlFor="event-choice">Replay position</label>
-				<select
-					id="event-choice"
-					value={cursor}
-					onChange={(event) => {
-						setCursor(Number(event.target.value));
-					}}
-				>
-					{recording.frames.map((entry, index) => (
-						<option key={index} value={index}>
-							{index} · {entry.kind} · {entry.label}
-						</option>
-					))}
-				</select>
-			</section>
+			<Tape frames={frames} cursor={cursor} onJump={go} />
+			<Transport navigation={navigation} goLive={goLive} />
 			<footer className="statusbar">
-				<span>
-					{frame.kind} · {frame.label}
+				<span role="status">
+					{verbs[frame.kind]}
+					{frame.label}
 				</span>
-				<span>Recorded positions · not elapsed time</span>
+				<span className="statusbar-note">
+					{recording.nodes.length} nodes · {recording.arcs.length} arcs · positions are log entries, not elapsed
+					time
+				</span>
 			</footer>
 		</main>
 	);
