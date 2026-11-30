@@ -55,10 +55,12 @@ function viewMarking(marking: Marking): ViewMarking {
 /**
  * Follows the log of a running net instance. Each wake asks for one read of the committed state; reads run one at
  * a time, after the wake has returned, and wakes during a read give one more read. A read replays only the log
- * entries it has not seen, and emits their frames when the replayed marking is the committed one.
+ * entries that no read before it has replayed, and emits their frames when the replayed marking is the
+ * committed one.
  *
  * It emits no frame that it could not check: a frame reaches a display only from a read whose replay ended at
- * the committed marking. When a read rejects, the replay throws, or the replayed marking differs from the
+ * the committed marking. The one frame that no read checks is the first: until a read has agreed, `snapshot`
+ * gives the recording of an empty log, which is the frame of the empty marking with an empty committed marking. When a read rejects, the replay throws, or the replayed marking differs from the
  * committed one (as after an edit of the net's code between two starts of its host), it emits `failed` once and
  * reports the error. The next read that agrees emits a whole recording. Nothing it does throws into the host,
  * and it leaves no rejection unhandled.
@@ -69,7 +71,8 @@ export function followLog(options: FollowOptions): Follower {
 	// What `replay` gives for an empty log: the frame of the empty marking.
 	const frames: ViewFrame[] = [...replay(net, [])];
 	let marking: Marking = {};
-	let seen = 0;
+	/** The number of entries of the log that are replayed: one less than `frames.length`, whose first frame no entry made. */
+	let replayedEntries = 0;
 	let committed: ViewMarking = {};
 	let failed: string | null = null;
 	let pending = false;
@@ -102,18 +105,18 @@ export function followLog(options: FollowOptions): Follower {
 			: { type: "failed", message: failed };
 	}
 
-	/** Replays the entries after the ones seen, and keeps their frames. A throw of the replay leaves the frames and the marking as they were. */
+	/** Replays the entries after the ones replayed, and keeps their frames. A throw of the replay leaves the frames and the marking as they were. */
 	function advance(state: NetInstanceState): readonly ViewFrame[] {
-		if (state.log.length < seen) throw new Error("The log is shorter than the part already replayed");
+		if (state.log.length < replayedEntries) throw new Error("The log is shorter than the part already replayed");
 		let next = marking;
-		const added = state.log.slice(seen).map((entry) => {
+		const added = state.log.slice(replayedEntries).map((entry) => {
 			const replayed = replayEntry(net, next, entry);
 			next = replayed.marking;
 			return replayed.frame;
 		});
 		frames.push(...added);
 		marking = next;
-		seen = state.log.length;
+		replayedEntries = state.log.length;
 		return added;
 	}
 

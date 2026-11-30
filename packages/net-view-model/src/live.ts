@@ -2,12 +2,15 @@ import type { Recording, ViewFrame, ViewMarking, ViewNote } from "./model.ts";
 
 /**
  * What a host sends to a display that follows a running net instance.
- * - `recording`: a whole snapshot. It always replaces what the display has. The host supplies `instance`: it names
- *   one net instance over restarts of its host, and differs between instances.
+ * - `recording`: the whole recording so far. It always replaces the recording that the display has. The host
+ *   supplies `instance`: it names one net instance over restarts of its host, and differs between instances.
  * - `frames`: the frames after the ones the display has. `from` is the position of `frames[0]`, so it is the number
  *   of frames the display must have.
- * - `note`: one line of the host's log. `seq` counts from 0 in each feed.
+ * - `note`: one line that the host prints as it works, which is no entry of the instance's log. `seq` counts
+ *   from 0 in each feed.
  * - `failed`: the host cannot give a true picture, and says why. No unverified frame comes with it.
+ *
+ * A feed starts with its snapshot, which is one message: a `recording`, or `failed` when the host has none.
  */
 export type LiveMessage =
 	| { readonly type: "recording"; readonly instance: string; readonly recording: Recording }
@@ -21,8 +24,9 @@ export type LiveMessage =
 	| { readonly type: "failed"; readonly message: string };
 
 /**
- * What a display holds of one feed. `recording` is null until the first snapshot. `failed` is the reason of the
- * last `failed` message, until a snapshot replaces it; the recording that was held then stays, and grows no more.
+ * What a display holds of one feed. `recording` is null until the first `recording` message. `failed` is the
+ * reason of the last `failed` message, until a `recording` message ends it; the recording that was held when
+ * it failed stays, and grows no more.
  */
 export type LiveView = {
 	readonly instance: string | null;
@@ -69,9 +73,10 @@ function withNote(view: LiveView, { seq, note: line }: Extract<LiveMessage, { ty
 }
 
 /**
- * A snapshot replaces the recording and ends a failure. It drops the notes of another instance. It keeps the notes
- * of its own instance, which the next note of a new feed may still drop (see `withNote`), and the notes that came
- * before any snapshot: a feed can send lines of its host before the host has its net instance.
+ * A `recording` message replaces the recording and ends a failure. It drops the notes of another instance. It
+ * keeps the notes of its own instance, which the next note of a new feed may still drop (see `withNote`), and
+ * the notes that came before any recording: a feed can send lines of its host before the host has its net
+ * instance.
  */
 function withRecording(view: LiveView, { instance, recording }: Extract<LiveMessage, { type: "recording" }>): LiveView {
 	const own = view.instance === null || view.instance === instance;
@@ -95,9 +100,10 @@ function applyTo(held: LiveView, update: LiveMessage): LiveView | "resync" {
 
 /**
  * The view after one message, or `resync` when the message does not follow what the view holds: the display then
- * opens the feed again, and the snapshot that every feed starts with replaces the view. A snapshot keeps the notes
- * of its own instance, and those that came before any instance, and drops those of another. The first note of a
- * new feed then replaces the notes of the feed before it.
+ * opens the feed again and applies its snapshot. A `recording` replaces the recording of the view; it keeps the
+ * notes of its own instance, and those that came before any instance, and drops those of another. A `failed`
+ * keeps all that the view holds and adds the reason. The first note of a new feed then replaces the notes of
+ * the feed before it.
  */
 export function applyLive(view: LiveView | null, update: LiveMessage): LiveView | "resync" {
 	return applyTo(view ?? nothing, update);
