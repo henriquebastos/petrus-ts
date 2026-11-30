@@ -35,7 +35,10 @@ export type Observation = {
 export type HostOptions = {
 	/** The Markdown file of the chat. */
 	readonly file: string;
-	/** Durable's storage of this chat: the net instance and the transcript. One process at a time may hold it. */
+	/**
+	 * Durable's storage of this chat: the net instance and the transcript. One process at a time may hold it. The
+	 * host closes it at its end, also when its start fails.
+	 */
 	readonly storage: Storage;
 	/** Where the storage keeps the state, for the first line of the log. */
 	readonly state: string;
@@ -205,8 +208,14 @@ export async function openHost(options: HostOptions): Promise<Host> {
 	const { provider, modelId } = options.model;
 	log.line(`chat ${options.file}, state ${options.state}, model ${provider}/${modelId}`);
 	// The command has created the file before it opened the state. A host that is opened without the command, as
-	// in the tests, has not; a file that is there stays as it is.
-	await createIfMissing(options.file);
+	// in the tests, has not; a file that is there stays as it is. No Harness holds the storage yet, so a failure
+	// here closes it.
+	try {
+		await createIfMissing(options.file);
+	} catch (error) {
+		await options.storage.close(context);
+		throw error;
+	}
 	const { harness, instance, net } = await openHarness(options, log);
 	const observation: Observation = {
 		net,

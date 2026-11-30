@@ -220,8 +220,7 @@ async function createChatFile(file: string): Promise<string | undefined> {
 
 /**
  * The host of the chat file, over the SQLite state next to it and the watch of the system. A host that fails to
- * start closes its Harness, and the storage with it. One start fails before a Harness exists, when `openHost`
- * cannot make the chat file after all: the storage then stays open until the process ends. With a view, the
+ * start closes the storage: with its Harness, or by itself when it fails before a Harness exists. With a view, the
  * host hands it the net instance.
  */
 async function openChatHost(

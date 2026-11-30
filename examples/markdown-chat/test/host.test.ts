@@ -1,4 +1,13 @@
-import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createModels } from "@earendil-works/pi-ai";
@@ -355,6 +364,16 @@ describe("openHost", () => {
 		});
 		await expect(opening).rejects.toThrow("the directory cannot be watched");
 		expect(logs.at(-1)).toBe("closed");
+	});
+
+	test("a start that fails before a Harness exists closes the storage", async () => {
+		// A directory cannot be the chat file, so the start fails where it creates the file.
+		const notes = join(directory, "notes");
+		mkdirSync(notes);
+		const opening = hostOver(await openNodeSqliteStorage(state), fauxModel(), { file: notes });
+		await expect(opening).rejects.toThrow("EISDIR");
+		// SQLite removes its `-wal` and `-shm` files when the last connection to the database closes.
+		expect(readdirSync(directory).sort()).toStrictEqual([".chat.md.petrus.sqlite", "notes"]);
 	});
 
 	test("a second start over the same storage adds no second token of the cycle", async () => {
