@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 import type { ViewFrame, ViewMarking } from "@petrus/net-view-model";
 import { markingChange } from "@petrus/net-view-model";
-import type { ClockText } from "./history.tsx";
+import type { ClockText } from "./clock-text.ts";
 
 /**
  * Selects the node of a place or a transition that a frame names. A frame knows names and the selection is the

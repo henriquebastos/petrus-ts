@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 import type { ViewNote } from "@petrus/net-view-model";
-import type { ClockText } from "./history.tsx";
+import type { ClockText } from "./clock-text.ts";
 
 /**
  * The index of the frame after which the host wrote the line: `position` counts the frames that existed then,

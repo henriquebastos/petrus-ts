@@ -2,15 +2,7 @@ import type { ReactElement } from "react";
 import { memo, useEffect, useRef } from "react";
 import type { ViewFrame, ViewMarking } from "@petrus/net-view-model";
 import { markingChange } from "@petrus/net-view-model";
-
-/**
- * Writes the `at` of a frame or a note for a reader. The host knows what its clock counts.
- * The log, the step inspector and the viewer take the type from this file too.
- */
-export type ClockText = (at: number) => string;
-
-/** A logical clock reading: the clock of a recording counts ticks, not milliseconds. */
-export const tickText: ClockText = (at) => `t${String(at)}`;
+import type { ClockText } from "./clock-text.ts";
 
 /** One side of a marking change as counts: for each place, how many tokens left it or arrived. */
 function Deltas({

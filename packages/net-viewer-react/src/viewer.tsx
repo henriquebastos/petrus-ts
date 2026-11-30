@@ -1,9 +1,10 @@
 import type { ReactElement, ReactNode } from "react";
 import { useState } from "react";
 import type { Recording, NetLayout, ViewFrame, ViewNote } from "@petrus/net-view-model";
+import type { ClockText } from "./clock-text.ts";
+import { tickText } from "./clock-text.ts";
 import { NetCanvas } from "./graph.tsx";
-import type { ClockText } from "./history.tsx";
-import { markingBefore, RunHistory, tickText } from "./history.tsx";
+import { markingBefore, RunHistory } from "./history.tsx";
 import { Inspector } from "./inspector.tsx";
 import type { KeyAction } from "./keys.ts";
 import { useKeys } from "./keys.ts";

@@ -29,7 +29,8 @@ const budgets: Readonly<Record<string, Budget>> = {
 	"packages/runtime-replay/src/index.ts": { maxFiles: 24, forbid: [/^node:/, /^packages\/runtime\//] },
 	"packages/net-viewer-react/src/index.ts": {
 		// The rail (history, step inspector, log), the transport, navigation, keys and the theme are one module each.
-		maxFiles: 33,
+		// The clock text has its own module too, so that the log and the step inspector do not import the history.
+		maxFiles: 34,
 		forbid: [/^node:/, /^packages\/(runtime|runtime-replay|net-layout)\//],
 	},
 };
