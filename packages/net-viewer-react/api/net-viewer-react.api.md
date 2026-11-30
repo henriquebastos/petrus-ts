@@ -36,9 +36,6 @@ export function NodeInspector(input: {
 }): ReactElement;
 
 // @public
-export type NodePositions = NetLayout["positions"];
-
-// @public
 export type PlayTimer = (milliseconds: number, tick: () => void) => () => void;
 
 // @public

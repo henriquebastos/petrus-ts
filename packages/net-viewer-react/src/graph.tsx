@@ -28,7 +28,7 @@ type NodeData = PlaceData | TransitionData;
 type DisplayNode = Node<NodeData, "petri">;
 
 /** Node coordinates supplied by a host, independently of its layout engine. */
-export type NodePositions = NetLayout["positions"];
+type NodePositions = NetLayout["positions"];
 
 /**
  * Each node has a handle in and a handle out on each side, with the ids `in-top`, `out-right` and so on: the
