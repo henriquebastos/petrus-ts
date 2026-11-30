@@ -1,5 +1,5 @@
 import ELK from "elkjs/lib/elk.bundled.js";
-import type { ElkExtendedEdge } from "elkjs/lib/elk.bundled.js";
+import type { ElkEdgeSection, ElkExtendedEdge } from "elkjs/lib/elk.bundled.js";
 import type { NetGraph, NetLayout, Point } from "@petrus/net-view-model";
 
 // Two texts, and one word for each in this file. A node's text is its "name". An arc's text is its
@@ -47,6 +47,8 @@ const clearance = inscription.boxAbove + 3;
  */
 const distancesFromArc = Array.from({ length: 15 }, (_, index) => (index + 1) * 6);
 
+/** The points of an arc's route, from its source to its target. There is a first one: `routeOf` gives no empty route. */
+type Route = readonly [Point, ...Point[]];
 type Segment = { readonly from: Point; readonly to: Point; readonly length: number };
 type Box = { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
 /**
@@ -75,17 +77,16 @@ function pointOn({ from, to, length }: Segment, distance: number): RoutePoint {
 /**
  * The point halfway along a route, where the display puts the arc's inscription when nothing hides it there.
  * A route with no length, which is one point or several at the same spot, gives its first point with the
- * direction to the right. An empty route gives `undefined`.
+ * direction to the right.
  */
-function halfwayPoint(route: readonly Point[]): RoutePoint | undefined {
+function halfwayPoint(route: Route): RoutePoint {
 	const segments = segmentsOf(route).filter(({ length }) => length > 0);
 	let remaining = segments.reduce((sum, { length }) => sum + length, 0) / 2;
 	for (const segment of segments) {
 		if (segment.length >= remaining) return pointOn(segment, remaining);
 		remaining -= segment.length;
 	}
-	const start = route[0];
-	return start === undefined ? undefined : { at: start, along: { x: 1, y: 0 } };
+	return { at: route[0], along: { x: 1, y: 0 } };
 }
 
 /** The two boxes of a node that an inscription must not cover: its shape, and its name below the shape. */
@@ -145,11 +146,27 @@ function inscriptionPoint(text: string, { at, along }: RoutePoint, obstacles: re
 	return beside.find((centre) => clear(centre, clearance)) ?? at;
 }
 
+function pointsOf(section: ElkEdgeSection): Route {
+	return [section.startPoint, ...(section.bendPoints ?? []), section.endPoint];
+}
+
+/**
+ * The route of an arc that ELK has laid out: the start, the bends and the end of each of its sections, in order.
+ * ELK's types leave `sections` optional, and the layered algorithm gives one to every arc: to each of two arcs
+ * that join a pair of nodes, either way, to an arc from a node to itself, and to an arc between two nodes that
+ * would share a layer, which it moves apart. So an arc without a section is a bug of the layout, and this throws.
+ */
+export function routeOf(edge: ElkExtendedEdge): Route {
+	const [first, ...rest] = edge.sections ?? [];
+	if (first === undefined) throw new Error(`ELK gave no section for the arc "${edge.id}"`);
+	return [...pointsOf(first), ...rest.flatMap(pointsOf)];
+}
+
 /**
  * Lays a net out from left to right. ELK's layered algorithm places every node and routes every arc, whatever
  * the graph: branches, cycles, parallel arcs, components that are not connected. This package then places each
  * arc's inscription on or beside its route. In the result `positions` are top-left corners of the shapes and
- * `labels` are centres of the inscriptions.
+ * `labels` are centres of the inscriptions: every arc has a route of two points or more and a label.
  */
 export async function layoutNet(graph: NetGraph): Promise<NetLayout> {
 	// The bundle is CommonJS, so its default import is the whole of `module.exports` and TypeScript types it as
@@ -181,30 +198,16 @@ export async function layoutNet(graph: NetGraph): Promise<NetLayout> {
 			({ id, source, target }): ElkExtendedEdge => ({ id, sources: [source], targets: [target] }),
 		),
 	});
-	const routeOfEachArc = laidOut.edges.map(
-		(edge) =>
-			[
-				edge.id,
-				(edge.sections ?? []).flatMap((section) => [
-					section.startPoint,
-					...(section.bendPoints ?? []),
-					section.endPoint,
-				]),
-			] as const,
-	);
+	const routeOfEachArc = laidOut.edges.map((edge) => [edge.id, routeOf(edge)] as const);
 	const names = new Map(graph.nodes.map(({ id, name }) => [id, name]));
 	const obstacles = (laidOut.children ?? []).flatMap((node) => obstaclesOf(node, names.get(node.id) ?? ""));
 	const inscriptions = new Map(graph.arcs.map(({ id, label }) => [id, label]));
 	return {
 		labels: Object.fromEntries(
-			routeOfEachArc.flatMap(([id, route]) => {
-				// An arc for which ELK gives no section has an empty route, so no halfway point: it is in `routes`
-				// and not in `labels`, and the display finds a path and a point for the text itself.
-				const halfway = halfwayPoint(route);
-				return halfway === undefined
-					? []
-					: [[id, inscriptionPoint(inscriptions.get(id) ?? "", halfway, obstacles)]];
-			}),
+			routeOfEachArc.map(([id, route]) => [
+				id,
+				inscriptionPoint(inscriptions.get(id) ?? "", halfwayPoint(route), obstacles),
+			]),
 		),
 		positions: Object.fromEntries(
 			(laidOut.children ?? []).map((node) => [node.id, { x: node.x ?? 0, y: node.y ?? 0 }]),

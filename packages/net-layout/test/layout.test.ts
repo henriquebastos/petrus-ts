@@ -2,6 +2,7 @@ import { expect, test } from "vitest";
 import fc from "fast-check";
 import type { NetGraph } from "@petrus/net-view-model";
 import { layoutNet } from "../src/index.ts";
+import { routeOf } from "../src/layout.ts";
 
 test("lays out arbitrary names, cycles, parallel arcs, and isolated nodes without changing topology", async () => {
 	await fc.assert(
@@ -178,4 +179,77 @@ test("a chain of nodes with long names takes at most 150 units for each layer", 
 	const columns = Object.values(positions).map(({ x }) => x);
 	expect(new Set(columns).size).toBe(names.length);
 	expect(Math.max(...columns) - Math.min(...columns)).toBeLessThanOrEqual((names.length - 1) * 150);
+});
+
+function place(name: string): NetGraph["nodes"][number] {
+	return { id: name, name, kind: "place", detail: "" };
+}
+
+function transition(name: string): NetGraph["nodes"][number] {
+	return { id: name, name, kind: "transition", detail: "" };
+}
+
+function arc(id: string, source: string, target: string): NetGraph["arcs"][number] {
+	return { id, source, target, label: "x" };
+}
+
+/** The arcs that the layout gives a route of fewer than two points, or no point for the inscription. */
+async function arcsNotLaidOut(graph: NetGraph): Promise<readonly string[]> {
+	const { routes, labels } = await layoutNet(graph);
+	return graph.arcs.map(({ id }) => id).filter((id) => (routes[id]?.length ?? 0) < 2 || labels[id] === undefined);
+}
+
+test("a place and a transition joined both ways get a route and an inscription point for each arc", async () => {
+	const graph: NetGraph = { nodes: [place("p"), transition("t")], arcs: [arc("a", "p", "t"), arc("b", "t", "p")] };
+	expect(await arcsNotLaidOut(graph)).toStrictEqual([]);
+});
+
+test("two parallel arcs between the same pair of nodes get a route and an inscription point each", async () => {
+	const graph: NetGraph = { nodes: [place("p"), transition("t")], arcs: [arc("a", "p", "t"), arc("b", "p", "t")] };
+	expect(await arcsNotLaidOut(graph)).toStrictEqual([]);
+	const { routes } = await layoutNet(graph);
+	expect(routes.a).not.toStrictEqual(routes.b);
+});
+
+test("an arc between two nodes that share a layer without it moves its target a layer on and gets a route", async () => {
+	const nodes = [transition("s"), place("r"), place("p"), transition("t")];
+	const apart = [arc("a", "s", "p"), arc("b", "r", "t")];
+	/** How far the left of the transition `t` is to the right of the place `p`, which is 50 wide. */
+	const beyond = async (arcs: NetGraph["arcs"]): Promise<number> => {
+		const { positions } = await layoutNet({ nodes, arcs });
+		return (positions.t?.x ?? Number.NaN) - (positions.p?.x ?? Number.NaN) - 50;
+	};
+	expect(await beyond(apart)).toBeLessThan(0);
+	const joined = [...apart, arc("c", "p", "t")];
+	expect(await beyond(joined)).toBeGreaterThan(0);
+	expect(await arcsNotLaidOut({ nodes, arcs: joined })).toStrictEqual([]);
+});
+
+test("a net with a node that no arc touches gets a route and an inscription point for each arc", async () => {
+	const graph: NetGraph = { nodes: [place("p"), transition("t"), place("alone")], arcs: [arc("a", "p", "t")] };
+	expect(await arcsNotLaidOut(graph)).toStrictEqual([]);
+	expect(Object.keys((await layoutNet(graph)).positions).sort()).toStrictEqual(["alone", "p", "t"]);
+});
+
+test("every arc of an arbitrary graph, with arcs from a node to itself, gets a route and an inscription point", async () => {
+	const graphs = fc.integer({ min: 1, max: 6 }).chain((size) =>
+		fc.array(fc.tuple(fc.nat(size - 1), fc.nat(size - 1)), { maxLength: 10 }).map(
+			(pairs): NetGraph => ({
+				nodes: Array.from({ length: size }, (_, i) => (i % 2 === 0 ? place(String(i)) : transition(String(i)))),
+				arcs: pairs.map(([source, target], i) => arc(`a${String(i)}`, String(source), String(target))),
+			}),
+		),
+	);
+	await fc.assert(
+		fc.asyncProperty(graphs, async (graph) => {
+			expect(await arcsNotLaidOut(graph)).toStrictEqual([]);
+		}),
+		{ numRuns: 50 },
+	);
+});
+
+test("an arc for which ELK gives no section is a bug of the layout, and the error names the arc", () => {
+	const error = new Error('ELK gave no section for the arc "a7"');
+	expect(() => routeOf({ id: "a7", sources: ["p"], targets: ["t"] })).toThrow(error);
+	expect(() => routeOf({ id: "a7", sources: ["p"], targets: ["t"], sections: [] })).toThrow(error);
 });

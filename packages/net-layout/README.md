@@ -4,6 +4,11 @@
 It uses ELK's layered algorithm with a fixed seed. It handles cycles, parallel arcs, and disconnected nodes.
 The graph stays unchanged. This package has no React or runtime dependency.
 
+Every arc gets a route of two points or more and a position for its inscription. ELK gives a section to every
+arc of the shapes that the tests try: two arcs that join a pair of nodes, either way, an arc from a node to
+itself, an arc between two nodes that would share a layer, which ELK moves apart, and a net with a node that
+no arc touches. An arc without a section is therefore a bug: `layoutNet` rejects with an error that names the arc.
+
 The default shapes are 50-unit places and 20-by-50-unit transitions. Names appear below the shapes.
 These sizes match the default React renderer. A host with other shapes can supply its own layout instead.
 
@@ -22,4 +27,10 @@ Tests: `test/layout.test.ts` "lays out arbitrary names, cycles, parallel arcs, a
 "the length of an arc inscription does not move a node, and a short inscription sits halfway along its arc",
 "an inscription longer than its arc sits beside the arc, clear of every node's shape and name",
 "an inscription that both sides of its arc have room for sits on the upper side" and
-"a chain of nodes with long names takes at most 150 units for each layer".
+"a chain of nodes with long names takes at most 150 units for each layer". For the route of every arc:
+"a place and a transition joined both ways get a route and an inscription point for each arc",
+"two parallel arcs between the same pair of nodes get a route and an inscription point each",
+"an arc between two nodes that share a layer without it moves its target a layer on and gets a route",
+"a net with a node that no arc touches gets a route and an inscription point for each arc",
+"every arc of an arbitrary graph, with arcs from a node to itself, gets a route and an inscription point" and
+"an arc for which ELK gives no section is a bug of the layout, and the error names the arc".
