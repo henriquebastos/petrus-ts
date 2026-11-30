@@ -172,6 +172,23 @@ test("a focused text field or text area keeps its keys, Space too", () => {
 	expect(position()).toBe("2 / 4");
 });
 
+test("a focused summary keeps Space, and a disabled button does not", () => {
+	const clock = manualTimer();
+	render(<Viewer recording={recordingOf(5)} layout={layout} timer={clock.timer} />);
+	press("}");
+	const summary = screen.getByRole("group", { name: "Added tokens" }).querySelector("summary");
+	// Space opens and closes the fold of a long token value. `fireEvent` gives true for an event that no listener
+	// prevented, so the browser still does that.
+	expect(fireEvent.keyDown(summary ?? document.body, { key: " " })).toBe(true);
+	expect(clock.intervals()).toStrictEqual([]);
+	press("{");
+	const first = screen.getByRole("button", { name: "First frame" });
+	expect(first).toHaveProperty("disabled", true);
+	// Space presses no disabled button, so it plays.
+	press(" ", first);
+	expect(clock.intervals()).toStrictEqual([650]);
+});
+
 test("a viewer takes the keys of the page only while it is mounted", () => {
 	const { unmount } = render(viewer(5));
 	// `fireEvent` gives false for an event whose default action a listener prevented, as the viewer does for its keys.

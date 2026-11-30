@@ -12,9 +12,13 @@ const actions: ReadonlyMap<string, KeyAction> = new Map([
 	["l", "live"],
 ]);
 
-/** A text or choice control owns every key. A focused button owns Space, which presses it. */
+/**
+ * A text or choice control owns every key. Space also belongs to a focused summary, whose details it opens and
+ * closes, and to a focused button that it presses: a disabled button owns nothing.
+ */
 function ownedByControl(event: KeyboardEvent): boolean {
-	const controls = event.key === " " ? "input, select, textarea, button" : "input, select, textarea";
+	const controls =
+		event.key === " " ? "input, select, textarea, summary, button:not(:disabled)" : "input, select, textarea";
 	return event.target instanceof Element && event.target.closest(controls) !== null;
 }
 

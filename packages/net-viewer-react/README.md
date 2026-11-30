@@ -41,6 +41,7 @@ Tests: `test/viewer.test.tsx`
 
 The transport has first, back, play or pause, forward, last, and `cursor / last`. The keys are `[` and `]` to step,
 `{` and `}` for the ends, Space for play, and `l` for "Go live". A focused text or choice control keeps its keys.
+Space also stays with a focused summary, which it opens, and with a focused button that is not disabled.
 The viewer listens for its keys on the document, and only while it is mounted.
 Play steps forward on `timer` and stops at the last frame.
 
@@ -54,6 +55,7 @@ Tests: `test/viewer.test.tsx` "a live viewer follows the last frame as frames ar
 "Go live and a step to the last frame both follow again",
 "the keys step, jump, play and go live, and a focused form control keeps its keys",
 "a focused text field or text area keeps its keys, Space too",
+"a focused summary keeps Space, and a disabled button does not",
 "a viewer takes the keys of the page only while it is mounted" and
 "play steps forward on the injected timer and stops at the last frame".
 
