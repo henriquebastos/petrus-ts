@@ -66,6 +66,15 @@ describe("diskFile", () => {
 		expect(readFileSync(path)).toStrictEqual(latin1);
 	});
 
+	test("leaves no temporary file when the check of the version throws", async () => {
+		writeFileSync(path, "First?\n");
+		const file = diskFile(path);
+		const { version } = await file.read();
+		writeFileSync(path, Buffer.from([0x51, 0x75, 0xe9, 0x3f, 0x0a]));
+		await expect(file.write("First?\n\nOne.\n", version)).rejects.toThrow("is not valid UTF-8");
+		expect(readdirSync(directory)).toStrictEqual(["chat.md"]);
+	});
+
 	test("writes when the user saved the same text again since the read", async () => {
 		writeFileSync(path, "First?\n");
 		const file = diskFile(path);

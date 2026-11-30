@@ -74,7 +74,7 @@ async function prepare(temporary: string, path: string, text: string): Promise<v
  * and the new file. A save by the user in that window is still lost, and nothing closes it.
  *
  * A file that is not valid UTF-8 has no text: a read throws, and so does a write, at its check of the version. So
- * no write replaces bytes that could not be decoded.
+ * no write replaces bytes that could not be decoded, and that write leaves no temporary file either.
  */
 export function diskFile(path: string): ChatFile<string> {
 	const text = async (): Promise<string> => {
@@ -89,12 +89,16 @@ export function diskFile(path: string): ChatFile<string> {
 		write: async (next, version) => {
 			const temporary = temporaryPath(path);
 			await prepare(temporary, path, next);
-			if ((await text()) !== version) {
-				await rm(temporary);
-				return "changed";
+			try {
+				if ((await text()) !== version) {
+					return "changed";
+				}
+				await rename(temporary, path);
+				return "written";
+			} finally {
+				// The rename takes the temporary file away. A write that is refused, or whose check throws, removes it here.
+				await rm(temporary, { force: true });
 			}
-			await rename(temporary, path);
-			return "written";
 		},
 	};
 }
