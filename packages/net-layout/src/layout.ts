@@ -1,5 +1,5 @@
 import ELK from "elkjs/lib/elk.bundled.js";
-import type { ElkEdgeSection, ElkExtendedEdge } from "elkjs/lib/elk.bundled.js";
+import type { ElkEdgeSection, ElkExtendedEdge, ElkNode } from "elkjs/lib/elk.bundled.js";
 import type { NetGraph, NetLayout, Point } from "@petrus/net-view-model";
 
 // Two texts, and one word for each in this file. A node's text is its "name". An arc's text is its
@@ -51,11 +51,14 @@ const distancesFromArc = Array.from({ length: 15 }, (_, index) => (index + 1) * 
 type Route = readonly [Point, ...Point[]];
 type Segment = { readonly from: Point; readonly to: Point; readonly length: number };
 type Box = { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
-/**
- * A node as ELK returns it: `x` and `y` are its top-left corner. ELK's types leave each field optional; a node
- * that ELK has laid out has them all, so the defaults below are for the types.
- */
-type LaidOutNode = { readonly x?: number; readonly y?: number; readonly width?: number; readonly height?: number };
+/** A node that ELK has laid out: `x` and `y` are its top-left corner. */
+type LaidOutNode = {
+	readonly id: string;
+	readonly x: number;
+	readonly y: number;
+	readonly width: number;
+	readonly height: number;
+};
 /** A vector of length 1. */
 type Direction = Point;
 /** A point of a route and the direction of the route there. */
@@ -90,7 +93,7 @@ function halfwayPoint(route: Route): RoutePoint {
 }
 
 /** The two boxes of a node that an inscription must not cover: its shape, and its name below the shape. */
-function obstaclesOf({ x = 0, y = 0, width = 0, height = 0 }: LaidOutNode, name: string): readonly Box[] {
+function obstaclesOf({ x, y, width, height }: LaidOutNode, name: string): readonly Box[] {
 	const centre = x + width / 2;
 	const halfWidth = (name.length * nameCharacter) / 2 + nameBox.side;
 	const top = y + height + nameBox.gap;
@@ -144,6 +147,14 @@ function inscriptionPoint(text: string, { at, along }: RoutePoint, obstacles: re
 		{ x: at.x - firstSide.x * distance, y: at.y - firstSide.y * distance },
 	]);
 	return beside.find((centre) => clear(centre, clearance)) ?? at;
+}
+
+/**
+ * The nodes of a graph as ELK returns them. ELK's types leave `children` and each field of a node optional; a
+ * graph that ELK has laid out has them all, so the defaults here are for the types.
+ */
+function laidOutNodes(children: readonly ElkNode[] | undefined): readonly LaidOutNode[] {
+	return (children ?? []).map(({ id, x = 0, y = 0, width = 0, height = 0 }) => ({ id, x, y, width, height }));
 }
 
 function pointsOf(section: ElkEdgeSection): Route {
@@ -200,7 +211,8 @@ export async function layoutNet(graph: NetGraph): Promise<NetLayout> {
 	});
 	const routeOfEachArc = laidOut.edges.map((edge) => [edge.id, routeOf(edge)] as const);
 	const names = new Map(graph.nodes.map(({ id, name }) => [id, name]));
-	const obstacles = (laidOut.children ?? []).flatMap((node) => obstaclesOf(node, names.get(node.id) ?? ""));
+	const nodes = laidOutNodes(laidOut.children);
+	const obstacles = nodes.flatMap((node) => obstaclesOf(node, names.get(node.id) ?? ""));
 	const inscriptions = new Map(graph.arcs.map(({ id, label }) => [id, label]));
 	return {
 		labels: Object.fromEntries(
@@ -209,9 +221,7 @@ export async function layoutNet(graph: NetGraph): Promise<NetLayout> {
 				inscriptionPoint(inscriptions.get(id) ?? "", halfwayPoint(route), obstacles),
 			]),
 		),
-		positions: Object.fromEntries(
-			(laidOut.children ?? []).map((node) => [node.id, { x: node.x ?? 0, y: node.y ?? 0 }]),
-		),
+		positions: Object.fromEntries(nodes.map(({ id, x, y }) => [id, { x, y }])),
 		routes: Object.fromEntries(routeOfEachArc),
 	};
 }
