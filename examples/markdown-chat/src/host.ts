@@ -65,9 +65,9 @@ export type HostOptions = {
 	readonly log: (line: string) => void;
 	/**
 	 * Gets the observation of the net instance once, when the instance has its first token and before any task
-	 * runs. A host with no observer does nothing for one.
+	 * runs. `undefined` for a host with no observer.
 	 */
-	readonly observe?: (observation: Observation) => Promise<void>;
+	readonly observe: ((observation: Observation) => Promise<void>) | undefined;
 };
 
 /**

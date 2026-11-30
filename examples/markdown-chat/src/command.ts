@@ -243,7 +243,7 @@ async function openChatHost(
 		setTimer: options.setTimer,
 		watch: watchDirectory,
 		log: options.log,
-		...(view === undefined ? {} : { observe: view.observe }),
+		observe: view?.observe,
 	});
 }
 

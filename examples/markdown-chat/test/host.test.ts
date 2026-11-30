@@ -87,6 +87,7 @@ async function hostOver(
 		setTimer: processTimer,
 		watch: watched.watch,
 		log: (line) => logs.push(line),
+		observe: undefined,
 		...others,
 	});
 	hosts.push(host);
