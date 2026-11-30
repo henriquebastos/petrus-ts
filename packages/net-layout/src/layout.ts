@@ -3,7 +3,7 @@ import type { ElkEdgeSection, ElkExtendedEdge, ElkNode } from "elkjs/lib/elk.bun
 import type { NetGraph, NetLayout, Point } from "@petrus/net-view-model";
 
 // Two texts, and one word for each in this file. A node's text is its "name". An arc's text is its
-// "inscription": the model calls it `arc.label`, and calls the point of each one `NetLayout.labels`.
+// "inscription": the model calls it `arc.label`, and holds the point of each one in `NetLayout.inscriptionPoints`.
 // ELK's own `labels` are the text of a node, so here they carry names.
 //
 // "The display" is the default renderer, `packages/net-viewer-react`: `src/style.css` paints the shapes
@@ -231,7 +231,7 @@ function inscriptionPoints(
  * Lays a net out from left to right. ELK's layered algorithm places every node and routes every arc, whatever
  * the graph: branches, cycles, parallel arcs, components that are not connected. This package then places each
  * arc's inscription on or beside its route. In the result `positions` are top-left corners of the shapes and
- * `labels` are centres of the inscriptions: every arc has a route of two points or more and a label.
+ * `inscriptionPoints` are centres of the inscriptions: every arc has a route of two points or more and such a point.
  */
 export async function layoutNet(graph: NetGraph): Promise<NetLayout> {
 	// The bundle is CommonJS, so its default import is the whole of `module.exports` and TypeScript types it as
@@ -241,7 +241,7 @@ export async function layoutNet(graph: NetGraph): Promise<NetLayout> {
 	const nodes = laidOutNodes(laidOut.children);
 	const routes = Object.fromEntries(laidOut.edges.map((edge) => [edge.id, routeOf(edge)]));
 	return {
-		labels: inscriptionPoints(graph, nodes, routes),
+		inscriptionPoints: inscriptionPoints(graph, nodes, routes),
 		positions: Object.fromEntries(nodes.map(({ id, x, y }) => [id, { x, y }])),
 		routes,
 	};

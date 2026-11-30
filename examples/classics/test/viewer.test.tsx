@@ -68,7 +68,7 @@ test("navigates both history boundaries and preserves duplicate and changed toke
 			layout={{
 				positions: Object.fromEntries(recording.nodes.map((node, i) => [node.id, { x: i * 100, y: 0 }])),
 				routes: {},
-				labels: {},
+				inscriptionPoints: {},
 			}}
 			timer={timer}
 		/>,

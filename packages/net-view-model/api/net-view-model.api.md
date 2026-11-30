@@ -74,7 +74,7 @@ export type NetGraph = {
 export type NetLayout = {
     readonly positions: Readonly<Record<string, Point>>;
     readonly routes: Readonly<Record<string, readonly Point[]>>;
-    readonly labels: Readonly<Record<string, Point>>;
+    readonly inscriptionPoints: Readonly<Record<string, Point>>;
 };
 
 // @public

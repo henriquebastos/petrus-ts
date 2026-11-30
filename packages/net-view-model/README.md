@@ -17,7 +17,7 @@ Guards and arc expressions remain in Petrus. They are not display strings that t
 Tokens are equal when their `tokenKey` is equal. A token that an occurrence takes and puts back is on neither side.
 `ViewNote` is one line of a host's log, with the number of frames that existed when the host wrote it.
 
-`NetLayout` is separate data: node positions, directed point lists for arc routes, and arc-label positions.
+`NetLayout` is separate data: node positions, directed point lists for arc routes, and the centre of each arc's inscription.
 It contains no React objects. A host can supply saved layout data or call a layout package.
 
 ## 1a Live messages

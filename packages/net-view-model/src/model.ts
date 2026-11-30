@@ -33,14 +33,15 @@ export type Point = { readonly x: number; readonly y: number };
 
 /**
  * Layout data is independent of topology and execution. `positions` is keyed by the id of a node and holds the
- * top-left corner of its shape. `routes` and `labels` are keyed by the id of an arc: a route holds the points of
- * the arc from its source to its target, and a label is the centre of the arc's inscription. The routes of
- * the `@petrus/net-layout` package start and end on the outlines of the two shapes.
+ * top-left corner of its shape. `routes` and `inscriptionPoints` are keyed by the id of an arc: a route holds the
+ * points of the arc from its source to its target, and an inscription point is the centre of the arc's
+ * inscription, which is its `label`. The routes of the `@petrus/net-layout` package start and end on the
+ * outlines of the two shapes.
  */
 export type NetLayout = {
 	readonly positions: Readonly<Record<string, Point>>;
 	readonly routes: Readonly<Record<string, readonly Point[]>>;
-	readonly labels: Readonly<Record<string, Point>>;
+	readonly inscriptionPoints: Readonly<Record<string, Point>>;
 };
 
 /**

@@ -36,7 +36,7 @@ test("lays out arbitrary names, cycles, parallel arcs, and isolated nodes withou
 		),
 		{ numRuns: 8 },
 	);
-	expect(await layoutNet({ nodes: [], arcs: [] })).toStrictEqual({ positions: {}, routes: {}, labels: {} });
+	expect(await layoutNet({ nodes: [], arcs: [] })).toStrictEqual({ positions: {}, routes: {}, inscriptionPoints: {} });
 });
 
 /** A chain place, transition, place and so on, with one arc back from the last node to the first. */
@@ -83,11 +83,11 @@ test("the length of an arc inscription does not move a node, and a short inscrip
 	const long = await layoutNet(cycle(names, "an inscription that is far longer than any name of a node"));
 	expect(long.positions).toStrictEqual(short.positions);
 	expect(long.routes).toStrictEqual(short.routes);
-	expect(Object.keys(short.labels).sort()).toStrictEqual(Object.keys(short.routes).sort());
+	expect(Object.keys(short.inscriptionPoints).sort()).toStrictEqual(Object.keys(short.routes).sort());
 	const bent = Object.values(short.routes).filter((route) => route.length > 2);
 	expect(bent.length).toBeGreaterThan(0);
 	for (const [id, route] of Object.entries(short.routes)) {
-		const label = short.labels[id] ?? { x: Number.NaN, y: Number.NaN };
+		const label = short.inscriptionPoints[id] ?? { x: Number.NaN, y: Number.NaN };
 		expect(lengthBefore(route, label)).toBeCloseTo(lengthOf(route) / 2, 6);
 	}
 });
@@ -126,10 +126,10 @@ function ends(
 
 test("an inscription longer than its arc sits beside the arc, clear of every node's shape and name", async () => {
 	const graph = cycle(names, "reply");
-	const { positions, routes, labels } = await layoutNet(graph);
+	const { positions, routes, inscriptionPoints } = await layoutNet(graph);
 	const nodes = drawnNodes(graph, positions);
 	const places = Object.entries(routes).map(([id, route]) => {
-		const label = labels[id] ?? { x: Number.NaN, y: Number.NaN };
+		const label = inscriptionPoints[id] ?? { x: Number.NaN, y: Number.NaN };
 		const text = drawnText("reply", label);
 		const [start, end] = ends(route);
 		return {
@@ -149,7 +149,7 @@ test("an inscription longer than its arc sits beside the arc, clear of every nod
 		places.filter(({ fits }) => fits).map(() => true),
 	);
 	expect(short.every(({ away }) => away <= 60)).toBe(true);
-	expect(await layoutNet(graph)).toStrictEqual({ positions, routes, labels });
+	expect(await layoutNet(graph)).toStrictEqual({ positions, routes, inscriptionPoints });
 });
 
 test("an inscription that both sides of its arc have room for sits on the upper side", async () => {
@@ -158,9 +158,9 @@ test("an inscription that both sides of its arc have room for sits on the upper 
 		nodes: ["p", "q"].map((name) => ({ id: name, name, kind: "place" as const, detail: "" })),
 		arcs: [{ id: "a", source: "p", target: "q", label: "reply" }],
 	};
-	const { positions, routes, labels } = await layoutNet(graph);
+	const { positions, routes, inscriptionPoints } = await layoutNet(graph);
 	const [start, end] = ends(routes.a ?? []);
-	const label = labels.a ?? { x: Number.NaN, y: Number.NaN };
+	const label = inscriptionPoints.a ?? { x: Number.NaN, y: Number.NaN };
 	expect(start.y).toBe(end.y);
 	expect(label.x).toBeCloseTo((start.x + end.x) / 2, 6);
 	expect(label.y).toBeLessThan(start.y);
@@ -195,8 +195,10 @@ function arc(id: string, source: string, target: string): NetGraph["arcs"][numbe
 
 /** The arcs that the layout gives a route of fewer than two points, or no point for the inscription. */
 async function arcsNotLaidOut(graph: NetGraph): Promise<readonly string[]> {
-	const { routes, labels } = await layoutNet(graph);
-	return graph.arcs.map(({ id }) => id).filter((id) => (routes[id]?.length ?? 0) < 2 || labels[id] === undefined);
+	const { routes, inscriptionPoints } = await layoutNet(graph);
+	return graph.arcs
+		.map(({ id }) => id)
+		.filter((id) => (routes[id]?.length ?? 0) < 2 || inscriptionPoints[id] === undefined);
 }
 
 test("a place and a transition joined both ways get a route and an inscription point for each arc", async () => {

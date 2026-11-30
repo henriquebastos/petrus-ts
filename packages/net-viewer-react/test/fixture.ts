@@ -84,7 +84,7 @@ export const layout: NetLayout = {
 		"transition:idle": { x: 100, y: 200 },
 	},
 	routes: {},
-	labels: {},
+	inscriptionPoints: {},
 };
 
 /** A play timer that a test advances by hand. `intervals` holds the period of each running timer. */

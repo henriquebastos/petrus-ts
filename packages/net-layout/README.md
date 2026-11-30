@@ -1,6 +1,6 @@
 # 1 Automatic layout
 
-`layoutNet` accepts a display graph and returns node positions, directed arc routes, and arc-label positions.
+`layoutNet` accepts a display graph and returns node positions, directed arc routes, and the centre of each arc's inscription.
 It uses ELK's layered algorithm with a fixed seed. It handles cycles, parallel arcs, and disconnected nodes.
 The graph stays unchanged. This package has no React or runtime dependency.
 
