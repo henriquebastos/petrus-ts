@@ -1,6 +1,7 @@
 /** Calls `callback` once after `delayMs`, unless the function it returns is called first. */
 export type SetTimer = (callback: () => void, delayMs: number) => () => void;
 
+/** What a save reporter is made with: the quiet time, the timer, and where a save goes. */
 export type SaveReporterOptions = {
 	/** Names this run of the host, so the request ids of two runs never meet. */
 	readonly bootId: string;
@@ -13,6 +14,7 @@ export type SaveReporterOptions = {
 	readonly enqueueFailed: (error: unknown) => void;
 };
 
+/** Takes the changes of the file, and can be stopped. `createSaveReporter` says what it does with them. */
 export type SaveReporter = {
 	/** The file may have changed. */
 	readonly fileChanged: () => void;

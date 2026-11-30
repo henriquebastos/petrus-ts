@@ -60,7 +60,9 @@ const reply = colourSet("Reply", Reply);
 const saves: Place = { id: placeId("saves"), colourSet: save };
 /** The one token of the cycle, here while no cycle runs. */
 export const idle: Place = { id: placeId("idle"), colourSet: turn };
+/** Holds the message that `read` found, with the number of the block for its reply, until `answer` takes it. */
 export const messages: Place = { id: placeId("messages"), colourSet: message };
+/** Holds the reply that `answer` gave, an answer or a note, until `publish` takes it. */
 export const replies: Place = { id: placeId("replies"), colourSet: reply };
 
 /** Reads the file after a save. It holds the cycle's token, so no other handler reads or writes the file meanwhile. */

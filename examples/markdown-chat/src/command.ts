@@ -16,6 +16,7 @@ import type { SetTimer } from "./save-reporter.ts";
 import type { AppFiles } from "./view-server.ts";
 import { readApp } from "./view-server.ts";
 
+/** The form of the command line. It ends the line of a command line that is wrong and of a path that is refused. */
 export const usage =
 	"usage: node examples/markdown-chat/src/main.ts <file.md> [--model <provider>/<id>] [--settle-ms <n>] [--view <port>]";
 
@@ -123,6 +124,10 @@ export function statePath(file: string): string {
 	return join(dirname(file), `.${basename(file)}.petrus.sqlite`);
 }
 
+/**
+ * What the command takes from the process that runs it: the command line, the models, the stop signals, where its
+ * lines go, and the seams of the host.
+ */
 export type CommandOptions = {
 	/** The command line after the name of the script. */
 	readonly arguments: readonly string[];

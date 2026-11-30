@@ -33,6 +33,7 @@ export type Observation = {
 	readonly subscribe: (wake: () => void) => () => void;
 };
 
+/** What a host is opened with: the chat file, the storage, the model, and the seams of time, timers and the watch. */
 export type HostOptions = {
 	/** The Markdown file of the chat. */
 	readonly file: string;
