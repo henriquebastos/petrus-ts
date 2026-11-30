@@ -12,7 +12,7 @@ import type { NetGraph, NetLayout, Point } from "@petrus/net-view-model";
 // there by hand, in the units of that stylesheet at zoom 1; nothing checks that the two agree.
 
 /** The shapes of the display: a place is a circle and a transition is a bar, both `height` high. */
-const shape = { width: { place: 50, transition: 20 }, height: 50 };
+const shape = { width: { place: 50, transition: 20 }, height: 50 } as const;
 
 /**
  * About the width of one character of a node's name in the display's 13-unit text. A wider guess spreads the layers.
@@ -29,13 +29,13 @@ const nameRoomHeight = 20;
  * the shape, `height` high, with `side` units of background at each side. ELK's position for the name is not
  * read: the display centres the name under the shape itself.
  */
-const nameBox = { side: 3, gap: 4, height: 17 };
+const nameBox = { side: 3, gap: 4, height: 17 } as const;
 
 /**
  * An inscription in the display: 12-unit monospace text, one line `lineHeight` high, in a box that adds
  * `boxSide` units at each side and `boxAbove` units above and below, so the box is 22 high.
  */
-const inscription = { character: 7.2, lineHeight: 14, boxSide: 2, boxAbove: 4 };
+const inscription = { character: 7.2, lineHeight: 14, boxSide: 2, boxAbove: 4 } as const;
 /**
  * The margin that `inscriptionBox` gets for an inscription beside its arc, the same on its four sides. Above
  * and below it is the rest of the painted box and a gap of 3. At the sides, where `inscriptionBox` counts the
@@ -45,7 +45,7 @@ const clearance = inscription.boxAbove + 3;
 /**
  * How far from the halfway point of its arc an inscription may sit: 6, 12 and so on up to 90, tried from the nearest.
  */
-const distancesFromArc = Array.from({ length: 15 }, (_, index) => (index + 1) * 6);
+const distancesFromArc: readonly number[] = Array.from({ length: 15 }, (_, index) => (index + 1) * 6);
 
 /** The points of an arc's route, from its source to its target. There is a first one: `routeOf` gives no empty route. */
 type Route = readonly [Point, ...Point[]];
