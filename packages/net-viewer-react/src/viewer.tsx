@@ -150,10 +150,15 @@ function Rail({
 	);
 }
 
+/**
+ * What each key does now. A recording has no action for `live`, so its key is the browser's there. With a feed
+ * the key is the viewer's, also for a reader who follows already and has nowhere to go.
+ */
 function keyActions(
 	{ cursor, last, go, togglePlay }: Navigation,
+	canFollow: boolean,
 	goLive: (() => void) | undefined,
-): Readonly<Record<KeyAction, () => void>> {
+): Readonly<Record<KeyAction, (() => void) | undefined>> {
 	return {
 		back: () => {
 			go(cursor - 1);
@@ -168,7 +173,7 @@ function keyActions(
 			go(last);
 		},
 		play: togglePlay,
-		live: () => goLive?.(),
+		live: canFollow ? () => goLive?.() : undefined,
 	};
 }
 
@@ -238,10 +243,8 @@ export function Viewer({
 					go(last);
 				}
 			: undefined;
-	const actions = keyActions(navigation, goLive);
-	useKeys((action) => {
-		actions[action]();
-	});
+	const actions = keyActions(navigation, canFollow, goLive);
+	useKeys((action) => actions[action]);
 	function select(id: string): void {
 		setSelected(id);
 		setTab("node");

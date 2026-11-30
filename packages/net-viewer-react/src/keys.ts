@@ -40,19 +40,22 @@ function actionOf(event: KeyboardEvent): KeyAction | undefined {
 
 /**
  * Listens on the document, because the viewer fills the page and the canvas does not keep the focus.
- * The listener is attached once and calls the `act` of the last render, so a caller may pass a new function each time.
+ * `doing` gives what an action does, or `undefined` for an action that the viewer does not have now: its key is
+ * then the browser's, and the listener does not prevent it. The listener is attached once and calls the `doing`
+ * of the last render, so a caller may pass a new function each time.
  */
-export function useKeys(act: (action: KeyAction) => void): void {
-	const latest = useRef(act);
+export function useKeys(doing: (action: KeyAction) => (() => void) | undefined): void {
+	const latest = useRef(doing);
 	useEffect(() => {
-		latest.current = act;
+		latest.current = doing;
 	});
 	useEffect(() => {
 		function onKey(event: KeyboardEvent): void {
 			const action = actionOf(event);
-			if (action === undefined) return;
+			const act = action === undefined ? undefined : latest.current(action);
+			if (act === undefined) return;
 			event.preventDefault();
-			latest.current(action);
+			act();
 		}
 		document.addEventListener("keydown", onKey);
 		return () => {

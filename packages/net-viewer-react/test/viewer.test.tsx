@@ -198,7 +198,8 @@ test("the keys step, jump, play and go live, and a focused form control keeps it
 });
 
 test("a bracket key acts with Alt, and with Ctrl and Alt; Meta, Ctrl alone, and Alt with another key do not act", () => {
-	render(viewer(5));
+	// With a feed, so that `l` is a key of the viewer.
+	render(viewer(5, "live"));
 	const modifiers = ["", "alt", "ctrl+alt", "ctrl", "meta", "meta+alt", "meta+ctrl", "meta+ctrl+alt"];
 	// `fireEvent` gives false for an event whose default action a listener prevented, as the viewer does for its keys.
 	const taken = (key: string): readonly string[] =>
@@ -218,6 +219,22 @@ test("a bracket key acts with Alt, and with Ctrl and Alt; Meta, Ctrl alone, and 
 	fireEvent.keyDown(document.body, { key: "]", altKey: true });
 	fireEvent.keyDown(document.body, { key: "]", altKey: true, ctrlKey: true });
 	expect(position()).toBe("2 / 4");
+});
+
+test("l is left to the browser on a recording, and is the viewer's key while a host passes a feed", () => {
+	// `fireEvent` gives true for an event that no listener prevented, and false for one that the viewer took.
+	const taken = (key: string): boolean => !fireEvent.keyDown(document.body, { key });
+	const { rerender } = render(viewer(5));
+	expect([taken("l"), taken("]"), position()]).toStrictEqual([false, true, "2 / 4"]);
+	for (const feed of ["live", "offline"] as const) {
+		rerender(viewer(5, feed));
+		// A reader who follows has nowhere to go, and the key is still the viewer's.
+		expect([feed, taken("}"), taken("l"), position()]).toStrictEqual([feed, true, true, "4 / 4"]);
+		press("[");
+		expect([feed, taken("l"), position()]).toStrictEqual([feed, true, "4 / 4"]);
+	}
+	rerender(viewer(5));
+	expect([taken("l"), taken("]")]).toStrictEqual([false, true]);
 });
 
 test("a focused text field or text area keeps its keys, Space too", () => {

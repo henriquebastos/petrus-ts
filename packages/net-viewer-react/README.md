@@ -47,6 +47,7 @@ The transport has first, back, play or pause, forward, last, and `cursor / last`
 Space also stays with a focused summary, which it opens, and with a focused button that is not disabled.
 A bracket key acts also with Alt, and with Ctrl and Alt together: AltGr or Option types it on some keyboards.
 A key with Meta, with Ctrl alone, or Space or `l` with Alt, is left to the browser.
+So is `l` on a recording, which no reader can follow.
 The viewer listens for its keys on the document, and only while it is mounted.
 Play steps forward on `timer` and stops at the last frame.
 
@@ -64,6 +65,7 @@ Tests: `test/viewer.test.tsx` "a recording opens at its first ingress, wherever 
 "a host that withdraws live leaves the reader at the frame shown, and nothing plays",
 "the keys step, jump, play and go live, and a focused form control keeps its keys",
 "a bracket key acts with Alt, and with Ctrl and Alt; Meta, Ctrl alone, and Alt with another key do not act",
+"l is left to the browser on a recording, and is the viewer's key while a host passes a feed",
 "a focused text field or text area keeps its keys, Space too",
 "a focused summary keeps Space, and a disabled button does not",
 "a viewer takes the keys of the page only while it is mounted" and
