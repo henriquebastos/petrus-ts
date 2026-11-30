@@ -46,11 +46,6 @@ Tests: `test/live.test.ts` "a snapshot and the frames after it, in any pieces, g
 "another note at a seq that is held starts the log again from there, as after a restart of the host" and
 "reads every message that applyLive accepts, after a trip through JSON".
 
-`markingChange` gives the tokens removed and added between two markings, as multisets by `tokenKey`. It is derived:
-a token that an occurrence takes and puts back is on neither side.
-Test: `test/marking-change.test.ts`
-"before minus removed plus added is after, and no place has an equal token on both sides".
-
 Tests: `test/model.test.ts` "displays an empty net and treats prototype names as token keys".
 `test/recording.test.ts`
 "a frame whose time and binding are those of its kind is read, in a recording and in a live message" and
