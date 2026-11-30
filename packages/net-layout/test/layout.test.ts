@@ -151,6 +151,24 @@ test("an inscription longer than its arc sits beside the arc, clear of every nod
 	expect(await layoutNet(graph)).toStrictEqual({ positions, routes, labels });
 });
 
+test("an inscription that both sides of its arc have room for sits on the upper side", async () => {
+	// Two places: the name under the narrow bar of a transition would reach under the inscription.
+	const graph: NetGraph = {
+		nodes: ["p", "q"].map((name) => ({ id: name, name, kind: "place" as const, detail: "" })),
+		arcs: [{ id: "a", source: "p", target: "q", label: "reply" }],
+	};
+	const { positions, routes, labels } = await layoutNet(graph);
+	const [start, end] = ends(routes.a ?? []);
+	const label = labels.a ?? { x: Number.NaN, y: Number.NaN };
+	expect(start.y).toBe(end.y);
+	expect(label.x).toBeCloseTo((start.x + end.x) / 2, 6);
+	expect(label.y).toBeLessThan(start.y);
+	// The lower side is as free as the upper: the same text, with 7 units around it, covers no node there.
+	const below = drawnText("reply", { x: label.x, y: 2 * start.y - label.y });
+	const around = { left: below.left - 7, top: below.top - 7, right: below.right + 7, bottom: below.bottom + 7 };
+	expect(drawnNodes(graph, positions).filter((node) => covered(node, around))).toStrictEqual([]);
+});
+
 test("a chain of nodes with long names takes at most 150 units for each layer", async () => {
 	const chain = cycle(
 		names.map((name) => name.padEnd(17, "x")),
