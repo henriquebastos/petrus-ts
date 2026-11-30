@@ -13,3 +13,32 @@ This adapter does not execute handlers or create Durable tasks. The runtime impo
 Tests: `../../examples/classics/test/recording.test.ts`
 "replay preserves duplicate token values and equal-count replacements" and
 "replay rejects an unknown transition or a firing without its required tokens".
+
+## 1a Following a running instance
+
+`replayEntry` applies one log entry to the marking before it and gives the next marking and its frame.
+`replay` is its fold. Test: `test/follow.test.ts`
+"replay is the fold of replayEntry over the log, after the frame of the empty instance".
+
+`followLog` turns the growing log of a running net instance into live messages for displays.
+The host gives the executable net, an `instance` name, a `read` of the committed state, and a `subscribe` that
+wakes the follower after each commit. A wake only marks the log as changed, so a host may call it inside its
+commit. The read runs later, one at a time. Wakes during a read give one more read.
+A read replays only the entries it has not seen and emits one `frames` message. An unchanged log emits nothing.
+`snapshot` is what a display gets first.
+
+The follower emits no frame that it could not check. After each read it compares the replayed marking with the
+committed one, as multisets per place. A difference, a replay that throws, or a read that rejects emits `failed`
+once and calls `report`. A difference appears when the net's code changed between two starts of its host.
+The next read that agrees emits a whole `recording`. The follower never throws into the host.
+It uses no timer and no clock. It keeps every frame in memory, with no bound, and each read costs what the
+host's `read` costs.
+
+Tests: `test/follow.test.ts`
+"a wake reads nothing itself: the read runs after it has returned, one at a time, and wakes during a read give one more read",
+"a read whose log is as long as the one already seen emits nothing, and a longer log emits only its new frames",
+"a replayed marking that differs from the committed one emits failed once, reports it, and emits no frames; the next read that agrees emits a whole recording"
+and "a throw of the host's emit or report does not end the following".
+`../../examples/classics/test/follow.test.ts`
+"a display that connects at any commit of a real run ends with the replay of the committed log and the committed marking"
+runs it on a real Harness.

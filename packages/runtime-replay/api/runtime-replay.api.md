@@ -4,12 +4,45 @@
 
 ```ts
 
+import type { LiveMessage } from '@petrus/net-view-model';
 import type { LogEntry } from '@petrus/runtime';
+import type { Marking } from '@petrus/petri-net';
 import type { Net } from '@petrus/petri-net';
+import type { NetInstanceState } from '@petrus/runtime';
 import type { ViewFrame } from '@petrus/net-view-model';
 
 // @public
+export type Follower = {
+    readonly snapshot: () => LiveMessage;
+    readonly stop: () => void;
+};
+
+// @public
+export function followLog(options: FollowOptions): Follower;
+
+// @public
+export type FollowOptions = {
+    readonly net: Net;
+    readonly instance: string;
+    readonly title: string;
+    readonly source: string;
+    readonly read: () => Promise<NetInstanceState>;
+    readonly subscribe: (wake: () => void) => () => void;
+    readonly emit: (message: LiveMessage) => void;
+    readonly report: (error: unknown) => void;
+};
+
+// @public
 export function replay(net: Net, log: readonly LogEntry[]): readonly ViewFrame[];
+
+// @public
+export type Replayed = {
+    readonly marking: Marking;
+    readonly frame: ViewFrame;
+};
+
+// @public
+export function replayEntry(net: Net, before: Marking, entry: LogEntry): Replayed;
 
 // (No @packageDocumentation comment for this package)
 
