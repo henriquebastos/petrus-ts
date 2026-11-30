@@ -20,6 +20,7 @@ The example host in `../../examples/classics/viewer/app.tsx` uses the same viewe
 The step inspector is at the top: kind, label, time, the binding, the marking change, and the enabled bindings.
 "Marking change: removed / added (derived)" is `markingChange` of the frame before and the frame at the cursor.
 It lists token values as JSON per place. It is not the occurrence's own record.
+A value longer than one line of the rail is folded to the start of that line; the reader opens it to see all of it.
 Below are three tabs. RUN HISTORY has one card per frame; a click moves the cursor, and the cursor's card stays in view.
 LOG lists the `notes` prop. A note belongs to the step after which the host wrote it, `position - 1`;
 it is dimmed when `position > cursor + 1`.
@@ -27,6 +28,7 @@ NODE is the inspector of the selected node: every token value of a place, or the
 
 Tests: `test/viewer.test.tsx`
 "the step inspector shows an occurrence's binding and its removed and added tokens as JSON per place",
+"the step inspector folds a long token value to one line that the reader can open",
 "a click on a history card or a tape tick moves the cursor, and the rail keeps the cursor's card in view" and
 "the LOG tab dims a note written after a later frame than the cursor's, and not one written after the cursor's".
 
@@ -58,6 +60,8 @@ when the system has them, and system fonts otherwise. The package downloads no f
 A place is a 50-unit circle with one dot per token up to four, and the count above that.
 A transition is a 20-by-50 bar: green when enabled, grey when not, with a ring in the firing colour on the last occurrence.
 Arcs into an enabled transition are solid and the others are dim. A node shows a tooltip on hover.
+The canvas opens at the zoom that fits the net, at most 1.2, with names of 13 units.
+`../../examples/classics/verify-viewer.ts` fails when a place is under 36 px or a name under 10 px at that zoom.
 
 A forward step animates: dots travel the input arcs, then the output arcs, and the bar flashes.
 Frames that arrive under a following reader animate the last occurrence among them. Backward moves and jumps do not animate.

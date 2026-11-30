@@ -67,7 +67,26 @@ function openNodeTab(): void {
 	browser("click", '.tabs [role="tab"]:nth-of-type(3)');
 }
 
+const sizes = Type.Object({
+	success: Type.Literal(true),
+	data: Type.Object({ result: Type.Object({ place: Type.Number(), name: Type.Number() }) }),
+});
+
+const measure = `({
+ place: document.querySelector('.place .shape').getBoundingClientRect().width,
+ name: parseFloat(getComputedStyle(document.querySelector('.node-name')).fontSize)
+  * new DOMMatrix(getComputedStyle(document.querySelector('.react-flow__viewport')).transform).a
+})`;
+
+/** At the zoom that fits the net, a place and a name are large enough to read. */
+function assertReadable(title: string): void {
+	const { place, name } = parseJson(browser("eval", "--json", measure), sizes).data.result;
+	assert.ok(place >= 36, `${title}: a place is ${String(place)} px wide on screen`);
+	assert.ok(name >= 10, `${title}: a name is ${String(name)} px high on screen`);
+}
+
 function verifyFrames(run: Recording, defaultPlace: string): void {
+	assertReadable(run.title);
 	openNodeTab();
 	for (const [index, frame] of run.frames.entries()) {
 		browser("click", `[data-tick="${String(index)}"]`);

@@ -23,6 +23,8 @@ export type NodePositions = NetLayout["positions"];
 const sides = [Position.Top, Position.Right, Position.Bottom, Position.Left] as const;
 /** A place shows one dot per token up to this number, and the number itself above it. */
 const dotLimit = 4;
+/** A small margin, so a wide net is not drawn smaller than it must be; a small net stops near its natural size. */
+const fitOptions = { padding: 0.08, maxZoom: 1.2 } as const;
 const colorModes = { system: "system", mocha: "dark", latte: "light" } as const;
 const arrows = { dimmed: "petrus-arrow", active: "petrus-arrow", selected: "petrus-arrow-selected" } as const;
 
@@ -235,7 +237,7 @@ export function NetCanvas({
 				nodeTypes={nodeTypes}
 				edgeTypes={edgeTypes}
 				fitView
-				fitViewOptions={{ padding: 0.15 }}
+				fitViewOptions={fitOptions}
 				minZoom={0.05}
 				maxZoom={2}
 				nodesDraggable={false}

@@ -11,10 +11,28 @@ const labelCaptions: Readonly<Record<ViewFrame["kind"], string>> = {
 	occurrence: "Fired",
 };
 
-/** One line when the value is short, so a small token does not take five lines of the rail. */
-function jsonText(value: unknown): string {
+/** The longest JSON text that the rail shows on one line. */
+const lineLimit = 44;
+
+/**
+ * A short value on one line. A long value is folded to the start of that line, and the reader opens it to see
+ * all of it, so a step with long tokens still shows whole.
+ */
+function JsonValue({ value, label }: { readonly value: unknown; readonly label?: string | undefined }): ReactElement {
 	const line = JSON.stringify(value);
-	return line.length <= 44 ? line : JSON.stringify(value, null, 2);
+	if (line.length <= lineLimit) {
+		return (
+			<pre className="json" aria-label={label}>
+				{line}
+			</pre>
+		);
+	}
+	return (
+		<details className="json fold" aria-label={label}>
+			<summary>{line}</summary>
+			<pre>{JSON.stringify(value, null, 2)}</pre>
+		</details>
+	);
 }
 
 /** A name that selects its node, so the reader can go from a step to the tokens behind it. */
@@ -68,9 +86,7 @@ function ChangeSide({
 						</span>
 					</div>
 					{tokens.map((token, index) => (
-						<pre key={index} className="json">
-							{jsonText(token)}
-						</pre>
+						<JsonValue key={index} value={token} />
 					))}
 				</div>
 			))}
@@ -135,9 +151,7 @@ function BindingSection({ binding }: { readonly binding: ViewFrame["binding"] })
 	return (
 		<section className="step-section">
 			<h3>Binding</h3>
-			<pre className="json binding" aria-label="Event binding">
-				{jsonText(binding)}
-			</pre>
+			<JsonValue value={binding} label="Event binding" />
 		</section>
 	);
 }

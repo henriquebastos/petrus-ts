@@ -251,10 +251,6 @@ test("the step inspector shows an occurrence's binding and its removed and added
 	expect(step.getByRole("region", { name: "Enabled bindings at this step" }).textContent).toBe(
 		"Enabled bindings 2produce×2",
 	);
-	press("}");
-	expect(step.getByRole("group", { name: "Added tokens" }).textContent).toBe(
-		'Addedorders+1{\n  "id": "o6",\n  "note": "a late order, too long for one line"\n}',
-	);
 	press("{");
 	expect(step.getByText("No token changed place.")).toBeDefined();
 	expect(step.getByText("No transition is enabled.")).toBeDefined();
@@ -281,6 +277,23 @@ test("the history cards, the LOG and the step inspector write a time as a logica
 	expect(times()).toStrictEqual(["", "not started"]);
 	fireEvent.click(screen.getByRole("tab", { name: "Log" }));
 	expect(screen.getByRole("list", { name: "Host log" }).textContent).toBe("host7 o'clock · s2first item made");
+});
+
+test("the step inspector folds a long token value to one line that the reader can open", () => {
+	render(viewer(5));
+	press("}");
+	const added = screen.getByRole("group", { name: "Added tokens" });
+	const folds = [...added.querySelectorAll("details")];
+	expect(folds.map((fold) => fold.open)).toStrictEqual([false]);
+	expect(folds.map((fold) => fold.querySelector("summary")?.textContent)).toStrictEqual([
+		'{"id":"o6","note":"a late order, too long for one line"}',
+	]);
+	expect(folds.map((fold) => fold.querySelector("pre")?.textContent)).toStrictEqual([
+		'{\n  "id": "o6",\n  "note": "a late order, too long for one line"\n}',
+	]);
+	press("[");
+	press("[");
+	expect(screen.getByRole("region", { name: "Step inspector" }).querySelectorAll("details")).toHaveLength(0);
 });
 
 test("the theme toggle moves from the system theme to Mocha, to Latte and back, and a new viewer keeps the choice", () => {

@@ -65,6 +65,7 @@ pnpm --filter @petrus/example-classics verify:viewer http://localhost:5300
 
 `../verify-viewer.ts` uses the tape ticks and the NODE tab at all 121 positions across five recordings. It checks node counts, arcs, enabled
 transitions, inspected token values, final items, and reload against the served recording.
+For each recording it also checks that places and names are large enough to read at the zoom that fits the net.
 The recorder tests exercise real Durable tasks. The UI tests use jsdom without layout.
 Browser inspection is still required for layout and pointer behavior.
 

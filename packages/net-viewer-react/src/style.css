@@ -346,7 +346,11 @@ code {
 	left: 50%;
 	transform: translateX(-50%);
 	margin-top: 4px;
-	font-size: 12px;
+	padding: 0 3px;
+	border-radius: 3px;
+	/* An arc that passes under a name does not strike it through. */
+	background: var(--mantle);
+	font-size: 13px;
 	line-height: 1.25;
 	white-space: nowrap;
 }
@@ -460,7 +464,7 @@ code {
 	flex-direction: column;
 	gap: 8px;
 	flex: 0 1 auto;
-	max-height: 50%;
+	max-height: 62%;
 	padding: 8px;
 	overflow-y: auto;
 	border-bottom: 1px solid var(--line);
@@ -553,12 +557,29 @@ code {
 	border-radius: 8px;
 	background: var(--raised);
 }
-.step-inspector .json {
-	max-height: 132px;
-	overflow-y: auto;
+/* A long value shows the start of its one-line form until the reader opens it. */
+.fold {
+	flex: 1 1 100%;
+	min-width: 0;
+	padding: 0;
 }
-.step-inspector .binding {
-	max-height: 78px;
+.fold summary {
+	padding: 4px;
+	overflow: hidden;
+	font:
+		12px / 1.5 var(--font-mono),
+		monospace;
+	white-space: nowrap;
+	text-overflow: ellipsis;
+	cursor: pointer;
+}
+.fold[open] summary {
+	border-bottom: 1px solid var(--line);
+	color: var(--muted);
+}
+.fold pre {
+	margin: 0;
+	padding: 4px;
 }
 .pills {
 	display: flex;
