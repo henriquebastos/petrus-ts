@@ -83,43 +83,43 @@ function identityOf(instance: string | null, recording: Recording | null): strin
 	return recording === null ? null : JSON.stringify([instance, recording.nodes, recording.arcs]);
 }
 
-/** The layout of one identity, or why there is none. Both are null while the layout is computed. */
-type LayoutResult = {
-	readonly identity: string | null;
-	readonly layout: NetLayout | null;
-	readonly problem: string | null;
-};
+/** The layout of the net of one identity, or why it has none; `computing` until one of the two is known. */
+type LayoutResult =
+	| { readonly state: "computing" }
+	| { readonly state: "laidOut"; readonly identity: string; readonly layout: NetLayout }
+	| { readonly state: "failed"; readonly identity: string; readonly problem: string };
 
-const noLayout: LayoutResult = { identity: null, layout: null, problem: null };
+const computing: LayoutResult = { state: "computing" };
 
 /** The layout of the recording's net, computed once for each instance and topology. */
 function useLayout(instance: string | null, recording: Recording | null): LayoutResult {
 	const identity = identityOf(instance, recording);
-	const [result, setResult] = useState(noLayout);
+	const [result, setResult] = useState(computing);
 	// The effect reads the recording from a ref, so that it runs for a new identity only, and not for each
 	// recording that only has more frames.
 	const latestRecording = useRef(recording);
 	latestRecording.current = recording;
 	useEffect(() => {
 		const toLayOut = latestRecording.current;
-		if (toLayOut === null) return undefined;
+		// The two are null together: the identity is that of the recording.
+		if (toLayOut === null || identity === null) return undefined;
 		let current = true;
-		const settle = (layout: NetLayout | null, problem: string | null): void => {
-			if (current) setResult({ identity, layout, problem });
+		const settle = (settled: LayoutResult): void => {
+			if (current) setResult(settled);
 		};
 		layoutNet(toLayOut).then(
 			(layout) => {
-				settle(layout, null);
+				settle({ state: "laidOut", identity, layout });
 			},
 			(error: unknown) => {
-				settle(null, String(error));
+				settle({ state: "failed", identity, problem: String(error) });
 			},
 		);
 		return () => {
 			current = false;
 		};
 	}, [identity]);
-	return result.identity === identity ? result : noLayout;
+	return result.state !== "computing" && result.identity === identity ? result : computing;
 }
 
 /** Opens the feed again. In the viewer's header it takes the look of the header's own buttons. */
@@ -197,6 +197,12 @@ function HeaderTools({
 	return connection === "offline" ? <Reconnect reconnect={reconnect} inHeader /> : null;
 }
 
+/** Why the page must not show a net: the failure that the view holds, or else the one of the layout. */
+function problemOf(view: LiveView, layout: LayoutResult): string | null {
+	if (view.status.type === "failed") return view.status.message;
+	return layout.state === "failed" ? layout.problem : null;
+}
+
 /**
  * Shows the net of the running host and follows its commits. It shows only what the feed could check: a failure
  * of the feed replaces the net with its message. A host that is starting is no failure: the page waits, and
@@ -214,9 +220,9 @@ export function App({
 	readonly clock: ClockText;
 }): ReactElement {
 	const { view, connection, reconnect } = useFeed(open);
-	const { identity, layout, problem: layoutProblem } = useLayout(view.instance, view.recording);
-	const problem = view.status.type === "failed" ? view.status.message : layoutProblem;
-	if (view.recording === null || layout === null || problem !== null) {
+	const layout = useLayout(view.instance, view.recording);
+	const problem = problemOf(view, layout);
+	if (view.recording === null || layout.state !== "laidOut" || problem !== null) {
 		return (
 			<WaitOrProblemScreen
 				connection={connection}
@@ -228,9 +234,9 @@ export function App({
 	}
 	return (
 		<Viewer
-			key={identity}
+			key={layout.identity}
 			recording={view.recording}
-			layout={layout}
+			layout={layout.layout}
 			timer={timer}
 			live={viewerLive[connection]}
 			notes={view.notes}
