@@ -12,7 +12,9 @@ Without it a time is a logical tick, `t<at>`. A host whose clock counts millisec
 of day, as `../../examples/markdown-chat/viewer/main.tsx` does, and keeps it the same function between renders.
 Test: `test/viewer.test.tsx`
 "the history cards, the LOG and the step inspector write a time as a logical tick, or as the host's clock says".
-Mount a new viewer with a different React key when the instance, the recording, the topology, or the layout changes.
+Mount a new viewer with a different React key when the instance, the recording, or the topology changes.
+A new `layout` of the same topology needs no new mount: the nodes move to its positions.
+Test: `test/viewer.test.tsx` "a new layout under the same key moves the nodes to its positions".
 The example host in `../../examples/classics/viewer/app.tsx` uses the same viewer for all its nets.
 
 ## 1a The rail

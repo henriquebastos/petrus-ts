@@ -213,8 +213,9 @@ export function NetCanvas({
 }): ReactElement {
 	const { positions } = layout;
 	// Keep React Flow's measured dimensions when the frame changes the display data. The state takes the nodes
-	// and their corners once, at mount, while the routes and the handles of the arcs below are read from the
-	// layout at each render: a host with a new layout mounts a new canvas, by `key`.
+	// once, at mount: a host with another topology mounts a new canvas, by `key`. The corners of the nodes, like
+	// the routes and the handles of the arcs below, are read from the layout at each render, so the corner that
+	// the state holds is read by nobody.
 	const [measuredNodes, , onNodesChange] = useNodesState<DisplayNode>(
 		recording.nodes.map((node) => ({
 			id: node.id,
@@ -233,6 +234,7 @@ export function NetCanvas({
 	);
 	const nodes: DisplayNode[] = measuredNodes.map((node) => ({
 		...node,
+		position: cornerOf(positions, node.id),
 		selected: selected === node.id,
 		data: nodeState(node.data, frame, firedName, pulse),
 	}));

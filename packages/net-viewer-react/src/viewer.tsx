@@ -188,10 +188,10 @@ function firedSince(frames: readonly ViewFrame[], { pulse, since, cursor }: Navi
  * `live` they are a finished recording. With `live` they are those of a running net instance, and the prop says
  * whether its feed is connected, `"live"`, or lost, `"offline"`: `recording.frames` may then grow between
  * renders, and the reader follows the last frame until they move back. The host mounts a new viewer, by `key`,
- * when the instance, the topology or the layout changes: the canvas takes the corners of the nodes from the
- * layout once, at its mount. `clock` writes the `at` of a frame or a note; without it the reading is a logical
- * tick, `t<at>`. A host whose clock counts milliseconds passes one that gives a time of day, and keeps it the
- * same function between renders.
+ * when the instance or the topology changes: the canvas takes the nodes once, at its mount. A new `layout` of
+ * the same topology needs no new mount: the nodes move to its positions. `clock` writes the `at` of a frame or a
+ * note; without it the reading is a logical tick, `t<at>`. A host whose clock counts milliseconds passes one that
+ * gives a time of day, and keeps it the same function between renders.
  */
 export function Viewer({
 	recording,

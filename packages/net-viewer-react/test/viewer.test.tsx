@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterEach, beforeAll, expect, test } from "vitest";
-import type { ViewNote } from "@petrus/net-view-model";
+import type { NetLayout, ViewNote } from "@petrus/net-view-model";
 import { Viewer } from "../src/index.ts";
 import { installLayoutFakes, layout, manualTimer, recordingOf } from "./fixture.ts";
 
@@ -476,6 +476,27 @@ test("a place shows one dot per token up to four and a count above that, and eac
 	press("[");
 	expect(tip("transition:produce")).toContain("1 enabled binding");
 	expect(node("place:free").querySelectorAll('[role="img"][aria-label="1 token"]')).toHaveLength(1);
+});
+
+test("a new layout under the same key moves the nodes to its positions", () => {
+	const corner = (id: string): string | undefined =>
+		document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)?.style.transform;
+	const page = (given: NetLayout): ReactElement => <Viewer recording={recordingOf(5)} layout={given} timer={idle} />;
+	const { rerender } = render(page(layout));
+	// jsdom writes a translation without its zero.
+	expect([corner("place:busy"), corner("transition:idle")]).toStrictEqual([
+		"translate(200px)",
+		"translate(100px, 200px)",
+	]);
+	press("]");
+	const moved = { ...layout.positions, "place:busy": { x: 300, y: 40 } };
+	rerender(page({ ...layout, positions: moved }));
+	expect([corner("place:busy"), corner("transition:idle")]).toStrictEqual([
+		"translate(300px, 40px)",
+		"translate(100px, 200px)",
+	]);
+	// The frame at the cursor is still shown.
+	expect([position(), node("place:busy").getAttribute("data-tokens")]).toStrictEqual(["2 / 4", "1"]);
 });
 
 test("a cursor past the end is shown at the last frame, and a recording without frames shows none", () => {
