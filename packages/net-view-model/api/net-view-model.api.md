@@ -110,11 +110,22 @@ export type ViewArc = {
 };
 
 // @public
-export type ViewFrame = {
-    readonly kind: "initial" | "ingress" | "occurrence";
+export type ViewFrame = ({
+    readonly kind: "initial";
     readonly label: string;
-    readonly at: number | null;
+    readonly at: null;
+    readonly binding: Readonly<Record<string, never>>;
+} | {
+    readonly kind: "ingress";
+    readonly label: string;
+    readonly at: number;
+    readonly binding: Readonly<Record<string, never>>;
+} | {
+    readonly kind: "occurrence";
+    readonly label: string;
+    readonly at: number;
     readonly binding: Readonly<Record<string, unknown>>;
+}) & {
     readonly marking: ViewMarking;
     readonly enabled: readonly {
         readonly transition: string;

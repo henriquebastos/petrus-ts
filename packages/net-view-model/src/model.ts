@@ -55,18 +55,40 @@ export type ViewMarking = Readonly<Record<string, readonly unknown[]>>;
  * runtime's log of a net instance, whose entries are of two kinds: an `ingress`, the tokens that one request
  * put on places from outside the net, and an `occurrence` of a transition. Enablement is supplied by Petrus,
  * not inferred by a renderer; `enabled[].transition` is the name of a transition.
+ *
+ * `kind` says which fields hold something: only an entry of the log has a time, and only an occurrence has a
+ * binding that may hold values. The three kinds have the same field names, so the JSON of a frame names its kind
+ * and nothing else differs in shape.
  */
-export type ViewFrame = {
-	readonly kind: "initial" | "ingress" | "occurrence";
-	/**
-	 * By kind: a caption for the initial marking, the request id of the ingress, or the name of the transition that
-	 * occurred.
-	 */
-	readonly label: string;
-	/** The time of the entry on the host's clock; null for the initial marking, which no entry made. */
-	readonly at: number | null;
-	/** The binding of an occurrence; empty for the other kinds. */
-	readonly binding: Readonly<Record<string, unknown>>;
+export type ViewFrame = (
+	| {
+			readonly kind: "initial";
+			/** A caption for the marking. */
+			readonly label: string;
+			/** No entry of the log made the initial marking, so it has no time. */
+			readonly at: null;
+			/** Empty: no transition occurred. */
+			readonly binding: Readonly<Record<string, never>>;
+	  }
+	| {
+			readonly kind: "ingress";
+			/** The request id of the ingress. */
+			readonly label: string;
+			/** The time of the entry on the host's clock. */
+			readonly at: number;
+			/** Empty: no transition occurred. */
+			readonly binding: Readonly<Record<string, never>>;
+	  }
+	| {
+			readonly kind: "occurrence";
+			/** The name of the transition that occurred. */
+			readonly label: string;
+			/** The time of the entry on the host's clock. */
+			readonly at: number;
+			/** The binding with which the transition occurred. */
+			readonly binding: Readonly<Record<string, unknown>>;
+	  }
+) & {
 	readonly marking: ViewMarking;
 	readonly enabled: readonly {
 		readonly transition: string;

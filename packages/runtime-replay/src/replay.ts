@@ -13,17 +13,14 @@ export type Replayed = { readonly marking: Marking; readonly frame: ViewFrame };
  */
 export function replayEntry(net: Net, before: Marking, entry: LogEntry): Replayed {
 	const marking = applyEntry(net, before, entry);
-	return {
-		marking,
-		frame: {
-			kind: entry.kind,
-			// By kind: the request id of an ingress, or the name of the transition that occurred.
-			label: entry.kind === "ingress" ? entry.requestId : entry.transition,
-			at: entry.at,
-			binding: entry.kind === "occurrence" ? entry.binding : {},
-			...inspectMarking(net, marking),
-		},
-	};
+	return { marking, frame: frameOf(entry, inspectMarking(net, marking)) };
+}
+
+/** The frame of one log entry, by its kind: `inspected` is the marking after the entry, with its enabled bindings. */
+function frameOf(entry: LogEntry, inspected: Pick<ViewFrame, "marking" | "enabled">): ViewFrame {
+	return entry.kind === "ingress"
+		? { kind: "ingress", label: entry.requestId, at: entry.at, binding: {}, ...inspected }
+		: { kind: "occurrence", label: entry.transition, at: entry.at, binding: entry.binding, ...inspected };
 }
 
 /**
