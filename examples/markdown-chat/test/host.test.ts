@@ -15,7 +15,7 @@ import { temporaryPath } from "../src/disk-file.ts";
 import type { Host, HostOptions } from "../src/host.ts";
 import { openHost } from "../src/host.ts";
 import type { Assistant } from "../src/net.ts";
-import { markdownChat, markdownChatHandlers } from "../src/net.ts";
+import { markdownChatPlaces, markdownChatExecutions } from "../src/net.ts";
 import { askedIn, context, cyclePlaces, DiskStorage, isPlantedCrash } from "./desk.ts";
 import type { FauxModel } from "./faux-model.ts";
 import { answerTo, fauxModel } from "./faux-model.ts";
@@ -96,10 +96,10 @@ async function cycleTokensIn(storage: Storage): Promise<number> {
 	const runtime = createRuntime({
 		name: "markdown-chat",
 		nonce: "reader",
-		net: markdownChat,
+		net: markdownChatPlaces,
 		policy: definitionOrder,
 		clock: { now: () => 0 },
-		executions: markdownChatHandlers(memoryFile(), assistant, notices, 0),
+		executions: markdownChatExecutions(memoryFile(), assistant, notices, 0),
 		startLimit: 0,
 	});
 	const registry = createRegistry();

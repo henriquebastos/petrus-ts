@@ -15,8 +15,8 @@ import {
 	answer,
 	idle,
 	initialMarking,
-	markdownChat,
-	markdownChatHandlers,
+	markdownChatPlaces,
+	markdownChatExecutions,
 	messages,
 	publish,
 	read,
@@ -121,10 +121,10 @@ export function createDesk(retryDelayMs = 0): Desk {
 				name: "markdown-chat",
 				// Each process has its own runtime object.
 				nonce: `desk ${String(opens)}`,
-				net: markdownChat,
+				net: markdownChatPlaces,
 				policy: definitionOrder,
 				clock,
-				executions: markdownChatHandlers(
+				executions: markdownChatExecutions(
 					file,
 					durableAssistant(bound.promise),
 					{

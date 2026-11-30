@@ -5,8 +5,9 @@ import "@xyflow/react/dist/style.css";
 import "@petrus/net-viewer-react/style.css";
 
 /**
- * The feed of the host that serves this page. The browser connects again by itself after a lost connection, as
- * after a restart of the host; each connection starts with a snapshot.
+ * The feed of the host that serves this page, at the path that `src/view-server.ts` answers with the feed. The
+ * browser connects again by itself after a lost connection, as after a restart of the host; each connection
+ * starts with a snapshot. It gives up after an answer that is no event stream, and then only a new source helps.
  */
 const open: LiveSource = (listener) => {
 	const events = new EventSource("./events");

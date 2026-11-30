@@ -10,7 +10,7 @@ export type SaveReporterOptions = {
 	/** Enqueues one "the file was saved" under the request id. */
 	readonly enqueue: (requestId: string) => Promise<unknown>;
 	/** Gets the error of an enqueue that failed. */
-	readonly report: (error: unknown) => void;
+	readonly enqueueFailed: (error: unknown) => void;
 };
 
 export type SaveReporter = {
@@ -59,7 +59,7 @@ export function createSaveReporter(options: SaveReporterOptions): SaveReporter {
 		counter += 1;
 		running = options
 			.enqueue(saveRequestId(options.bootId, counter))
-			.then(() => undefined, options.report)
+			.then(() => undefined, options.enqueueFailed)
 			.then(enqueueEnded);
 	};
 	return {

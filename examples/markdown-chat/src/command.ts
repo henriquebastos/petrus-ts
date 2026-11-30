@@ -9,8 +9,8 @@ import { watchDirectory } from "./directory-watch.ts";
 import { createIfMissing } from "./disk-file.ts";
 import type { Host } from "./host.ts";
 import { openHost } from "./host.ts";
-import type { ServedView } from "./live-view.ts";
-import { openView } from "./live-view.ts";
+import type { ServedView } from "./served-view.ts";
+import { openView } from "./served-view.ts";
 import type { SetTimer } from "./save-reporter.ts";
 import type { AppFiles } from "./view-server.ts";
 import { readApp } from "./view-server.ts";
@@ -171,7 +171,7 @@ function stopSignals(onStopSignal: CommandOptions["onStopSignal"]): StopSignals 
 }
 
 /**
- * The exit code of a running host: 0 after a clean close, 1 after a Harness that failed. The first stop signal
+ * Waits for the end of a running host and gives its exit code: 0 after a clean close, 1 after a Harness that failed. The first stop signal
  * closes the host, also when it came before the host was open. Durable's close waits for the request to the model,
  * and a provider can ignore its abort, so a second signal ends the wait at once, with 1.
  */
@@ -201,10 +201,11 @@ function messageOf(error: unknown): string {
 }
 
 /**
- * Why the path cannot be the chat file, or `undefined` when a file is there that the process can read and write.
- * It creates a missing file, and does so before the state is opened: a path that is refused leaves no state behind.
+ * Creates the chat file when it is missing. It gives why the path cannot be the chat file, or `undefined` when a
+ * file is there that the process can read and write. This runs before the state is opened: a path that is
+ * refused leaves no state behind.
  */
-async function chatFileProblem(file: string): Promise<string | undefined> {
+async function createChatFile(file: string): Promise<string | undefined> {
 	try {
 		await createIfMissing(file);
 		return undefined;
@@ -242,7 +243,7 @@ async function openChatHost(
 }
 
 /**
- * The exit code of a host that is being opened: that of the running host, or 1 when the opening failed, which
+ * Waits for a host that is being opened, and then for its end, and gives the exit code: that of the running host, or 1 when the opening failed, which
  * prints one line. A second stop signal during the opening does not wait for it; a host that still opens is closed.
  */
 async function exitCodeOfOpening(
@@ -292,7 +293,7 @@ async function servedView(
 		port: given.view,
 		app,
 		file: given.file,
-		state: statePath(given.file),
+		statePath: statePath(given.file),
 		clock: options.clock,
 		report,
 	};
@@ -302,11 +303,11 @@ async function servedView(
 }
 
 /**
- * The served view, or `undefined` when none is asked for, once all is there that the host needs before its state
- * opens: the built app when a view is asked for, a path that can be the chat file, and the view's port. Each
- * failure is one line, and leaves no state behind.
+ * Does what the host needs before its state opens, with or without a view: it reads the built app when a view
+ * is asked for, creates a missing chat file, and opens the view on its port. It gives the served view, or
+ * `undefined` when none is asked for. Each failure is one line, and leaves no state behind.
  */
-async function servedViewOnceReady(
+async function createFileAndServeView(
 	given: Arguments,
 	options: CommandOptions,
 ): Promise<Result<ServedView | undefined, string>> {
@@ -314,7 +315,7 @@ async function servedViewOnceReady(
 	if (!app.ok) {
 		return app;
 	}
-	const problem = await chatFileProblem(given.file);
+	const problem = await createChatFile(given.file);
 	return problem === undefined
 		? servedView(given, app.value, options)
 		: err(`${given.file} cannot be the chat file: ${problem}; ${usage}`);
@@ -344,7 +345,7 @@ async function runViewed(
 /**
  * Runs the host of the chat file that the command line names, until a stop signal or a failure, and gives the exit
  * code of the process. A command line that is wrong, a path that cannot be the chat file, or a view that cannot be
- * served prints one line and gives 2.
+ * served prints one line and gives 2. For the first two the line ends with the usage.
  */
 export async function runCommand(options: CommandOptions): Promise<number> {
 	const parsed = validArguments(options);
@@ -356,13 +357,13 @@ export async function runCommand(options: CommandOptions): Promise<number> {
 	// does not end the process by its default action with the state half written.
 	const stop = stopSignals(options.onStopSignal);
 	const given = { ...parsed.value, file: resolve(parsed.value.file) };
-	const view = await servedViewOnceReady(given, options);
-	if (!view.ok) {
-		options.logError(view.error);
+	const prepared = await createFileAndServeView(given, options);
+	if (!prepared.ok) {
+		options.logError(prepared.error);
 		return 2;
 	}
-	if (view.value !== undefined) {
-		return runViewed(given, view.value, stop, options);
+	if (prepared.value !== undefined) {
+		return runViewed(given, prepared.value, stop, options);
 	}
 	const state = statePath(given.file);
 	return exitCodeOfOpening(openChatHost(given, state, options, undefined), state, stop, options);

@@ -12,7 +12,7 @@ import type { Watch } from "./directory-watch.ts";
 import { createIfMissing, diskFile } from "./disk-file.ts";
 import { durableAssistant } from "./durable-assistant.ts";
 import type { Notices } from "./net.ts";
-import { initialMarking, markdownChat, markdownChatHandlers, oneSave } from "./net.ts";
+import { initialMarking, markdownChatPlaces, markdownChatExecutions, oneSave } from "./net.ts";
 import type { SetTimer } from "./save-reporter.ts";
 import { createSaveReporter, saveRequestId } from "./save-reporter.ts";
 
@@ -42,7 +42,7 @@ export type HostOptions = {
 	readonly models: Models;
 	/** The model of the assistant. It is set at each run of the host, so a new run can change it. */
 	readonly model: { readonly provider: string; readonly modelId: string };
-	/** The quiet time after a change of the file before the host reports a save. */
+	/** The quiet time after a change of the file before the host enqueues a save. */
 	readonly settleMs: number;
 	/** How long the task of a transition waits before it runs work again that threw. */
 	readonly retryDelayMs: number;
@@ -82,7 +82,10 @@ function messageOf(error: unknown): string {
 
 type Log = {
 	readonly line: (text: string) => void;
-	/** A line about a failure. Work that fails the same way at each run reports the same text: it is logged once. */
+	/**
+	 * A line about a failure. Work that fails the same way at each run reports the same text, and a line equal
+	 * to the one just before it is not logged again. After another line it is.
+	 */
 	readonly report: (about: string, error: unknown) => void;
 };
 
@@ -129,12 +132,14 @@ async function openHarness(
 	};
 	const runtime = createRuntime({
 		name: "markdown-chat",
-		// The runtime keeps a cache under this name, which a new process must not take for its own.
+		// The runtime stamps the instance that it stores with this nonce and a counter, and trusts its cache in
+		// memory only for a stamp that it wrote. With another nonce in each process, as the runtime's spec asks,
+		// a stamp of the process before is never taken for one of this process.
 		nonce: options.bootId,
-		net: markdownChat,
+		net: markdownChatPlaces,
 		policy: definitionOrder,
 		clock: options.clock,
-		executions: markdownChatHandlers(
+		executions: markdownChatExecutions(
 			diskFile(options.file),
 			durableAssistant(conversation.promise),
 			notices,
@@ -164,7 +169,8 @@ async function openHarness(
 }
 
 /**
- * Runs the tasks again that Durable parked. Durable parks a task that was cut off `restartLimit` times in a row, as
+ * Runs the tasks again that Durable parked: in its own words, tasks that are `blocked` with the reason
+ * `restart_limit`. Durable parks a task that was cut off `restartLimit` times in a row, as
  * a host that is killed during one answer again and again does to the task of `answer`. A person started the host
  * once more, so the work is wanted.
  */
@@ -191,7 +197,7 @@ async function grantStarts(instance: NetInstance, startLimit: number): Promise<v
 
 /**
  * Starts the host of one chat file. It creates a missing file, opens the Harness, gives the net its first token
- * (the request id `start` adds it once for a net instance), and reports one save, so every run of the host reads
+ * (the request id `start` adds it once for a net instance), and enqueues one save, so every run of the host reads
  * the file. Then each change of the file, after the quiet time, is one more save.
  */
 export async function openHost(options: HostOptions): Promise<Host> {
@@ -265,7 +271,7 @@ export async function openHost(options: HostOptions): Promise<Host> {
 		settleMs: options.settleMs,
 		setTimer: options.setTimer,
 		enqueue: enqueueSave,
-		report: (error) => {
+		enqueueFailed: (error) => {
 			log.report("save", error);
 		},
 	});

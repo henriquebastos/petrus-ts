@@ -12,19 +12,21 @@ import { nextReplyNumber, tail, withReply } from "./document.ts";
 
 /**
  * The cycle of a chat in one Markdown file. A save of the file starts a cycle: `read` takes the message at the end
- * of the file, `answer` gives it to the assistant, and `publish` writes the reply into the file. The one token that
- * starts on `idle` moves through the cycle and comes back, so one cycle runs at a time and the reads and writes of
- * the file by the handlers never overlap: `idle + read:busy + messages + answer:busy + replies + publish:busy = 1`
- * at every commit. The `:busy` places are not written in this file: the runtime adds one for each of the three
- * transitions (see `markdownChat`).
+ * of the file, `answer` gives it to the assistant, and `publish` writes the reply into the file. One token starts
+ * on `idle`. `read` takes it, and while the cycle runs a busy binding, a message or a reply stands in its place;
+ * the end of `publish`, or of a `read` that found no message, puts a token on `idle` again. So one cycle runs at
+ * a time and the reads and writes of the file never overlap:
+ * `idle + read:busy + messages + answer:busy + replies + publish:busy = 1` at every commit. The `:busy` places
+ * are not written in this file: the runtime adds one for each of the three transitions (see
+ * `markdownChatPlaces`).
+ *
+ * The words of this file are those of the runtime (`packages/runtime/docs/handlers.md`). A handler transition is
+ * a transition whose outputs depend on a result from outside the net. An execution pairs one with the Durable
+ * task that gets that result. An operation is one start of a handler transition; its id names it for the task.
+ * The work, a word of this file only, is the function that the task calls for one operation, once or more.
  */
 
-/**
- * The number of a block of the document: at most 15 digits, as a marker can carry. A file whose highest block has
- * the last number leaves none for a reply. The result of `read` then does not fit its colour set, so `fitting`
- * refuses it, and the task of `read` runs again every `retryDelayMs`, for ever, holding the token of the cycle:
- * the host answers nothing until the highest number in the file is a lower one.
- */
+/** The number of a block of the document: at most 15 digits, as a marker can carry. See `reader` for a file that has the last one. */
 const BlockNumber = Type.Integer({ minimum: 1, maximum: 999_999_999_999_999 });
 
 /** A message read from the file, and the number of the block for its reply. */
@@ -106,13 +108,13 @@ export const publish: HandlerTransition<"reply"> = {
 };
 
 /**
- * The net as it is written: the four places, and no transition. `read`, `answer` and `publish` are handler
- * transitions, which the runtime takes from `markdownChatHandlers` and expands. For each such `t` the net that
- * runs, `runtime.net`, has a start transition `t`, a place `t:busy` that holds the binding while the handler
- * works, a place `t:result` for what the handler gives, and an end transition `t:v` for each variant `v`, such
- * as `read:message`. Those are the names that the log and a view show.
+ * The places of the chat net, as the `Net` that `createRuntime` takes. It has no transition: `read`, `answer`
+ * and `publish` above are handler transitions, which the runtime takes from `markdownChatExecutions` and
+ * expands. For each such `t` the net that runs, `runtime.net`, has a start transition `t`, a place `t:busy` that
+ * holds the binding while the task works, a place `t:result` for what the task gives, and an end transition
+ * `t:v` for each variant `v`, such as `read:message`. Those are the names that the log and a view show.
  */
-export const markdownChat: Net = { places: [saves, idle, messages, replies], transitions: [] };
+export const markdownChatPlaces: Net = { places: [saves, idle, messages, replies], transitions: [] };
 
 /** The token of the cycle on `idle`. The host enqueues it once for a net instance. */
 export const initialMarking: Marking = { [idle.id]: ["turn"] };
@@ -128,8 +130,9 @@ export type ChatFile<Version> = {
 	/** The text of the file and the version of that text. A missing file reads as the empty text. */
 	readonly read: () => Promise<{ readonly text: string; readonly version: Version }>;
 	/**
-	 * Writes `text`, which was computed from the text at `version`. When the file changed since that read, it writes
-	 * nothing and answers `changed`, so a write never removes what the user saved meanwhile.
+	 * Writes `text`, which was computed from the text at `version`. When it finds that the file changed since that
+	 * read, it writes nothing and answers `changed`, so the write does not remove what the user saved before the
+	 * check. A save between the check and the write can still be lost: `diskFile` says how small that window is.
 	 */
 	readonly write: (text: string, version: Version) => Promise<"written" | "changed">;
 };
@@ -210,10 +213,11 @@ function fitting(transition: HandlerTransition, result: HandlerResult): HandlerR
 }
 
 /**
- * The native task of a transition. The runtime retries nothing, and work that ends with no result holds its
- * tokens for ever. So the task ends only with a result that fits the net: after a throw, or a result that does not
- * fit, it reports the error, sleeps `retryDelayMs` and runs the work again. After a crash Durable runs it again
- * too, so the work runs at least once for one operation, and the seams make a second run harmless.
+ * The native task of a handler transition. The Petrus runtime retries nothing, and work that ends with no result
+ * holds its tokens for ever. So the task ends only with a result that fits the net: after a throw, or a result
+ * that does not fit, it reports the error, sleeps `retryDelayMs` and runs the work again. After a crash Durable
+ * runs it again too, so the work runs at least once for one operation. A second run is harmless: `publish`
+ * finds its block in the file, and `answer` finds what it asked under the id of the operation.
  */
 function retrying(
 	transition: HandlerTransition,
@@ -225,25 +229,28 @@ function retrying(
 		version: 1,
 		initial: () => ({ phase: "run" }),
 		phases: {
-			run: async ({ input }, runtime, context) => {
+			// `durable` is Durable's runtime of this task, not the Petrus runtime of the net.
+			run: async ({ input }, durable, context) => {
 				let result: HandlerResult;
 				try {
-					result = fitting(transition, await work(input, runtime.signal));
+					result = fitting(transition, await work(input, durable.signal));
 				} catch (error) {
-					// A close or an abort stops the work: Durable ends this run of the task, and that is no failure.
-					if (runtime.signal.aborted) {
+					// The signal is aborted when the Harness closes, and when the task is aborted. Either stops the
+					// work: Durable ends this run of the task, and that is no failure.
+					if (durable.signal.aborted) {
 						throw error;
 					}
-					runtime.report(error);
-					await runtime.sleepUntil(runtime.now() + retryDelayMs, { phase: "run" }, context);
+					durable.report(error);
+					await durable.sleepUntil(durable.now() + retryDelayMs, { phase: "run" }, context);
 					return;
 				}
-				await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result } }), context);
+				await durable.commit(() => ({ status: "terminal", outcome: { status: "completed", result } }), context);
 			},
 		},
-		// An abort gives no result, so the token of the cycle stays held. No part of this host aborts an operation.
-		abort: (_task, runtime, context) =>
-			runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+		// Durable's abort of the task itself, which no part of this host asks for. It gives no result, so the token
+		// of the cycle would stay held.
+		abort: (_task, durable, context) =>
+			durable.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
 	});
 }
 
@@ -251,12 +258,16 @@ function retrying(
  * The executions of the three transitions, over the chat file and the assistant. Each is a native Durable task
  * that runs its work again `retryDelayMs` after a failure.
  */
-export function markdownChatHandlers<Version>(
+export function markdownChatExecutions<Version>(
 	file: ChatFile<Version>,
 	assistant: Assistant,
 	notices: Notices,
 	retryDelayMs: number,
 ): readonly Execution[] {
+	// A file whose highest block has the last number of `BlockNumber` leaves none for a reply. The result does not
+	// fit the colour set of `message` then, `fitting` refuses it, and the task of `read` runs this again every
+	// `retryDelayMs`, for ever, holding the token of the cycle: the host answers nothing until the highest number
+	// in the file is a lower one.
 	const reader: Work = async () => {
 		const { text } = await file.read();
 		const next = tail(text);

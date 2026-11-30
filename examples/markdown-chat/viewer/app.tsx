@@ -33,8 +33,14 @@ function viewAfter(view: LiveView, data: string): LiveView | "resync" {
 }
 
 /**
- * Follows the feed. A message that does not follow what the view holds makes it open the feed again: the snapshot
- * that every feed starts with replaces the view. `reconnect` opens the feed again on demand.
+ * Follows the feed. A message that does not follow what the view holds makes it open the feed again. A feed
+ * starts with its snapshot: a `recording`, which replaces what the view holds, or `failed`, which keeps the
+ * view and shows the reason in its place.
+ *
+ * Two things open a connection again. The browser does it by itself after a lost one: `error` then says
+ * `offline`, and the first message of the new connection says `live` again, with no new source. `reconnect`
+ * makes a new source: for a `resync`, and for the Reconnect button, which a reader needs when the browser has
+ * given up. Neither empties the view, so the opening of the new connection is applied to what it holds.
  */
 function useFeed(open: LiveSource): {
 	readonly view: LiveView;
@@ -148,8 +154,8 @@ const waitOf: Readonly<Record<Connection, keyof typeof waitHeadings>> = {
 	offline: "offline",
 };
 
-/** What the page shows while it has no net to show, or must not show one. */
-function Screen({
+/** What the page shows while it has no net to show, or must not show one: what it waits for, or the problem. */
+function WaitOrProblemScreen({
 	connection,
 	problem,
 	reconnect,
@@ -168,8 +174,11 @@ function Screen({
 	);
 }
 
-/** What the viewer's chip says of each state of the feed: the frames are live only while messages come. */
-const chips: Readonly<Record<Connection, "live" | "offline">> = {
+/**
+ * The `live` prop of the viewer for each state of the connection. The frames are live only while messages
+ * come, so a connection that is still being made counts as offline.
+ */
+const viewerLive: Readonly<Record<Connection, "live" | "offline">> = {
 	connecting: "offline",
 	live: "live",
 	offline: "offline",
@@ -205,7 +214,7 @@ export function App({
 	const { identity, layout, problem: layoutProblem } = useLayout(view.instance, view.recording);
 	const problem = view.failed ?? layoutProblem;
 	if (view.recording === null || layout === null || problem !== null) {
-		return <Screen connection={connection} problem={problem} reconnect={reconnect} />;
+		return <WaitOrProblemScreen connection={connection} problem={problem} reconnect={reconnect} />;
 	}
 	return (
 		<Viewer
@@ -213,7 +222,7 @@ export function App({
 			recording={view.recording}
 			layout={layout}
 			timer={timer}
-			live={chips[connection]}
+			live={viewerLive[connection]}
 			notes={view.notes}
 			clock={clock}
 			toolbar={<HeaderTools connection={connection} reconnect={reconnect} />}

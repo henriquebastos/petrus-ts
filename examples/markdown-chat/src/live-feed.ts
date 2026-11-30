@@ -1,15 +1,21 @@
 import type { LiveMessage } from "@petrus/net-view-model";
 import type { Clock } from "@petrus/runtime";
 
-/** The feed of one running host for the displays that follow it. */
+/**
+ * The feed of one running host for the displays that follow it. A display is one connection of a page to the
+ * feed: a browser tab that runs the built app of `viewer/`, whose `Viewer` component draws the net.
+ */
 export type LiveFeed = {
-	/** What a display gets when it connects: the snapshot, then every note so far in `seq` order. */
+	/**
+	 * What a display gets when it connects: the snapshot, then every note so far in `seq` order. The snapshot is
+	 * one message: the recording so far, or `failed` when there is none that the host could check.
+	 */
 	readonly opening: () => readonly LiveMessage[];
 	/** Calls the listener with each message that comes after; the function it returns ends this. */
 	readonly listen: (listener: (message: LiveMessage) => void) => () => void;
-	/** A line of the host's log, as a note for the displays. */
+	/** A line that the host prints on the terminal, as a note for the displays. It is no entry of the instance's log. */
 	readonly note: (text: string) => void;
-	/** A message of the follower of the net instance, for the displays. */
+	/** Sends a message to every display that listens. The follower's messages come in here; the feed's own notes and snapshots go out the same way. */
 	readonly emit: (message: LiveMessage) => void;
 	/**
 	 * From now on `snapshot` gives the snapshot of the feed; the host passes the one of the follower of its net
@@ -29,8 +35,8 @@ function frameCountAfter(message: LiveMessage): number | undefined {
  * A feed with no follower yet: a display that connects now learns that the host is starting. It learns it from a
  * `failed` message, because the live messages have none for a host that is starting, and `failed` says what is
  * true of it: the host cannot give a picture of its net instance yet. A display shows the reason as it shows any
- * failure. The notes are kept for the life of the feed, so a display that connects late still gets the whole log
- * of this run of the host.
+ * failure. The notes are kept for the life of the feed, so a display that connects late still gets every line
+ * that this run of the host printed.
  */
 export function createLiveFeed(clock: Clock): LiveFeed {
 	let snapshot = (): LiveMessage => ({ type: "failed", message: "The host has not opened its net instance yet." });

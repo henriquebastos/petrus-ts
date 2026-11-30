@@ -13,10 +13,10 @@ export type ViewOptions = {
 	readonly app: AppFiles;
 	/** The chat file, whose name is the title of the view. */
 	readonly file: string;
-	/** The path of the state. With the time of the first log entry it names the net instance. */
-	readonly state: string;
+	/** The path of the file that holds the state. With the time of the first entry of the instance's log it names the net instance. */
+	readonly statePath: string;
 	readonly clock: Clock;
-	/** Gets the error when the view cannot follow the net instance truly. The host goes on. */
+	/** Gets the error when the view cannot show the net instance as it is: see `followLog`. The host goes on. */
 	readonly report: (error: unknown) => void;
 };
 
@@ -26,10 +26,10 @@ export type ViewOptions = {
  */
 export type ServedView = {
 	readonly url: string;
-	/** A line of the host's log, for the displays. */
+	/** A line that the host prints on the terminal, for the displays. It is no entry of the instance's log. */
 	readonly note: (line: string) => void;
 	/**
-	 * Starts to follow the net instance. The host calls it once, and only once its instance has its first log
+	 * Starts to follow the log of the net instance. The host calls it once, and only once that log has its first
 	 * entry: the time of that entry is part of the name of the instance, and a second call would leave the
 	 * follower of the first one running.
 	 */
@@ -37,7 +37,10 @@ export type ServedView = {
 	readonly close: () => Promise<void>;
 };
 
-/** A display that reads slower than this many bytes behind is dropped, and connects again for a snapshot. */
+/**
+ * A display that is more than this many bytes behind is dropped. The browser's EventSource then connects again
+ * by itself, and the new connection starts with a snapshot.
+ */
 const maxBufferedBytes = 1_048_576;
 
 /**
@@ -61,7 +64,7 @@ export async function openView(options: ViewOptions): Promise<ServedView> {
 				net,
 				// A state keeps the time of its first entry over every run of the host, and another state has another.
 				// The log has an entry by now (see `observe`); for an empty log the name would end in `@undefined`.
-				instance: `${options.state}@${String(log[0]?.at)}`,
+				instance: `${options.statePath}@${String(log[0]?.at)}`,
 				title: basename(options.file),
 				source: `The running host of ${options.file}`,
 				read,

@@ -23,7 +23,13 @@ function reporterOver(
 	const report = (error: unknown): void => {
 		reports.push(error);
 	};
-	const reporter = createSaveReporter({ bootId: "boot", settleMs, setTimer: timers.setTimer, enqueue, report });
+	const reporter = createSaveReporter({
+		bootId: "boot",
+		settleMs,
+		setTimer: timers.setTimer,
+		enqueue,
+		enqueueFailed: report,
+	});
 	return { reporter, reports };
 }
 

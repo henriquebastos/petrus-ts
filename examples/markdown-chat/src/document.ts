@@ -103,8 +103,8 @@ function insertionPoint(text: string, question: string): number {
 	// `tail` trims, so a question that is still there starts at the first character of the tail that is not white space.
 	const tailTextStart = text.length - text.slice(start).trimStart().length;
 	const questionEnd = tailTextStart + question.length;
-	const restOfLastLineIsBlank = /^(?:[ \t]*\r?\n|\s*$)/.test(text.slice(questionEnd));
-	const questionStillStartsTail = text.startsWith(question, tailTextStart) && restOfLastLineIsBlank;
+	const restOfQuestionLineIsBlank = /^(?:[ \t]*\r?\n|\s*$)/.test(text.slice(questionEnd));
+	const questionStillStartsTail = text.startsWith(question, tailTextStart) && restOfQuestionLineIsBlank;
 	return questionStillStartsTail ? questionEnd : start;
 }
 

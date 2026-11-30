@@ -10,8 +10,8 @@ import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
 import { runCommand } from "./command.ts";
 
 /**
- * Runs the command of this process over these models, and exits with its code. The tests run it as a process with
- * a faux model, so they kill and signal the code that a person runs.
+ * Runs the command of this process over these models, and exits with its code. The models are a parameter so
+ * that a test can run this same function in a process of its own with a faux model, and kill or signal it.
  */
 export async function runProcess(models: Models): Promise<never> {
 	const code = await runCommand({
