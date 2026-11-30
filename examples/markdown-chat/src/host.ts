@@ -208,6 +208,57 @@ async function grantStarts(instance: NetInstance, startLimit: number): Promise<v
 }
 
 /**
+ * What the watch of the directory calls at each change. It passes on a change that has the name of the file, or no
+ * name.
+ */
+function onChangeOf(file: string, fileChanged: () => void): (changed: string | null) => void {
+	const name = comparableName(basename(file));
+	return (changed) => {
+		// With no name the change can be the file's, and a save too many only reads the file once more.
+		if (changed === null || comparableName(changed) === name) {
+			fileChanged();
+		}
+	};
+}
+
+/** The parts of a host that its start sequence works with. */
+type StartParts = {
+	readonly harness: Harness;
+	readonly instance: NetInstance;
+	readonly net: Net;
+	/** Looks whether a commit paused the instance, and fails the host then. */
+	readonly lookAfterCommit: () => void;
+	/** Enqueues one save, and fails the host when the instance is paused after it. */
+	readonly enqueueSave: (requestId: string) => Promise<void>;
+	/** Tells the save reporter that the file may have changed. */
+	readonly fileChanged: () => void;
+};
+
+/**
+ * The start sequence of a host whose watch runs already. It runs the parked tasks again, gives the net its first
+ * token, shows the instance to the observer, grants the starts of this run, enqueues the first save and lets the
+ * tasks run. The order matters, as the comments say. A step that throws leaves the rest undone.
+ */
+async function start(options: HostOptions, log: Log, parts: StartParts): Promise<void> {
+	const { harness, instance, net, lookAfterCommit, enqueueSave, fileChanged } = parts;
+	await retryParked(harness, log);
+	await instance.enqueue({ requestId: "start", tokens: initialMarking }, context);
+	await options.observe?.({
+		net,
+		read: () => instance.state(context),
+		subscribe: (wake) => harness.subscribeCommits(wake),
+	});
+	await grantStarts(instance, options.startLimit);
+	// Not before the grant: until then the instance may still be paused by the run before this one.
+	harness.subscribeCommits(lookAfterCommit);
+	await enqueueSave(saveRequestId(options.bootId, 0));
+	harness.resume();
+	// The system arms its watch a moment after it starts, and reports no change before that. So the start of the
+	// host counts as a change: a save made in that moment is read one quiet time later.
+	fileChanged();
+}
+
+/**
  * Starts the host of one chat file. It creates a missing file, opens the Harness, gives the net its first token
  * (the request id `start` adds it once for a net instance), and enqueues one save, so every run of the host reads
  * the file. Then each change of the file, after the quiet time, is one more save.
@@ -226,11 +277,6 @@ export async function openHost(options: HostOptions): Promise<Host> {
 		throw error;
 	}
 	const { harness, instance, net } = await openHarness(options, log);
-	const observation: Observation = {
-		net,
-		read: () => instance.state(context),
-		subscribe: (wake) => harness.subscribeCommits(wake),
-	};
 	let endWatch = (): void => undefined;
 	// Ends the watch and the save reporter, which is made below: no change of the file is a save after this.
 	// Both stay ended, so the close and a Harness that failed share it.
@@ -295,28 +341,12 @@ export async function openHost(options: HostOptions): Promise<Host> {
 			log.report("save", error);
 		},
 	});
-	const name = comparableName(basename(options.file));
-	const onChange = (changed: string | null): void => {
-		// With no name the change can be the file's, and a save too many only reads the file once more.
-		if (changed === null || comparableName(changed) === name) {
-			reporter.fileChanged();
-		}
-	};
+	const { fileChanged } = reporter;
 	try {
-		endWatch = options.watch(dirname(options.file), onChange, (error) => {
+		endWatch = options.watch(dirname(options.file), onChangeOf(options.file, fileChanged), (error) => {
 			fail("watch", error);
 		});
-		await retryParked(harness, log);
-		await instance.enqueue({ requestId: "start", tokens: initialMarking }, context);
-		await options.observe?.(observation);
-		await grantStarts(instance, options.startLimit);
-		// Not before the grant: until then the instance may still be paused by the run before this one.
-		harness.subscribeCommits(lookAfterCommit);
-		await enqueueSave(saveRequestId(options.bootId, 0));
-		harness.resume();
-		// The system arms its watch a moment after it starts, and reports no change before that. So the start of the
-		// host counts as a change: a save made in that moment is read one quiet time later.
-		reporter.fileChanged();
+		await start(options, log, { harness, instance, net, lookAfterCommit, enqueueSave, fileChanged });
 	} catch (error) {
 		await harness.close(context);
 		await ended;
