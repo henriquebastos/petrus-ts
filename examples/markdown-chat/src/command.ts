@@ -30,14 +30,14 @@ export type Arguments = {
 const defaults = { model: "openai/gpt-6-luna", "settle-ms": "2000" };
 
 /**
- * The options and the positionals of the command line, or `undefined` for an option the command does not have or one
- * with no value.
+ * The options and the positionals of the command line, or what is wrong with it: an option the command does not
+ * have, or one with no value.
  */
-function optionsAndPositionals(argv: readonly string[]): ReturnType<typeof parseCommandLine> | undefined {
+function optionsAndPositionals(argv: readonly string[]): Result<ReturnType<typeof parseCommandLine>, string> {
 	try {
-		return parseCommandLine(argv);
+		return ok(parseCommandLine(argv));
 	} catch {
-		return undefined;
+		return err("an option is unknown or has no value");
 	}
 }
 
@@ -102,12 +102,12 @@ function settleMsAndViewOf(
 /** The arguments of a command line, or what is wrong with it. */
 export function parseArguments(argv: readonly string[]): Result<Arguments, string> {
 	const given = optionsAndPositionals(argv);
-	if (given === undefined) {
-		return err("an option is unknown or has no value");
+	if (!given.ok) {
+		return given;
 	}
-	const file = fileOf(given.positionals);
-	const model = modelOf(given.values.model);
-	const numbers = settleMsAndViewOf(given.values);
+	const file = fileOf(given.value.positionals);
+	const model = modelOf(given.value.values.model);
+	const numbers = settleMsAndViewOf(given.value.values);
 	if (!file.ok) {
 		return file;
 	}
@@ -205,16 +205,16 @@ function messageOf(error: unknown): string {
 }
 
 /**
- * Creates the chat file when it is missing. It gives why the path cannot be the chat file, or `undefined` when a
- * file is there that the process can read and write. This runs before the state is opened: a path that is
+ * Creates the chat file when it is missing. It is ok when a file is there that the process can read and write;
+ * the error says why the path cannot be the chat file. This runs before the state is opened: a path that is
  * refused leaves no state behind.
  */
-async function createChatFile(file: string): Promise<string | undefined> {
+async function createChatFile(file: string): Promise<Result<undefined, string>> {
 	try {
 		await createIfMissing(file);
-		return undefined;
+		return ok(undefined);
 	} catch (error) {
-		return messageOf(error);
+		return err(messageOf(error));
 	}
 }
 
@@ -321,10 +321,10 @@ async function createFileAndServeView(
 	if (!app.ok) {
 		return app;
 	}
-	const problem = await createChatFile(given.file);
-	return problem === undefined
+	const created = await createChatFile(given.file);
+	return created.ok
 		? servedView(given, app.value, options)
-		: err(`${given.file} cannot be the chat file: ${problem}; ${usage}`);
+		: err(`${given.file} cannot be the chat file: ${created.error}; ${usage}`);
 }
 
 /**
