@@ -5,8 +5,9 @@ import { answerTo, fauxModel } from "./faux-model.ts";
 /**
  * The path of this script. Run as a process it is `src/main.ts` with a faux model in the place of OpenAI, so a
  * test can kill and signal a real process of the host. The variable FAUX_MODEL says what the model does with a
- * request: `answers` at once; `holds` it until the Harness gives it up, as a provider does while it works; or
- * `ignores` that, as a provider that does not hear its abort. The last two print `model asked` first.
+ * request: `answers` at once, and prints `model saw <n> messages`; `holds` it until the Harness gives it up, as a
+ * provider does while it works; or `ignores` that, as a provider that does not hear its abort. The last two print
+ * `model asked` first.
  */
 export const fauxChat: string = import.meta.filename;
 
@@ -19,6 +20,12 @@ function nameOf(model: ReturnType<typeof fauxModel>): string {
 
 function modelThat(behaves: string | undefined): ReturnType<typeof fauxModel> {
 	const model = fauxModel();
+	if (behaves === "answers") {
+		model.respond((asked) => {
+			console.log(`model saw ${String(asked.length)} messages`);
+			return fauxAssistantMessage(answerTo(asked.at(-1) ?? ""));
+		});
+	}
 	if (behaves === "holds" || behaves === "ignores") {
 		model.respond(async (asked, signal) => {
 			console.log("model asked");

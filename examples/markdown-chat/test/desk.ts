@@ -1,6 +1,7 @@
 import type { Context } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { CommitPublication, Conversation, SessionEnd } from "@earendil-works/pi-durable";
+import { createModels } from "@earendil-works/pi-ai";
+import type { CommitPublication, Conversation, SessionEnd, Storage } from "@earendil-works/pi-durable";
 import { createRegistry, Harness, MemoryStorage, SessionFailed } from "@earendil-works/pi-durable";
 import type { PlaceId } from "@petrus/petri-net";
 import { definitionOrder } from "@petrus/petri-net";
@@ -22,6 +23,7 @@ import {
 	saved,
 } from "../src/net.ts";
 import type { FauxModel } from "./faux-model.ts";
+import { textOf } from "./faux-model.ts";
 
 /** The context of every Durable call in the tests. */
 export const context: Context = BACKGROUND_CONTEXT;
@@ -35,6 +37,17 @@ export const cyclePlaces: readonly PlaceId[] = [
 	replies.id,
 	busyPlaceId(publish.id),
 ];
+
+/** The user's messages in the transcript that the storage holds, oldest first. No host may be open over it. */
+export async function askedIn(storage: Storage): Promise<readonly string[]> {
+	const harness = await Harness.open(storage, { models: createModels(), registry: createRegistry() }, context);
+	try {
+		const view = await (await harness.root(context)).context(context);
+		return view.messages.flatMap((message) => (message.role === "user" ? [textOf(message)] : []));
+	} finally {
+		await harness.close(context);
+	}
+}
 
 /** The error of a process that died. */
 class Crashed extends Error {

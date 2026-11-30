@@ -1,4 +1,4 @@
-import { appendFile, chmod, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, open, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import type { ChatFile } from "./net.ts";
 
@@ -26,9 +26,15 @@ export function temporaryPath(path: string): string {
 	return join(dirname(path), `.${basename(path)}.petrus.tmp`);
 }
 
-/** Creates the file, empty, when it is missing. A file that is there stays as it is. */
+/**
+ * Creates the file, empty, and its directory, when they are missing. A file that is there stays as it is. It opens
+ * the file to read and to append, so it throws for a path that cannot be a chat file: a directory, a file that the
+ * process may not read or write, a path below a file.
+ */
 export async function createIfMissing(path: string): Promise<void> {
-	await appendFile(path, "");
+	await mkdir(dirname(path), { recursive: true });
+	const file = await open(path, "a+");
+	await file.close();
 }
 
 /**

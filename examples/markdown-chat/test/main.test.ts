@@ -1,82 +1,32 @@
-import type { ChildProcess } from "node:child_process";
-import { spawn, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createModels } from "@earendil-works/pi-ai";
-import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { statePath, usage } from "../src/command.ts";
-import { context } from "./desk.ts";
-import { fauxChat, fauxModelName } from "./faux-chat.ts";
-import { answerTo, textOf } from "./faux-model.ts";
-import { until } from "./waiting.ts";
+import { askedIn } from "./desk.ts";
+import { answerTo } from "./faux-model.ts";
+import type { Running } from "./host-process.ts";
+import { killProcesses, patience, startHost, timeFor } from "./host-process.ts";
 
 const main = join(import.meta.dirname, "..", "src", "main.ts");
 
-/** A child process has to start Node and load Durable before it prints, so a wait on one of its lines may take this long. */
-const patience = 10_000;
-
-/**
- * The time for a test that waits this many times on a line of a child process: longer than all its waits, so a
- * wait that fails ends the test by its own error, and the test still cleans up.
- */
-function timeFor(waits: number): number {
-	return waits * patience + 5_000;
-}
-
 let directory = "";
 let file = "";
-let children: ChildProcess[] = [];
 
 beforeEach(() => {
 	directory = mkdtempSync(join(tmpdir(), "markdown-chat-main-"));
 	file = join(directory, "chat.md");
-	children = [];
 });
 
 afterEach(() => {
-	for (const child of children) {
-		child.kill("SIGKILL");
-	}
+	killProcesses();
 	rmSync(directory, { recursive: true, force: true });
 });
 
-/** A process of the host over the chat file of the test, with a faux model that behaves as `model` says. */
-type Running = {
-	/** Waits until the process printed this line. */
-	readonly printed: (line: string) => Promise<void>;
-	readonly lines: () => readonly string[];
-	readonly signal: (signal: "SIGINT" | "SIGTERM" | "SIGKILL") => void;
-	/** The exit code of the process, or the signal that ended it. */
-	readonly ended: Promise<number | string | null>;
-};
-
 function start(model: "answers" | "holds" | "ignores"): Running {
-	const child = spawn(process.execPath, [fauxChat, file, "--model", fauxModelName, "--settle-ms", "10"], {
-		env: { ...process.env, FAUX_MODEL: model },
-		stdio: ["ignore", "pipe", "inherit"],
-	});
-	children.push(child);
-	let output = "";
-	child.stdout.setEncoding("utf8").on("data", (text: string) => {
-		output += text;
-	});
-	const lines = (): readonly string[] => output.split("\n").slice(0, -1);
-	// `close` comes after the last text of the output; `exit` can come before it.
-	const ended = new Promise<number | string | null>((resolve) => {
-		child.on("close", (code, signal) => {
-			resolve(code ?? signal);
-		});
-	});
-	return {
-		printed: (line) =>
-			until(() => lines().includes(line), `the line "${line}" after ${JSON.stringify(lines())}`, patience),
-		lines,
-		signal: (signal) => child.kill(signal),
-		ended,
-	};
+	return startHost(file, model, 10);
 }
 
 /** Kills a new process of the host while its model holds the request. */
@@ -98,14 +48,7 @@ async function answeredByANewStart(): Promise<readonly string[]> {
 
 /** The user's messages in the transcript of the chat file's state, oldest first. No process may hold the state. */
 async function asked(): Promise<readonly string[]> {
-	const storage = await openNodeSqliteStorage(statePath(file));
-	const harness = await Harness.open(storage, { models: createModels(), registry: createRegistry() }, context);
-	try {
-		const view = await (await harness.root(context)).context(context);
-		return view.messages.flatMap((message) => (message.role === "user" ? [textOf(message)] : []));
-	} finally {
-		await harness.close(context);
-	}
+	return askedIn(await openNodeSqliteStorage(statePath(file)));
 }
 
 const oneBlock = [
@@ -179,6 +122,17 @@ describe("the host as a process", () => {
 });
 
 describe("main.ts", () => {
+	test("a directory as the chat file prints one line and no stack, and exits with 2", () => {
+		const notes = join(directory, "notes");
+		mkdirSync(notes);
+		const result = spawnSync(process.execPath, [main, notes], { encoding: "utf8", timeout: patience });
+		expect({ status: result.status, stdout: result.stdout }).toStrictEqual({ status: 2, stdout: "" });
+		expect(result.stderr).toBe(
+			`${notes} cannot be the chat file: EISDIR: illegal operation on a directory, open '${notes}'; ${usage}\n`,
+		);
+		expect(readdirSync(directory)).toStrictEqual(["notes"]);
+	});
+
 	test.each([
 		["no argument", [], "give one Markdown file"],
 		["a model that is no <provider>/<id>", ["chat.md", "--model", "luna"], "--model takes <provider>/<id>, not luna"],

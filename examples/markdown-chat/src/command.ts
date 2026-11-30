@@ -6,6 +6,7 @@ import type { Result } from "@petrus/petri-net";
 import { err, ok } from "@petrus/petri-net";
 import type { Clock } from "@petrus/runtime";
 import { watchDirectory } from "./directory-watch.ts";
+import { createIfMissing } from "./disk-file.ts";
 import type { Host } from "./host.ts";
 import { openHost } from "./host.ts";
 import type { SetTimer } from "./save-reporter.ts";
@@ -158,13 +159,30 @@ export function exitCode(
 	return Promise.race([ended, closed, stop.second.then(() => 1)]);
 }
 
-/** The host of the chat file, over the SQLite state next to it and the watch of the system. */
-async function open(given: Arguments, options: CommandOptions): Promise<Host> {
-	const file = resolve(given.file);
-	const state = statePath(file);
+function messageOf(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Why the path cannot be the chat file, or `undefined` when a file is there that the process can read and write.
+ * It creates a missing file, and does so before the state is opened: a path that is refused leaves no state behind.
+ */
+async function chatFileProblem(file: string): Promise<string | undefined> {
+	try {
+		await createIfMissing(file);
+		return undefined;
+	} catch (error) {
+		return messageOf(error);
+	}
+}
+
+/**
+ * The host of the chat file, over the SQLite state next to it and the watch of the system. A host that fails to
+ * start closes its Harness, and the storage with it.
+ */
+async function open(given: Arguments, state: string, options: CommandOptions): Promise<Host> {
 	return openHost({
 		...given,
-		file,
 		state,
 		storage: await openNodeSqliteStorage(state),
 		models: options.models,
@@ -178,8 +196,32 @@ async function open(given: Arguments, options: CommandOptions): Promise<Host> {
 }
 
 /**
+ * The exit code of a host that starts: that of the running host, or 1 for a start that failed, which prints one
+ * line. A second stop signal during the start does not wait for it; a host that still opens is closed.
+ */
+async function started(
+	opening: Promise<Host>,
+	state: string,
+	stop: StopSignals,
+	options: CommandOptions,
+): Promise<number> {
+	const outcome = opening.then(ok, (error: unknown) => err(error));
+	const start = await Promise.race([outcome, stop.second]);
+	if (start === undefined) {
+		void outcome.then((late) => (late.ok ? late.value.close() : undefined)).catch(() => undefined);
+		return 1;
+	}
+	if (!start.ok) {
+		options.logError(`the start failed, with the state ${state}: ${messageOf(start.error)}`);
+		return 1;
+	}
+	return exitCode(start.value, stop, options);
+}
+
+/**
  * Runs the host of the chat file that the command line names, until a stop signal or a failure, and gives the exit
- * code of the process: 2 for a command line that is wrong, which prints one line.
+ * code of the process. A command line that is wrong, or that names a path that cannot be the chat file, prints one
+ * line and gives 2.
  */
 export async function runCommand(options: CommandOptions): Promise<number> {
 	const parsed = checked(options);
@@ -190,12 +232,12 @@ export async function runCommand(options: CommandOptions): Promise<number> {
 	// The signals are taken before the start, so one that comes during the start closes the host, and does not end
 	// the process by its default action with the state half written.
 	const stop = stopSignals(options.onStopSignal);
-	const opening = open(parsed.value, options);
-	const host = await Promise.race([opening, stop.second]);
-	if (host === undefined) {
-		// A second signal during the start: the person does not wait. A host that still opens is closed.
-		opening.then((late) => late.close()).catch(() => undefined);
-		return 1;
+	const given = { ...parsed.value, file: resolve(parsed.value.file) };
+	const problem = await chatFileProblem(given.file);
+	if (problem !== undefined) {
+		options.logError(`${given.file} cannot be the chat file: ${problem}; ${usage}`);
+		return 2;
 	}
-	return exitCode(host, stop, options);
+	const state = statePath(given.file);
+	return started(open(given, state, options), state, stop, options);
 }

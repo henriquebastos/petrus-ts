@@ -91,8 +91,11 @@ function savedAfterReads(
 }
 
 /**
- * The property of the chat takes about half a second, and several seconds while other work loads the machine, as
- * in the coverage run of the gate tests. Vitest's default of 5 s then fails it.
+ * The time for the property of the chat. Its 100 runs open about 140 Harnesses and make about 2,200 storage
+ * commits. That takes 0.3 to 0.5 s alone and 1.0 to 1.4 s in the whole suite with coverage. In the coverage run
+ * inside the Fallow gate, while the other gate tests load the machine, it took 1.2 to 5.9 s over 30 runs, and 2 of
+ * them passed Vitest's default of 5 s. The time is the work of the Harness: four fifths go to running the tasks,
+ * and nothing waits on a clock. Fewer runs or smaller cases would test less, so the property gets the time.
  */
 const propertyTimeoutMs = 30_000;
 

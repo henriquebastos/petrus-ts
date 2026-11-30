@@ -16,9 +16,9 @@ import type { Host, HostOptions } from "../src/host.ts";
 import { openHost } from "../src/host.ts";
 import type { Assistant } from "../src/net.ts";
 import { markdownChat, markdownChatHandlers } from "../src/net.ts";
-import { context, cyclePlaces, DiskStorage, isPlantedCrash } from "./desk.ts";
+import { askedIn, context, cyclePlaces, DiskStorage, isPlantedCrash } from "./desk.ts";
 import type { FauxModel } from "./faux-model.ts";
-import { answerTo, fauxModel, textOf } from "./faux-model.ts";
+import { answerTo, fauxModel } from "./faux-model.ts";
 import { memoryFile } from "./memory-file.ts";
 import { createTimers } from "./timers.ts";
 import { processTimer, until, watchedDirectory } from "./waiting.ts";
@@ -106,17 +106,6 @@ async function cycleTokensIn(storage: Storage): Promise<number> {
 	try {
 		const { marking } = await runtime.instance(harness, (await harness.root(context)).id).state(context);
 		return cyclePlaces.reduce((sum, place) => sum + tokensAt(marking, place).length, 0);
-	} finally {
-		await harness.close(context);
-	}
-}
-
-/** The user's messages in the transcript that the storage holds, oldest first. No host may be open over it. */
-async function askedIn(storage: Storage): Promise<readonly string[]> {
-	const harness = await Harness.open(storage, { models: createModels(), registry: createRegistry() }, context);
-	try {
-		const view = await (await harness.root(context)).context(context);
-		return view.messages.flatMap((message) => (message.role === "user" ? [textOf(message)] : []));
 	} finally {
 		await harness.close(context);
 	}

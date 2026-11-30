@@ -1,11 +1,27 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { createModels } from "@earendil-works/pi-ai";
 import type { SessionEnd } from "@earendil-works/pi-durable";
+import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import type { Place } from "@petrus/petri-net";
+import { definitionOrder, placeId } from "@petrus/petri-net";
+import { createRuntime } from "@petrus/runtime";
 import type { CommandOptions, StopSignals } from "../src/command.ts";
 import { exitCode, parseArguments, runCommand, statePath, usage } from "../src/command.ts";
 import type { Host } from "../src/host.ts";
+import { context } from "./desk.ts";
 import { answerTo, fauxModel } from "./faux-model.ts";
 import { processTimer, until } from "./waiting.ts";
 
@@ -56,6 +72,29 @@ describe("parseArguments", () => {
 test("statePath is a hidden SQLite file next to the chat file, named after it", () => {
 	expect(statePath(join("notes", "chat.md"))).toBe(join("notes", ".chat.md.petrus.sqlite"));
 });
+
+/** True for the user that may read and write every file, whatever its permissions. */
+const asRoot = process.getuid?.() === 0;
+
+/** Leaves a state at the path whose root conversation holds an instance of another net than the chat's. */
+async function otherNetIn(state: string): Promise<void> {
+	const things: Place = { id: placeId("things"), colourSet: { name: "Thing", contains: () => true } };
+	const clock = { now: () => 0 };
+	const runtime = createRuntime({
+		name: "other",
+		net: { places: [things], transitions: [] },
+		policy: definitionOrder,
+		clock,
+		retryDelayMs: 0,
+	});
+	const registry = createRegistry();
+	registry.install(runtime.extension);
+	const storage = await openNodeSqliteStorage(state);
+	const harness = await Harness.open(storage, { models: createModels(), registry, now: clock.now }, context);
+	const root = await harness.root(context);
+	await runtime.instance(harness, root.id).enqueue({ requestId: "thing", tokens: { [things.id]: [1] } }, context);
+	await harness.close(context);
+}
 
 describe("exitCode", () => {
 	/** A host that a test ends, the stop signals that a test sends, and what the command printed. */
@@ -148,8 +187,10 @@ describe("runCommand", () => {
 	afterEach(async () => {
 		for (const running of commands) {
 			running.stop();
-			await running.code;
+			await running.code.catch(() => undefined);
 		}
+		// A test may have closed the directory to writes.
+		chmodSync(directory, 0o755);
 		rmSync(directory, { recursive: true, force: true });
 	});
 
@@ -213,6 +254,95 @@ describe("runCommand", () => {
 		expect(running.errors).toStrictEqual([`--model takes <provider>/<id>, not luna; ${usage}`]);
 		expect(running.logs).toStrictEqual([]);
 		expect(existsSync(file) || existsSync(statePath(file))).toBe(false);
+	});
+
+	test("a directory as the chat file prints one line, ends with 2, and leaves no state behind", async () => {
+		const notes = join(directory, "notes");
+		mkdirSync(notes);
+		const running = command([notes, "--model", "<faux>"]);
+		expect(await running.code).toBe(2);
+		expect(running.errors).toHaveLength(1);
+		expect(running.errors[0]).toContain(`${notes} cannot be the chat file: EISDIR`);
+		expect(running.errors[0]?.endsWith(usage)).toBe(true);
+		expect(running.logs).toStrictEqual([]);
+		expect(readdirSync(directory)).toStrictEqual(["notes"]);
+	});
+
+	// The user root may read and write every file, so these cases do not exist for it.
+	test.skipIf(asRoot).each([
+		["read", 0o200],
+		["written", 0o400],
+	])("a file that the process may not have %s ends with 2, and leaves no state behind", async (_case, mode) => {
+		writeFileSync(file, "First?\n");
+		chmodSync(file, mode);
+		const running = command([file, "--model", "<faux>"]);
+		expect(await running.code).toBe(2);
+		expect(running.errors).toHaveLength(1);
+		expect(running.errors[0]).toContain(`${file} cannot be the chat file: EACCES`);
+		expect(readdirSync(directory)).toStrictEqual(["chat.md"]);
+	});
+
+	test("a path below a file ends with 2", async () => {
+		writeFileSync(file, "First?\n");
+		const below = join(file, "chat.md");
+		const running = command([below, "--model", "<faux>"]);
+		expect(await running.code).toBe(2);
+		expect(running.errors).toHaveLength(1);
+		expect(running.errors[0]).toContain(`${below} cannot be the chat file: `);
+	});
+
+	test("creates the missing directories of the chat file", async () => {
+		const deep = join(directory, "notes", "today", "chat.md");
+		const running = command([deep, "--model", "<faux>"]);
+		running.stop();
+		expect(await running.code).toBe(0);
+		expect(readFileSync(deep, "utf8")).toBe("");
+	});
+
+	test.each([
+		[
+			"a directory",
+			(state: string): void => {
+				mkdirSync(state);
+			},
+			"unable to open database file",
+		],
+		[
+			"no database",
+			(state: string): void => {
+				writeFileSync(state, "no database ".repeat(20));
+			},
+			"file is not a database",
+		],
+	])("a state file that is %s prints one line and ends with 1", async (_case, plant, problem) => {
+		writeFileSync(file, "First?\n");
+		plant(statePath(file));
+		const running = command([file, "--model", "<faux>"]);
+		expect(await running.code).toBe(1);
+		expect(running.errors).toStrictEqual([`the start failed, with the state ${statePath(file)}: ${problem}`]);
+		expect(running.logs).toStrictEqual([]);
+	});
+
+	test.skipIf(asRoot)("a directory where no state can be created ends with 1", async () => {
+		writeFileSync(file, "First?\n");
+		chmodSync(directory, 0o555);
+		const running = command([file, "--model", "<faux>"]);
+		expect(await running.code).toBe(1);
+		expect(running.errors).toStrictEqual([
+			`the start failed, with the state ${statePath(file)}: unable to open database file`,
+		]);
+	});
+
+	test("a state that holds another net ends with 1, and the state is closed", async () => {
+		writeFileSync(file, "First?\n");
+		await otherNetIn(statePath(file));
+		const running = command([file, "--model", "<faux>"]);
+		expect(await running.code).toBe(1);
+		expect(running.errors).toStrictEqual([
+			`the start failed, with the state ${statePath(file)}: the conversation holds an instance of the net other, not markdown-chat`,
+		]);
+		// SQLite removes its `-wal` and `-shm` files when the last connection to the database closes.
+		expect(readdirSync(directory).sort()).toStrictEqual([".chat.md.petrus.sqlite", "chat.md"]);
 	});
 
 	test("a model that the models do not have ends with 2", async () => {
