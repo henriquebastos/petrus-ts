@@ -160,7 +160,7 @@ describe("openHost", () => {
 		await closed(host);
 	});
 
-	test("a new host over the same directory, after a message was written while none ran, continues the conversation", async () => {
+	test("a new host over the same directory continues the conversation", async () => {
 		writeFileSync(file, "First?\n");
 		const model = fauxModel();
 		const first = await hostOver(await openNodeSqliteStorage(state), model);
@@ -292,6 +292,56 @@ describe("openHost", () => {
 		timers.pass(100);
 		await until(() => logs.includes("block 1 written"), "block 1");
 		expect(model.requests()).toStrictEqual([["First?"]]);
+	});
+
+	test("hands an observer the executable net, a read of the committed state and a wake at each commit, before any task runs", async () => {
+		writeFileSync(file, "First?\n");
+		const model = fauxModel();
+		const observed: unknown[] = [];
+		let wakes = 0;
+		const { host, logs } = await hostOver(await openNodeSqliteStorage(state), model, {
+			observe: async ({ net, read, subscribe }) => {
+				const { log } = await read();
+				observed.push({
+					transitions: net.transitions.map(({ id }) => String(id)),
+					log: log.map((entry) => (entry.kind === "ingress" ? entry.requestId : entry.transition)),
+					asked: model.requests().length,
+				});
+				subscribe(() => {
+					wakes += 1;
+				});
+			},
+		});
+		await until(() => logs.includes("block 1 written"), "block 1");
+		await closed(host);
+		expect(observed).toStrictEqual([
+			{
+				transitions: [
+					"read",
+					"read:message",
+					"read:nothing",
+					"answer",
+					"answer:answered",
+					"answer:unanswered",
+					"publish",
+					"publish:published",
+				],
+				log: ["start"],
+				asked: 0,
+			},
+		]);
+		// A turn makes more than ten commits of the net instance alone.
+		expect(wakes).toBeGreaterThan(10);
+	});
+
+	test("an observer that fails makes openHost reject with its error, and the Harness closes", async () => {
+		const logs: string[] = [];
+		const opening = hostOver(await openNodeSqliteStorage(state), fauxModel(), {
+			observe: () => Promise.reject(new Error("the view is away")),
+			log: (line) => logs.push(line),
+		});
+		await expect(opening).rejects.toThrow("the view is away");
+		expect(logs.at(-1)).toBe("closed");
 	});
 
 	test("a watch that throws at the start closes the Harness, and openHost rejects with its error", async () => {

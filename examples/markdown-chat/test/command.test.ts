@@ -21,6 +21,11 @@ import { createRuntime } from "@petrus/runtime";
 import type { CommandOptions, StopSignals } from "../src/command.ts";
 import { exitCode, parseArguments, runCommand, statePath, usage } from "../src/command.ts";
 import type { Host } from "../src/host.ts";
+import type { LiveView } from "@petrus/net-view-model";
+import { createLiveFeed } from "../src/live-feed.ts";
+import { openViewServer } from "../src/view-server.ts";
+import type { Events } from "./live-messages.ts";
+import { openEvents } from "./live-messages.ts";
 import { context } from "./desk.ts";
 import { answerTo, fauxModel } from "./faux-model.ts";
 import { processTimer, until } from "./waiting.ts";
@@ -29,8 +34,19 @@ describe("parseArguments", () => {
 	test("takes one file, with the default model and settle time", () => {
 		expect(parseArguments(["chat.md"])).toStrictEqual({
 			ok: true,
-			value: { file: "chat.md", model: { provider: "openai", modelId: "gpt-6-luna" }, settleMs: 2000 },
+			value: {
+				file: "chat.md",
+				model: { provider: "openai", modelId: "gpt-6-luna" },
+				settleMs: 2000,
+				view: undefined,
+			},
 		});
+	});
+
+	test("takes the port of the view, and 0 for a port that the system chooses", () => {
+		expect(parseArguments(["chat.md", "--view", "5311"])).toMatchObject({ ok: true, value: { view: 5311 } });
+		expect(parseArguments(["chat.md", "--view", "0"])).toMatchObject({ ok: true, value: { view: 0 } });
+		expect(parseArguments(["chat.md", "--view", "65535"])).toMatchObject({ ok: true, value: { view: 65_535 } });
 	});
 
 	test("takes the longest settle time that a timer can wait", () => {
@@ -43,7 +59,7 @@ describe("parseArguments", () => {
 	test("takes a model and a settle time, in any place", () => {
 		expect(parseArguments(["--settle-ms", "0", "chat.md", "--model", "faux/some/model"])).toStrictEqual({
 			ok: true,
-			value: { file: "chat.md", model: { provider: "faux", modelId: "some/model" }, settleMs: 0 },
+			value: { file: "chat.md", model: { provider: "faux", modelId: "some/model" }, settleMs: 0, view: undefined },
 		});
 	});
 
@@ -62,6 +78,12 @@ describe("parseArguments", () => {
 			["chat.md", "--settle-ms", "2147483648"],
 			"--settle-ms takes a number of milliseconds up to 2147483647, not 2147483648",
 		],
+		[
+			"a view port past the last one",
+			["chat.md", "--view", "65536"],
+			"--view takes a port from 0 to 65535, not 65536",
+		],
+		["a view port that is no number", ["chat.md", "--view", "web"], "--view takes a port from 0 to 65535, not web"],
 		["an option it does not have", ["chat.md", "--tools"], "an option is unknown or has no value"],
 		["an option with no value", ["chat.md", "--model"], "an option is unknown or has no value"],
 	])("refuses %s", (_case, argv, problem) => {
@@ -215,6 +237,7 @@ describe("runCommand", () => {
 			onStopSignal: (listener) => listeners.push(listener),
 			log: (line) => logs.push(line),
 			logError: (line) => errors.push(line),
+			viewerApp: join(directory, "app"),
 		};
 		const running = { code: runCommand(options), logs, errors, stop: () => listeners[0]?.() };
 		commands.push(running);
@@ -344,6 +367,123 @@ describe("runCommand", () => {
 		]);
 		// SQLite removes its `-wal` and `-shm` files when the last connection to the database closes.
 		expect(readdirSync(directory).sort()).toStrictEqual([".chat.md.petrus.sqlite", "chat.md"]);
+	});
+
+	/** A built app, as far as the server can tell: a directory with an `index.html`. */
+	function builtApp(): void {
+		mkdirSync(join(directory, "app"));
+		writeFileSync(join(directory, "app", "index.html"), "<!doctype html><title>chat</title>");
+	}
+
+	test("--view with no built app prints one line, ends with 2, and opens no state", async () => {
+		const running = command([file, "--model", "<faux>", "--view", "0"]);
+		expect(await running.code).toBe(2);
+		expect(running.errors).toStrictEqual([
+			"--view needs the built viewer: run pnpm --filter @petrus/example-markdown-chat build",
+		]);
+		expect(running.logs).toStrictEqual([]);
+		expect(readdirSync(directory)).toStrictEqual([]);
+	});
+
+	test("--view with a port that is taken prints one line, ends with 2, and opens no state", async () => {
+		builtApp();
+		const feed = createLiveFeed({ now: () => 0 });
+		const taken = await openViewServer({ port: 0, app: new Map(), feed, maxBufferedBytes: 1 });
+		const running = command([file, "--model", "<faux>", "--view", String(taken.port)]);
+		const code = await running.code;
+		await taken.close();
+		expect(code).toBe(2);
+		expect(running.errors).toHaveLength(1);
+		expect(running.errors[0]).toContain(`--view cannot listen on port ${String(taken.port)}: `);
+		expect(running.errors[0]).toContain("EADDRINUSE");
+		expect(running.logs).toStrictEqual([]);
+		expect(existsSync(statePath(file))).toBe(false);
+	});
+
+	/** A display of the view of a running command: its address, and what it holds of the feed. */
+	async function displayOf(running: ReturnType<typeof command>): Promise<{
+		readonly url: string;
+		readonly events: Events;
+		readonly view: () => LiveView;
+		readonly labels: () => readonly string[];
+		readonly texts: () => readonly string[];
+	}> {
+		const address = (): string | undefined => running.logs.find((line) => line.startsWith("view "));
+		await until(() => address() !== undefined, "the line of the view");
+		const url = address()?.slice("view ".length) ?? "";
+		const events = await openEvents(`${url}events`);
+		const nothing: LiveView = { instance: null, recording: null, notes: [], failed: null };
+		const view = (): LiveView => {
+			const held = events.view();
+			return held === null || held === "resync" ? nothing : held;
+		};
+		return {
+			url,
+			events,
+			view,
+			labels: () => view().recording?.frames.map(({ label }) => label) ?? [],
+			texts: () => view().notes.map(({ text }) => text),
+		};
+	}
+
+	test("--view serves the app and feeds the running net and the terminal's lines", async () => {
+		builtApp();
+		writeFileSync(file, "First?\n");
+		const running = command([file, "--model", "<faux>", "--settle-ms", "10", "--view", "0"]);
+		const display = await displayOf(running);
+		expect(display.url).toMatch(/^http:\/\/127\.0\.0\.1:[1-9]\d*\/$/);
+		expect(await (await fetch(display.url)).text()).toBe("<!doctype html><title>chat</title>");
+		await until(() => display.texts().includes("block 1 written"), "the note of block 1");
+		// The read after the block ends the turn.
+		await until(() => display.labels().at(-1) === "read:nothing", "the frames of the turn");
+		const view = display.view();
+		expect(view.failed).toBeNull();
+		expect(view.instance?.startsWith(`${statePath(file)}@`)).toBe(true);
+		expect(view.recording?.title).toBe("chat.md");
+		// A save can come at any time; the token of the cycle orders the rest. The index of a result varies with the saves.
+		const turn = display
+			.labels()
+			.filter((label) => !label.startsWith("save:"))
+			.map((label) => label.replace(/\/\d+$/, ""));
+		expect(turn.slice(0, 14)).toStrictEqual([
+			"Initial marking",
+			"start",
+			"read",
+			"result:read",
+			"read:message",
+			"answer",
+			"result:answer",
+			"answer:answered",
+			"publish",
+			"result:publish",
+			"publish:published",
+			"read",
+			"result:read",
+			"read:nothing",
+		]);
+		expect(view.recording?.committedMarking).toStrictEqual({ idle: ["turn"] });
+		expect(display.texts().slice(0, 2)).toStrictEqual([`view ${display.url}`, running.logs[1]]);
+		running.stop();
+		expect(await running.code).toBe(0);
+		await display.events.ended;
+		expect(display.texts().slice(-2)).toStrictEqual(["closing; a second signal exits at once", "closed"]);
+		await expect(fetch(display.url)).rejects.toThrow();
+	});
+
+	test("a second start with --view gives a display the same instance, with the log of the first start", async () => {
+		builtApp();
+		writeFileSync(file, "First?\n");
+		const first = command([file, "--model", "<faux>", "--settle-ms", "10", "--view", "0"]);
+		const before = await displayOf(first);
+		await until(() => before.labels().at(-1) === "read:nothing", "the frames of the turn");
+		first.stop();
+		await first.code;
+		const second = command([file, "--model", "<faux>", "--settle-ms", "10", "--view", "0"]);
+		const after = await displayOf(second);
+		await until(() => after.labels().length > before.labels().length, "the frames of the second start");
+		expect(after.view().instance).toBe(before.view().instance);
+		expect(after.labels().slice(0, before.labels().length)).toStrictEqual(before.labels());
+		expect(after.texts()).not.toContain("block 1 written");
 	});
 
 	test("a model that the models do not have ends with 2", async () => {

@@ -1,0 +1,60 @@
+import type { LiveMessage } from "@petrus/net-view-model";
+import type { Clock } from "@petrus/runtime";
+
+/** The feed of one running host for the displays that follow it. */
+export type LiveFeed = {
+	/** What a display gets when it connects: the snapshot, then every note so far in `seq` order. */
+	readonly opening: () => readonly LiveMessage[];
+	/** Calls the listener with each message that comes after; the function it returns ends this. */
+	readonly listen: (listener: (message: LiveMessage) => void) => () => void;
+	/** A line of the host's log, as a note for the displays. */
+	readonly note: (text: string) => void;
+	/** A message of the follower of the net instance, for the displays. */
+	readonly emit: (message: LiveMessage) => void;
+	/**
+	 * From now on `snapshot` gives the snapshot, as the follower of the net instance does. The displays that are
+	 * connected get it at once. Call it right after the follower is made, before it can emit.
+	 */
+	readonly follow: (snapshot: () => LiveMessage) => void;
+};
+
+/** The frames that a display has after this message, when the message says so. */
+function framesAfter(message: LiveMessage): number | undefined {
+	if (message.type === "recording") return message.recording.frames.length;
+	return message.type === "frames" ? message.from + message.frames.length : undefined;
+}
+
+/**
+ * A feed with no follower yet: a display that connects now learns that the host is starting. The notes are kept
+ * for the life of the feed, so a display that connects late still gets the whole log of this start of the host.
+ */
+export function createLiveFeed(clock: Clock): LiveFeed {
+	let snapshot = (): LiveMessage => ({ type: "failed", message: "The host has not opened its net instance yet." });
+	let frames = 0;
+	const notes: LiveMessage[] = [];
+	const listeners = new Set<(message: LiveMessage) => void>();
+	const emit = (message: LiveMessage): void => {
+		frames = framesAfter(message) ?? frames;
+		for (const listener of listeners) listener(message);
+	};
+	return {
+		opening: () => [snapshot(), ...notes],
+		listen: (listener) => {
+			listeners.add(listener);
+			return () => {
+				listeners.delete(listener);
+			};
+		},
+		note: (text) => {
+			const note = { position: frames, at: clock.now(), source: "host", text };
+			const message: LiveMessage = { type: "note", seq: notes.length, note };
+			notes.push(message);
+			emit(message);
+		},
+		emit,
+		follow: (next) => {
+			snapshot = next;
+			emit(next());
+		},
+	};
+}

@@ -3,6 +3,7 @@
 // It is the composition root: the only file that reads the system clock, arms timers and reads the process. The
 // OpenAI provider of pi-ai reads its key from OPENAI_API_KEY.
 import { randomUUID } from "node:crypto";
+import { join } from "node:path";
 import type { Models } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai";
 import { openaiProvider } from "@earendil-works/pi-ai/providers/openai";
@@ -37,6 +38,7 @@ export async function runProcess(models: Models): Promise<never> {
 		logError: (line) => {
 			console.error(line);
 		},
+		viewerApp: join(import.meta.dirname, "..", "viewer", "dist"),
 	});
 	// After a second signal the close still runs, and it holds the process open: the exit must not wait for it.
 	process.exit(code);

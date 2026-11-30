@@ -1,0 +1,36 @@
+import { createRoot } from "react-dom/client";
+import type { LiveSource } from "./app.tsx";
+import { App } from "./app.tsx";
+import "@xyflow/react/dist/style.css";
+import "@petrus/net-viewer-react/style.css";
+
+/**
+ * The feed of the host that serves this page. The browser connects again by itself after a lost connection, as
+ * after a restart of the host; each connection starts with a snapshot.
+ */
+const open: LiveSource = (listener) => {
+	const events = new EventSource("./events");
+	events.onmessage = (event: MessageEvent<string>) => {
+		listener.message(event.data);
+	};
+	events.onerror = () => {
+		listener.error();
+	};
+	return () => {
+		events.close();
+	};
+};
+
+const container = document.getElementById("root");
+if (container === null) throw new Error("The viewer root is missing");
+createRoot(container).render(
+	<App
+		open={open}
+		timer={(milliseconds, tick) => {
+			const handle = setInterval(tick, milliseconds);
+			return () => {
+				clearInterval(handle);
+			};
+		}}
+	/>,
+);

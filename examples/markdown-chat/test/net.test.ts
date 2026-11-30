@@ -196,7 +196,7 @@ describe("markdown chat", () => {
 		expect(desk.reports()).toStrictEqual([]);
 	});
 
-	test("text appended while the answer runs stays in the file and is answered next, in its own block, with no new save from the host", async () => {
+	test("text appended during an answer stays and is answered next, with no new save from the host", async () => {
 		const desk = newDesk();
 		const file = memoryFile("First?\n");
 		const model = fauxModel();
@@ -313,7 +313,7 @@ describe("markdown chat", () => {
 		expect(desk.reports()).toStrictEqual([]);
 	});
 
-	test("after a stop at any commit of one turn, a new Harness over the same storage leaves one block for the message and the message once in the transcript", async () => {
+	test("a stop at any commit of a turn leaves one block and the message once in the transcript", async () => {
 		const question = "What is the capital of France?";
 		const turn = (process: Process): Promise<void> => save(process, "1");
 		const whole = newDesk();
@@ -540,7 +540,7 @@ describe("markdown chat", () => {
 	});
 
 	test.prop([fc.array(fc.boolean(), { maxLength: 4 }), fc.option(fc.nat({ max: 60 }), { nil: undefined })])(
-		"each paragraph is answered once and stays in the file, for any paragraphs written while answers run and a stop at any commit",
+		"each paragraph is answered once and stays in the file, under any writes during answers and a stop at any commit",
 		async (writesDuring, crashAt) => {
 			const desk = newDesk();
 			const file = memoryFile("Paragraph 1.\n");

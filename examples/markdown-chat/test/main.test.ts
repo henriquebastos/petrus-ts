@@ -63,7 +63,7 @@ const oneBlock = [
 
 describe("the host as a process", () => {
 	test(
-		"a process killed while the model answers leaves the message to the next start: one block, and the message once in the transcript",
+		"a kill during an answer leaves one block and the message once in the transcript",
 		async () => {
 			writeFileSync(file, "First?\n");
 			await killedDuringTheAnswer();
@@ -75,7 +75,7 @@ describe("the host as a process", () => {
 	);
 
 	test(
-		"after five kills during one answer the sixth start runs the parked tasks again: one block, and the message once in the transcript",
+		"after five kills during one answer the sixth start runs the parked tasks again",
 		async () => {
 			writeFileSync(file, "First?\n");
 			for (let kill = 1; kill <= 5; kill += 1) {
@@ -90,7 +90,7 @@ describe("the host as a process", () => {
 	);
 
 	test(
-		"SIGINT while the model answers closes the host and exits with 0, and the next start gives the one block",
+		"SIGINT during an answer exits with 0, and the next start gives the one block",
 		async () => {
 			writeFileSync(file, "First?\n");
 			const running = start("holds");

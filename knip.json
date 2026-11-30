@@ -16,6 +16,10 @@
 			"entry": ["test/**/*.test.ts", "src/main.ts"],
 			"project": ["src/**/*.ts", "test/**/*.ts"]
 		},
+		"examples/markdown-chat": {
+			"entry": ["test/**/*.test.{ts,tsx}", "src/main.ts", "viewer/main.tsx"],
+			"project": ["src/**/*.ts", "test/**/*.{ts,tsx}", "viewer/**/*.{ts,tsx}"]
+		},
 		"examples/classics": {
 			"entry": ["test/**/*.test.{ts,tsx}", "viewer/main.tsx"],
 			"ignoreBinaries": ["agent-browser"],

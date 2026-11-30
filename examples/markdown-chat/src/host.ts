@@ -4,8 +4,9 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";
 import type { Conversation, ReportInfo, SessionEnd, Storage } from "@earendil-works/pi-durable";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import type { Net } from "@petrus/petri-net";
 import { definitionOrder } from "@petrus/petri-net";
-import type { Clock, NetInstance } from "@petrus/runtime";
+import type { Clock, NetInstance, NetInstanceState } from "@petrus/runtime";
 import { createRuntime } from "@petrus/runtime";
 import type { Watch } from "./directory-watch.ts";
 import { createIfMissing, diskFile } from "./disk-file.ts";
@@ -14,6 +15,19 @@ import type { Notices } from "./net.ts";
 import { initialMarking, markdownChat, markdownChatHandlers, saved } from "./net.ts";
 import type { SetTimer } from "./save-reporter.ts";
 import { createSaveReporter } from "./save-reporter.ts";
+
+/** What the composition root may observe of the running net instance, to show it. It changes nothing. */
+export type Observation = {
+	/** The executable net of the instance, which its log names. */
+	readonly net: Net;
+	/** The committed state of the instance. */
+	readonly read: () => Promise<NetInstanceState>;
+	/**
+	 * Calls `wake` at each commit of the Harness, also one that does not change the instance. Durable makes the call
+	 * inside the commit, where `wake` must neither block nor read. The function it returns ends this.
+	 */
+	readonly subscribe: (wake: () => void) => () => void;
+};
 
 export type HostOptions = {
 	/** The Markdown file of the chat. */
@@ -41,6 +55,11 @@ export type HostOptions = {
 	readonly watch: Watch;
 	/** Gets each line of what the host does. */
 	readonly log: (line: string) => void;
+	/**
+	 * Gets the observation of the net instance once, when the instance has its first token and before any task
+	 * runs. A host with no observer does nothing for one.
+	 */
+	readonly observe?: (observation: Observation) => Promise<void>;
 };
 
 /**
@@ -92,7 +111,7 @@ function sameFile(name: string): string {
 async function openHarness(
 	options: HostOptions,
 	log: Log,
-): Promise<{ readonly harness: Harness; readonly instance: NetInstance }> {
+): Promise<{ readonly harness: Harness; readonly instance: NetInstance; readonly net: Net }> {
 	const conversation = Promise.withResolvers<Conversation>();
 	const notices: Notices = {
 		published: (n) => {
@@ -131,7 +150,7 @@ async function openHarness(
 		const root = await harness.root(context);
 		await root.configure({ model: options.model }, context);
 		conversation.resolve(root);
-		return { harness, instance: runtime.instance(harness, root.id) };
+		return { harness, instance: runtime.instance(harness, root.id), net: runtime.net };
 	} catch (error) {
 		await harness.close(context);
 		throw error;
@@ -174,7 +193,12 @@ export async function openHost(options: HostOptions): Promise<Host> {
 	const { provider, modelId } = options.model;
 	log.line(`chat ${options.file}, state ${options.state}, model ${provider}/${modelId}`);
 	await createIfMissing(options.file);
-	const { harness, instance } = await openHarness(options, log);
+	const { harness, instance, net } = await openHarness(options, log);
+	const observation: Observation = {
+		net,
+		read: () => instance.state(context),
+		subscribe: (wake) => harness.subscribeCommits(wake),
+	};
 	const enqueueSave = async (requestId: string): Promise<void> => {
 		await instance.enqueue({ requestId, tokens: saved }, context);
 		if ((await instance.budget(context)).paused) {
@@ -235,6 +259,7 @@ export async function openHost(options: HostOptions): Promise<Host> {
 		});
 		await retryParked(harness, log);
 		await instance.enqueue({ requestId: "start", tokens: initialMarking }, context);
+		await options.observe?.(observation);
 		await grantStarts(instance, options.startLimit);
 		await enqueueSave(`save:${options.bootId}:0`);
 		harness.resume();

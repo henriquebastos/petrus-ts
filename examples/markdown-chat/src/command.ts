@@ -9,16 +9,22 @@ import { watchDirectory } from "./directory-watch.ts";
 import { createIfMissing } from "./disk-file.ts";
 import type { Host } from "./host.ts";
 import { openHost } from "./host.ts";
+import type { View } from "./live-view.ts";
+import { openView } from "./live-view.ts";
 import type { SetTimer } from "./save-reporter.ts";
+import type { AppFiles } from "./view-server.ts";
+import { readApp } from "./view-server.ts";
 
 export const usage =
-	"usage: node examples/markdown-chat/src/main.ts <file.md> [--model <provider>/<id>] [--settle-ms <n>]";
+	"usage: node examples/markdown-chat/src/main.ts <file.md> [--model <provider>/<id>] [--settle-ms <n>] [--view <port>]";
 
 /** What the command line asks for. */
 export type Arguments = {
 	readonly file: string;
 	readonly model: { readonly provider: string; readonly modelId: string };
 	readonly settleMs: number;
+	/** The port of the live view on this machine; 0 lets the system choose. `undefined` for no view. */
+	readonly view: number | undefined;
 };
 
 const defaults = { model: "openai/gpt-6-luna", "settle-ms": "2000" };
@@ -33,7 +39,7 @@ function words(argv: readonly string[]): ReturnType<typeof read> | undefined {
 }
 
 function read(argv: readonly string[]): {
-	readonly values: { readonly model: string; readonly "settle-ms": string };
+	readonly values: { readonly model: string; readonly "settle-ms": string; readonly view?: string };
 	readonly positionals: readonly string[];
 } {
 	return parseArgs({
@@ -41,6 +47,7 @@ function read(argv: readonly string[]): {
 		options: {
 			model: { type: "string", default: defaults.model },
 			"settle-ms": { type: "string", default: defaults["settle-ms"] },
+			view: { type: "string" },
 		},
 		allowPositionals: true,
 	});
@@ -67,6 +74,24 @@ function settleMsOf(text: string): Result<number, string> {
 		: err(`--settle-ms takes a number of milliseconds up to ${String(longestTimerMs)}, not ${text}`);
 }
 
+function viewOf(text: string | undefined): Result<number | undefined, string> {
+	if (text === undefined) {
+		return ok(undefined);
+	}
+	return /^\d+$/.test(text) && Number(text) <= 65_535
+		? ok(Number(text))
+		: err(`--view takes a port from 0 to 65535, not ${text}`);
+}
+
+function numbersOf(values: ReturnType<typeof read>["values"]): Result<Pick<Arguments, "settleMs" | "view">, string> {
+	const settleMs = settleMsOf(values["settle-ms"]);
+	const view = viewOf(values.view);
+	if (!settleMs.ok) {
+		return settleMs;
+	}
+	return view.ok ? ok({ settleMs: settleMs.value, view: view.value }) : view;
+}
+
 /** The arguments of a command line, or what is wrong with it. */
 export function parseArguments(argv: readonly string[]): Result<Arguments, string> {
 	const given = words(argv);
@@ -75,14 +100,14 @@ export function parseArguments(argv: readonly string[]): Result<Arguments, strin
 	}
 	const file = fileOf(given.positionals);
 	const model = modelOf(given.values.model);
-	const settleMs = settleMsOf(given.values["settle-ms"]);
+	const numbers = numbersOf(given.values);
 	if (!file.ok) {
 		return file;
 	}
 	if (!model.ok) {
 		return model;
 	}
-	return settleMs.ok ? ok({ file: file.value, model: model.value, settleMs: settleMs.value }) : settleMs;
+	return numbers.ok ? ok({ file: file.value, model: model.value, ...numbers.value }) : numbers;
 }
 
 /** Where the state of a chat file is kept: a SQLite file next to it, hidden, named after it. */
@@ -102,6 +127,8 @@ export type CommandOptions = {
 	readonly onStopSignal: (listener: () => void) => void;
 	readonly log: (line: string) => void;
 	readonly logError: (line: string) => void;
+	/** The directory of the built app of the live view. `--view` needs its `index.html`. */
+	readonly viewerApp: string;
 };
 
 /** How long a task waits before it runs work again that threw, such as `publish` on a file that keeps changing. */
@@ -181,11 +208,13 @@ async function chatFileProblem(file: string): Promise<string | undefined> {
 
 /**
  * The host of the chat file, over the SQLite state next to it and the watch of the system. A host that fails to
- * start closes its Harness, and the storage with it.
+ * start closes its Harness, and the storage with it. With a view, the host hands it the net instance.
  */
-async function open(given: Arguments, state: string, options: CommandOptions): Promise<Host> {
+async function open(given: Arguments, state: string, options: CommandOptions, view: View | undefined): Promise<Host> {
 	return openHost({
-		...given,
+		file: given.file,
+		model: given.model,
+		settleMs: given.settleMs,
 		state,
 		storage: await openNodeSqliteStorage(state),
 		models: options.models,
@@ -196,6 +225,7 @@ async function open(given: Arguments, state: string, options: CommandOptions): P
 		setTimer: options.setTimer,
 		watch: watchDirectory,
 		log: options.log,
+		...(view === undefined ? {} : { observe: view.observe }),
 	});
 }
 
@@ -222,10 +252,70 @@ async function started(
 	return exitCode(start.value, stop, options);
 }
 
+/** The built app, when the command line asks for the view. A view with no built app is refused. */
+async function viewerApp(given: Arguments, options: CommandOptions): Promise<Result<AppFiles | undefined, string>> {
+	if (given.view === undefined) {
+		return ok(undefined);
+	}
+	const app = await readApp(options.viewerApp);
+	return app === undefined
+		? err("--view needs the built viewer: run pnpm --filter @petrus/example-markdown-chat build")
+		: ok(app);
+}
+
+/** The view that listens on its port, when the command line asks for one. A port that is taken is refused. */
+async function listening(
+	given: Arguments,
+	app: AppFiles | undefined,
+	options: CommandOptions,
+): Promise<Result<View | undefined, string>> {
+	if (given.view === undefined || app === undefined) {
+		return ok(undefined);
+	}
+	const report = (error: unknown): void => {
+		options.log(`report view: ${messageOf(error)}`);
+	};
+	const view = { port: given.view, app, file: given.file, state: statePath(given.file), clock: options.clock, report };
+	return openView(view).then(ok, (error: unknown) =>
+		err(`--view cannot listen on port ${String(given.view)}: ${messageOf(error)}`),
+	);
+}
+
+/**
+ * What the host needs before its state opens: the built app when a view is asked for, a path that can be the chat
+ * file, and the view's port. Each failure is one line, and leaves no state behind.
+ */
+async function prepared(given: Arguments, options: CommandOptions): Promise<Result<View | undefined, string>> {
+	const app = await viewerApp(given, options);
+	if (!app.ok) {
+		return app;
+	}
+	const problem = await chatFileProblem(given.file);
+	return problem === undefined
+		? listening(given, app.value, options)
+		: err(`${given.file} cannot be the chat file: ${problem}; ${usage}`);
+}
+
+/** Runs the host with its view: each line of the terminal is also a note of the view, which closes with the host. */
+async function runViewed(given: Arguments, view: View, stop: StopSignals, options: CommandOptions): Promise<number> {
+	const log = (line: string): void => {
+		options.log(line);
+		view.note(line);
+	};
+	const shown = { ...options, log };
+	const state = statePath(given.file);
+	log(`view ${view.url}`);
+	try {
+		return await started(open(given, state, shown, view), state, stop, shown);
+	} finally {
+		await view.close();
+	}
+}
+
 /**
  * Runs the host of the chat file that the command line names, until a stop signal or a failure, and gives the exit
- * code of the process. A command line that is wrong, or that names a path that cannot be the chat file, prints one
- * line and gives 2.
+ * code of the process. A command line that is wrong, a path that cannot be the chat file, or a view that cannot be
+ * served prints one line and gives 2.
  */
 export async function runCommand(options: CommandOptions): Promise<number> {
 	const parsed = checked(options);
@@ -237,11 +327,14 @@ export async function runCommand(options: CommandOptions): Promise<number> {
 	// the process by its default action with the state half written.
 	const stop = stopSignals(options.onStopSignal);
 	const given = { ...parsed.value, file: resolve(parsed.value.file) };
-	const problem = await chatFileProblem(given.file);
-	if (problem !== undefined) {
-		options.logError(`${given.file} cannot be the chat file: ${problem}; ${usage}`);
+	const view = await prepared(given, options);
+	if (!view.ok) {
+		options.logError(view.error);
 		return 2;
 	}
+	if (view.value !== undefined) {
+		return runViewed(given, view.value, stop, options);
+	}
 	const state = statePath(given.file);
-	return started(open(given, state, options), state, stop, options);
+	return started(open(given, state, options, undefined), state, stop, options);
 }

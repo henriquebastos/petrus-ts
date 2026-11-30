@@ -46,7 +46,7 @@ const ambientWorld = {
 };
 
 export default tseslint.config(
-	{ ignores: ["fixtures/**", "coverage/**", "reports/**", ".stryker-tmp/**", "examples/classics/viewer/dist/**"] },
+	{ ignores: ["fixtures/**", "coverage/**", "reports/**", ".stryker-tmp/**", "examples/*/viewer/dist/**"] },
 	// no-empty and preserve-caught-error: an empty catch, or a wrapped error without its cause, hides a failure.
 	js.configs.recommended,
 	comments.recommended,
