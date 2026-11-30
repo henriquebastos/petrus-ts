@@ -9,8 +9,8 @@ type ArcData = {
 	readonly firedId: string | null;
 	/** The points of the layout's route, and none for an arc that the layout does not route. */
 	readonly route: readonly Point[];
-	/** The centre of the inscription in the layout, or `undefined` when the layout places none. */
-	readonly labelPosition: Point | undefined;
+	/** The layout's inscription point of the arc, or `undefined` when the layout gives none. */
+	readonly inscriptionPoint: Point | undefined;
 };
 type ReplayArc = Edge<ArcData> & { readonly data: ArcData };
 type Role = "input" | "output";
@@ -90,11 +90,12 @@ function pathAndInscriptionPoint(props: EdgeProps<ReplayArc>): readonly [string,
 
 /**
  * Draws an arc at every frame: its path, its inscription when the canvas passes one, and the token travel of a
- * forward step, never of a step back. React Flow calls an arc an edge, and so do the names that it reads.
+ * forward step, never of a step back. React Flow calls an arc an edge and an inscription a label, and so do the
+ * names that it reads.
  */
 export function ReplayEdge(props: EdgeProps<ReplayArc>): ReactElement {
-	const [path, labelX, labelY] = pathAndInscriptionPoint(props);
-	const label = props.data.labelPosition ?? { x: labelX, y: labelY };
+	const [path, x, y] = pathAndInscriptionPoint(props);
+	const inscriptionPoint = props.data.inscriptionPoint ?? { x, y };
 	return (
 		<>
 			<BaseEdge
@@ -102,8 +103,8 @@ export function ReplayEdge(props: EdgeProps<ReplayArc>): ReactElement {
 				markerEnd={props.markerEnd ?? ""}
 				style={props.style}
 				label={props.label}
-				labelX={label.x}
-				labelY={label.y}
+				labelX={inscriptionPoint.x}
+				labelY={inscriptionPoint.y}
 			/>
 			<Travel {...props} path={path} />
 		</>

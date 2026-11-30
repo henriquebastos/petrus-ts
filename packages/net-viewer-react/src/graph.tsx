@@ -267,7 +267,7 @@ export function NetCanvas({
 				pulse,
 				firedId,
 				route: layout.routes[arc.id] ?? [],
-				labelPosition: layout.inscriptionPoints[arc.id],
+				inscriptionPoint: layout.inscriptionPoints[arc.id],
 			},
 			markerEnd: arrowheadOf[tone],
 			label: tone === "selected" ? arc.label : undefined,
