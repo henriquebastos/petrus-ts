@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { inspectMarking, projectNet, readRecording, viewTokens } from "../src/index.ts";
+import { initialFrame, projectNet, readRecording, viewTokens } from "../src/index.ts";
 
 test("displays an empty net and treats prototype names as token keys", () => {
 	const net = { places: [], transitions: [] };
@@ -8,7 +8,7 @@ test("displays an empty net and treats prototype names as token keys", () => {
 		title: "Empty",
 		source: "test",
 		...projectNet(net),
-		frames: [inspectMarking(net, {})],
+		frames: [initialFrame(net, {})],
 		committedMarking: {},
 	};
 	expect(readRecording(empty)).toStrictEqual(empty);

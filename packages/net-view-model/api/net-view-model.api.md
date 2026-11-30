@@ -14,7 +14,10 @@ export function applyLive(view: LiveView | null, update: LiveMessage): LiveView 
 export const emptyLiveView: LiveView;
 
 // @public
-export function inspectMarking(net: Net, marking: Marking): ViewFrame;
+export function initialFrame(net: Net, marking: Marking): ViewFrame;
+
+// @public
+export function inspectMarking(net: Net, marking: Marking): Pick<ViewFrame, "marking" | "enabled">;
 
 // @public
 export type LiveMessage = {

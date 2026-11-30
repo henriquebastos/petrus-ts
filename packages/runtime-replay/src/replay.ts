@@ -2,7 +2,7 @@ import type { Marking, Net } from "@petrus/petri-net";
 import { addTokens, fire, placeId } from "@petrus/petri-net";
 import type { LogEntry } from "@petrus/runtime";
 import type { ViewFrame } from "@petrus/net-view-model";
-import { inspectMarking } from "@petrus/net-view-model";
+import { initialFrame, inspectMarking } from "@petrus/net-view-model";
 
 /** A marking after one log entry, and its display frame. */
 export type Replayed = { readonly marking: Marking; readonly frame: ViewFrame };
@@ -16,12 +16,12 @@ export function replayEntry(net: Net, before: Marking, entry: LogEntry): Replaye
 	return {
 		marking,
 		frame: {
-			...inspectMarking(net, marking),
 			kind: entry.kind,
 			// By kind: the request id of an ingress, or the name of the transition that occurred.
 			label: entry.kind === "ingress" ? entry.requestId : entry.transition,
 			at: entry.at,
 			binding: entry.kind === "occurrence" ? entry.binding : {},
+			...inspectMarking(net, marking),
 		},
 	};
 }
@@ -46,7 +46,7 @@ export function replayFrom(
 
 /** Replays the runtime log with Petrus. Intermediate frames are not committed snapshots. */
 export function replay(net: Net, log: readonly LogEntry[]): readonly ViewFrame[] {
-	return [inspectMarking(net, {}), ...replayFrom(net, {}, log).frames];
+	return [initialFrame(net, {}), ...replayFrom(net, {}, log).frames];
 }
 
 function applyEntry(net: Net, marking: Marking, entry: LogEntry): Marking {

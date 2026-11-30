@@ -36,14 +36,12 @@ export function projectNet(net: Net): NetGraph {
 	};
 }
 
-/** Inspects a marking through Petrus. It does not fire any transition. */
-export function inspectMarking(net: Net, marking: Marking): ViewFrame {
-	return {
-		kind: "initial",
-		label: "Initial marking",
-		at: null,
-		binding: {},
-		marking,
-		enabled: [...enabledElements(net, marking)],
-	};
+/** Inspects a marking through Petrus: the marking itself and its enabled bindings. It does not fire any transition. */
+export function inspectMarking(net: Net, marking: Marking): Pick<ViewFrame, "marking" | "enabled"> {
+	return { marking, enabled: [...enabledElements(net, marking)] };
+}
+
+/** The frame of a marking that no entry of the log made: the first frame of a replay, or the one frame of a static net. */
+export function initialFrame(net: Net, marking: Marking): ViewFrame {
+	return { kind: "initial", label: "Initial marking", at: null, binding: {}, ...inspectMarking(net, marking) };
 }

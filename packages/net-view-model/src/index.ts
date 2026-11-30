@@ -14,5 +14,5 @@ export type { LiveMessage, LiveView } from "./live.ts";
 export { applyLive, emptyLiveView } from "./live.ts";
 export type { MarkingChange } from "./marking-change.ts";
 export { markingChange } from "./marking-change.ts";
-export { inspectMarking, projectNet } from "./projection.ts";
+export { initialFrame, inspectMarking, projectNet } from "./projection.ts";
 export { readLiveMessage, readRecording } from "./recording.ts";

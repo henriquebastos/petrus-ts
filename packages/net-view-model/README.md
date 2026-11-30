@@ -2,7 +2,8 @@
 
 `src/index.ts` exports the display contract. `projectNet` converts a Petrus net into nodes and directed arcs.
 Place IDs and transition IDs have separate prefixes. Parallel arcs keep separate IDs.
-`inspectMarking` asks Petrus for enabled bindings. It does not fire a transition.
+`inspectMarking` gives a marking with the enabled bindings that Petrus finds in it. It does not fire a transition.
+`initialFrame` gives the frame of a marking that no entry of a log made.
 `viewTokens` preserves token values and multiplicity, including places with prototype names.
 
 `Recording` contains topology and one or more display frames. A static net needs one initial frame.
