@@ -29,10 +29,15 @@ export type LiveFeed = {
 	readonly setSnapshot: (snapshot: () => LiveMessage) => void;
 };
 
-/** The number of frames that a display has after this message, when the message says so. */
+type NoteMessage = Extract<LiveMessage, { type: "note" }>;
+
+/** The number of frames that a display has after this message, or `undefined` when the message leaves it as it is. */
 function frameCountAfter(message: LiveMessage): number | undefined {
 	if (message.type === "recording") return message.recording.frames.length;
-	return message.type === "frames" ? message.from + message.frames.length : undefined;
+	if (message.type === "frames") return message.from + message.frames.length;
+	// These kinds leave the number as it is. A new kind of message does not compile until it is named here or above.
+	message.type satisfies "note" | "starting" | "failed";
+	return undefined;
 }
 
 /**
@@ -43,7 +48,7 @@ function frameCountAfter(message: LiveMessage): number | undefined {
 export function createLiveFeed(clock: Clock): LiveFeed {
 	let snapshot = (): LiveMessage => ({ type: "starting" });
 	let frameCount = 0;
-	const notes: LiveMessage[] = [];
+	const notes: NoteMessage[] = [];
 	const listeners = new Set<(message: LiveMessage) => void>();
 	const emit = (message: LiveMessage): void => {
 		frameCount = frameCountAfter(message) ?? frameCount;
@@ -59,7 +64,7 @@ export function createLiveFeed(clock: Clock): LiveFeed {
 		},
 		note: (text) => {
 			const note = { position: frameCount, at: clock.now(), source: "host", text };
-			const message: LiveMessage = { type: "note", seq: notes.length, note };
+			const message: NoteMessage = { type: "note", seq: notes.length, note };
 			notes.push(message);
 			emit(message);
 		},
