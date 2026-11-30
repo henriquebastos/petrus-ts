@@ -22,6 +22,7 @@ import type { CommandOptions, StopSignals } from "../src/command.ts";
 import { exitCode, parseArguments, runCommand, statePath, usage } from "../src/command.ts";
 import type { Host } from "../src/host.ts";
 import type { LiveView } from "@petrus/net-view-model";
+import { emptyLiveView } from "@petrus/net-view-model";
 import { createLiveFeed } from "../src/live-feed.ts";
 import { openViewServer } from "../src/view-server.ts";
 import type { Events } from "./live-messages.ts";
@@ -412,10 +413,9 @@ describe("runCommand", () => {
 		await until(() => address() !== undefined, "the line of the view");
 		const url = address()?.slice("view ".length) ?? "";
 		const events = await openEvents(`${url}events`);
-		const nothing: LiveView = { instance: null, recording: null, notes: [], status: { type: "following" } };
 		const view = (): LiveView => {
 			const held = events.view();
-			return held === null || held === "resync" ? nothing : held;
+			return held === null || held === "resync" ? emptyLiveView : held;
 		};
 		return {
 			url,

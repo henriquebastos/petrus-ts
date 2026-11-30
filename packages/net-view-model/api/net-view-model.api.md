@@ -11,6 +11,9 @@ import type { Net } from '@petrus/petri-net';
 export function applyLive(view: LiveView | null, update: LiveMessage): LiveView | "resync";
 
 // @public
+export const emptyLiveView: LiveView;
+
+// @public
 export function inspectMarking(net: Net, marking: Marking): ViewFrame;
 
 // @public

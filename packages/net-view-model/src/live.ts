@@ -46,7 +46,8 @@ export type LiveView = {
 		| { readonly type: "failed"; readonly message: string };
 };
 
-const nothing: LiveView = { instance: null, recording: null, notes: [], status: { type: "following" } };
+/** What a page holds before the first message. `applyLive` starts from it when it gets `null`. */
+export const emptyLiveView: LiveView = { instance: null, recording: null, notes: [], status: { type: "following" } };
 
 function sameNote(first: ViewNote | undefined, second: ViewNote): boolean {
 	return (
@@ -118,7 +119,7 @@ function applyTo(held: LiveView, update: Exclude<LiveMessage, StatusMessage>): L
  * new feed then replaces the notes of the feed before it.
  */
 export function applyLive(view: LiveView | null, update: LiveMessage): LiveView | "resync" {
-	const held = view ?? nothing;
+	const held = view ?? emptyLiveView;
 	if (update.type === "starting" || update.type === "failed") return { ...held, status: update };
 	return applyTo(held, update);
 }

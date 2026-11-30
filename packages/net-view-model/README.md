@@ -27,6 +27,7 @@ check its replay, or a read failed. `readLiveMessage` validates the shape of an 
 
 `applyLive` is the pure reducer of a display. It gives the next `LiveView`, or `resync` when a message does not
 follow what the view holds: the display then opens the feed again, and its first snapshot replaces the view.
+`emptyLiveView` is the view before any message.
 A feed sends its notes again after each snapshot. A note the view holds at its `seq` changes nothing; another
 note at that `seq` comes from a new feed of the same instance, and the log goes on from there.
 The host supplies `instance`. It names one net instance over restarts of its host.

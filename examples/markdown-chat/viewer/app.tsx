@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { LiveView, NetLayout, Recording } from "@petrus/net-view-model";
-import { applyLive, readLiveMessage } from "@petrus/net-view-model";
+import { applyLive, emptyLiveView, readLiveMessage } from "@petrus/net-view-model";
 import { layoutNet } from "@petrus/net-layout";
 import type { ClockText, PlayTimer } from "@petrus/net-viewer-react";
 import { Viewer } from "@petrus/net-viewer-react";
@@ -16,12 +16,6 @@ export type LiveSource = (listener: {
 }) => () => void;
 
 type Connection = "connecting" | "live" | "offline";
-
-/**
- * What the page holds before the first message. `applyLive` starts from the same value when it gets `null`, but
- * the view model does not export it, and the page reads `view.recording` before any message.
- */
-const nothing: LiveView = { instance: null, recording: null, notes: [], status: { type: "following" } };
 
 /**
  * The view after the text of one message. A text that is no valid message is the page's own failure, and no
@@ -54,8 +48,8 @@ function useFeed(open: LiveSource): {
 	// The view is held twice. The state is what the page renders. The ref is what the listener of the feed reads:
 	// it must apply each message to the view after the message before, also when two come between two renders,
 	// and it must know at once whether the result is `resync`.
-	const held = useRef(nothing);
-	const [view, setView] = useState(nothing);
+	const held = useRef(emptyLiveView);
+	const [view, setView] = useState(emptyLiveView);
 	const [connection, setConnection] = useState<Connection>("connecting");
 	const [attempt, setAttempt] = useState(0);
 	/** Opens the feed again: the effect below runs for each new `attempt`, and closes the feed of the one before. */
