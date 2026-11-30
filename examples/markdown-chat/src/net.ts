@@ -162,15 +162,22 @@ function unansweredNote(reason: string): string {
 const publishAttempts = 3;
 
 /**
- * Puts the reply into the file. A file that has the reply stays as it is: that is a second run after a crash. When
- * the file changed between the read and the write, it reads again, so the reply goes into the newest text.
+ * Puts the reply into the file, and says whether this call wrote it. A file that has the reply stays as it is:
+ * that is a second run after a crash. When the file changed between the read and the write, it reads again, so the
+ * reply goes into the newest text.
  */
-async function publishReply<Version>(file: ChatFile<Version>, written: Static<typeof Reply>): Promise<void> {
+async function publishReply<Version>(
+	file: ChatFile<Version>,
+	written: Static<typeof Reply>,
+): Promise<"written" | "there"> {
 	for (let attempt = 0; attempt < publishAttempts; attempt += 1) {
 		const { text, version } = await file.read();
 		const next = withReply(text, written);
-		if (next === text || (await file.write(next, version)) === "written") {
-			return;
+		if (next === text) {
+			return "there";
+		}
+		if ((await file.write(next, version)) === "written") {
+			return "written";
 		}
 	}
 	throw new Error(
@@ -178,14 +185,19 @@ async function publishReply<Version>(file: ChatFile<Version>, written: Static<ty
 	);
 }
 
-/**
- * The handlers of the three transitions, over the chat file and the assistant. `onUnanswered` gets each message
- * that the assistant did not answer, once for each run of the handler: a run again after a crash calls it again.
- */
+/** What the handlers tell the host, for its log. The net does not depend on it. */
+export type Notices = {
+	/** A run of `publish` wrote block `n` into the file. A run that found the block there says nothing. */
+	readonly published: (n: number) => void;
+	/** The assistant did not answer a message. Each run of `answer` says it: a run again after a crash says it again. */
+	readonly unanswered: (unanswered: Unanswered) => void;
+};
+
+/** The handlers of the three transitions, over the chat file and the assistant. */
 export function markdownChatHandlers<Version>(
 	file: ChatFile<Version>,
 	assistant: Assistant,
-	onUnanswered: (unanswered: Unanswered) => void,
+	notices: Notices,
 ): readonly Handler[] {
 	const reader: Handler<"save" | "turn"> = {
 		transition: read,
@@ -203,7 +215,7 @@ export function markdownChatHandlers<Version>(
 			const { n, text } = valueOf(Message, binding.message);
 			const end = await assistant.ask(text, operationId, signal);
 			if (end.status === "unanswered") {
-				onUnanswered({ n, reason: end.reason, detail: end.detail });
+				notices.unanswered({ n, reason: end.reason, detail: end.detail });
 				return { variant: "unanswered", value: { n, question: text, answer: unansweredNote(end.reason) } };
 			}
 			return { variant: "answered", value: { n, question: text, answer: end.text } };
@@ -212,7 +224,10 @@ export function markdownChatHandlers<Version>(
 	const publisher: Handler<"reply"> = {
 		transition: publish,
 		run: async (binding) => {
-			await publishReply(file, valueOf(Reply, binding.reply));
+			const written = valueOf(Reply, binding.reply);
+			if ((await publishReply(file, written)) === "written") {
+				notices.published(written.n);
+			}
 			return { variant: "published", value: null };
 		},
 	};

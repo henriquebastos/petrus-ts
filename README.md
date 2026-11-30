@@ -13,7 +13,7 @@ is a separate implementation; nothing is ported from it.
 Early, not released. `petri-net` has coloured nets, bindings with input arc expressions, Jensen steps and
 selection policies. `runtime` runs net instances on Pi Durable 1.4.0: enqueues under request ids, handler
 transitions as Durable tasks, delayed results, host aborts, and a faulted task when a stored instance is broken.
-The clock is a seam. Two examples run on it, with count budgets for scale. Every quality gate has a planted defect
+The clock is a seam. Three examples run on it, with count budgets for scale. Every quality gate has a planted defect
 in `fixtures/` and a test in `test/gates/` that shows the gate still fails on it.
 
 Known limits are in the "Limits" sections of the package docs. The open work and the design proposals are the
@@ -29,7 +29,9 @@ Known limits are in the "Limits" sections of the package docs. The open work and
 `examples/comment-replies` is a host app on these packages: GitHub webhook deliveries in, request ids, Durable's
 JSONL storage. See its [README](examples/comment-replies/README.md). `examples/classics` runs nets from the
 literature with handler transitions and checks each net's invariant at every commit. See its
-[README](examples/classics/README.md).
+[README](examples/classics/README.md). `examples/markdown-chat` is a chat with an assistant in one Markdown file:
+a net whose handler transitions read the file, ask a Durable conversation and write the answer back. See its
+[README](examples/markdown-chat/README.md).
 An example imports packages only through their root, and no package imports an example.
 
 The layer rules in `.dependency-cruiser.cjs` also name the packages above these:

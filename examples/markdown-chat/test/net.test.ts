@@ -1,12 +1,11 @@
 import { fc, test } from "@fast-check/vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
-import { busyPlaceId } from "@petrus/runtime";
 import { afterEach, describe, expect } from "vitest";
 import { nextReplyNumber, tail } from "../src/document.ts";
 import type { Assistant, ChatFile } from "../src/net.ts";
-import { answer, idle, markdownChatHandlers, messages, publish, read, replies } from "../src/net.ts";
+import { answer, idle, markdownChatHandlers } from "../src/net.ts";
 import type { Desk, PlaceCounts, Process } from "./desk.ts";
-import { context, createDesk, isPlantedCrash } from "./desk.ts";
+import { context, createDesk, cyclePlaces, isPlantedCrash } from "./desk.ts";
 import type { FauxModel } from "./faux-model.ts";
 import { answerTo, fauxModel, textOf } from "./faux-model.ts";
 import type { MemoryFile } from "./memory-file.ts";
@@ -21,16 +20,13 @@ function block(n: number, written: string): readonly string[] {
 	return [`<!-- petrus:assistant ${String(n)} -->`, written, `<!-- petrus:end ${String(n)} -->`];
 }
 
-/** The places that hold the token of the cycle: `idle`, the two places between the handlers, and the handlers' busy places. */
-const cycle = [idle.id, busyPlaceId(read.id), messages.id, busyPlaceId(answer.id), replies.id, busyPlaceId(publish.id)];
-
 function tokensInCycle(marking: PlaceCounts): number {
-	return cycle.reduce((sum, place) => sum + (marking[place] ?? 0), 0);
+	return cyclePlaces.reduce((sum, place) => sum + (marking[place] ?? 0), 0);
 }
 
 /** The place of the cycle that holds its token, or `none` before the first commit of the net instance. */
 function placeOfToken(marking: PlaceCounts | undefined): string {
-	return cycle.find((place) => (marking?.[place] ?? 0) > 0) ?? "none";
+	return cyclePlaces.find((place) => (marking?.[place] ?? 0) > 0) ?? "none";
 }
 
 /** The marking between two cycles: the token is on `idle`, and no save waits. */
@@ -94,6 +90,12 @@ function savedAfterReads(
 	};
 }
 
+/**
+ * The property of the chat takes about half a second, and several seconds while other work loads the machine, as
+ * in the coverage run of the gate tests. Vitest's default of 5 s then fails it.
+ */
+const propertyTimeoutMs = 30_000;
+
 describe("markdown chat", () => {
 	afterEach(() => {
 		const counts = desks.splice(0).map((desk) => desk.history().map(tokensInCycle));
@@ -123,6 +125,7 @@ describe("markdown chat", () => {
 			"read:nothing",
 		]);
 		expect(desk.unanswered()).toStrictEqual([]);
+		expect(desk.published()).toStrictEqual([1]);
 		expect(tail(file.text())).toBe("");
 		expect(model.requests()).toStrictEqual([["What is the capital of France?"]]);
 		expect(desk.history().map(placeOfToken)).toStrictEqual([
@@ -319,6 +322,8 @@ describe("markdown chat", () => {
 			});
 			expect(file.text()).toBe(lines(question, "", ...block(1, answerTo(question)), "", ""));
 			expect(file.writes()).toBe(1);
+			// The run that wrote the block said so, and a second run of `publish` after the stop did not say it again.
+			expect(desk.published()).toStrictEqual([1]);
 			expect(asked).toStrictEqual([question]);
 			expect(model.requests().every((request) => request.length === 1 && request[0] === question)).toBe(true);
 			expect(desk.history().at(-1)).toStrictEqual(resting);
@@ -509,15 +514,17 @@ describe("markdown chat", () => {
 			expect(nextReplyNumber(file.text()) - 1).toBe(asked.length);
 			expect(desk.history().at(-1)).toStrictEqual(resting);
 		},
+		propertyTimeoutMs,
 	);
 });
 
 describe("markdownChatHandlers", () => {
 	test("a handler throws for a token that does not fit its colour set, which is a bug in the net", async () => {
 		const assistant: Assistant = { ask: () => Promise.resolve({ status: "answered", text: "One." }) };
-		const answerer = markdownChatHandlers(memoryFile(), assistant, () => undefined).find(
-			(handler) => handler.transition.id === answer.id,
-		);
+		const answerer = markdownChatHandlers(memoryFile(), assistant, {
+			published: () => undefined,
+			unanswered: () => undefined,
+		}).find((handler) => handler.transition.id === answer.id);
 		const signal = new AbortController().signal;
 		await expect(answerer?.run({ message: "First?" }, { operationId: "answer/1", signal })).rejects.toThrow(
 			new TypeError('"First?" does not fit its colour set'),

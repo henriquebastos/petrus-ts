@@ -1,0 +1,214 @@
+import { basename, dirname } from "node:path";
+import type { Context } from "@earendil-works/chord";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { Models } from "@earendil-works/pi-ai";
+import type { Conversation, ReportInfo, SessionEnd, Storage } from "@earendil-works/pi-durable";
+import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import { definitionOrder } from "@petrus/petri-net";
+import type { Clock, NetInstance } from "@petrus/runtime";
+import { createRuntime } from "@petrus/runtime";
+import type { Watch } from "./directory-watch.ts";
+import { createIfMissing, diskFile } from "./disk-file.ts";
+import { durableAssistant } from "./durable-assistant.ts";
+import { initialMarking, markdownChat, markdownChatHandlers, saved } from "./net.ts";
+import type { SetTimer } from "./save-reporter.ts";
+import { createSaveReporter } from "./save-reporter.ts";
+
+export type HostOptions = {
+	/** The Markdown file of the chat. */
+	readonly file: string;
+	/** Durable's storage of this chat: the net instance and the transcript. One process at a time may hold it. */
+	readonly storage: Storage;
+	/** Where the storage keeps the state, for the start line of the log. */
+	readonly state: string;
+	readonly models: Models;
+	/** The model of the assistant. It is set at each start, so a new start can change it. */
+	readonly model: { readonly provider: string; readonly modelId: string };
+	/** The quiet time after a change of the file before the host reports a save. */
+	readonly settleMs: number;
+	/** How long the runtime waits before it runs a handler again that threw. */
+	readonly retryDelayMs: number;
+	/** Names this start, so the request ids of its saves differ from those of every other start. */
+	readonly bootId: string;
+	readonly clock: Clock;
+	readonly setTimer: SetTimer;
+	readonly watch: Watch;
+	/** Gets each line of what the host does. */
+	readonly log: (line: string) => void;
+};
+
+/**
+ * A running host. `ended` settles when the Harness has closed, and says how the host ended: `closed` after
+ * `close`; `failed`, with the error, when the Harness failed, or when the watch broke and the host closed itself.
+ */
+export type Host = { readonly close: () => Promise<void>; readonly ended: Promise<SessionEnd> };
+
+const context: Context = BACKGROUND_CONTEXT;
+
+function messageOf(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
+type Log = {
+	readonly line: (text: string) => void;
+	/** A line about a failure. A handler that fails the same way at each run reports the same text: it is logged once. */
+	readonly report: (about: string, error: unknown) => void;
+};
+
+function createLog(log: (line: string) => void): Log {
+	let last = "";
+	const line = (text: string): void => {
+		last = text;
+		log(text);
+	};
+	return {
+		line,
+		report: (about, error) => {
+			const text = `report ${about}: ${messageOf(error)}`;
+			if (text !== last) {
+				line(text);
+			}
+		},
+	};
+}
+
+/**
+ * A name as a file system that ignores case and Unicode form compares it. Such a system opens the file under the
+ * name the person typed, and its watch reports the name it stored. On a system that keeps them apart, a change of
+ * a file whose name differs only so reads the chat file once more, and nothing else.
+ */
+function sameFile(name: string): string {
+	return name.normalize("NFC").toLowerCase();
+}
+
+/** The Harness of this start, with the runtime of the net over the file and the conversation's assistant. */
+async function openHarness(
+	options: HostOptions,
+	log: Log,
+): Promise<{ readonly harness: Harness; readonly instance: NetInstance }> {
+	const conversation = Promise.withResolvers<Conversation>();
+	const runtime = createRuntime({
+		name: "markdown-chat",
+		net: markdownChat,
+		policy: definitionOrder,
+		clock: options.clock,
+		handlers: markdownChatHandlers(diskFile(options.file), durableAssistant(conversation.promise), {
+			published: (n) => {
+				log.line(`block ${String(n)} written`);
+			},
+			unanswered: ({ n, reason, detail }) => {
+				log.line(`message ${String(n)} not answered: ${[reason, detail].filter(Boolean).join(": ")}`);
+			},
+		}),
+		retryDelayMs: options.retryDelayMs,
+	});
+	const registry = createRegistry();
+	registry.install(runtime.extension);
+	const onReport = (error: unknown, info: ReportInfo): void => {
+		log.report(info.type, error);
+	};
+	const harness = await Harness.open(
+		options.storage,
+		{ models: options.models, registry, now: options.clock.now, onReport },
+		context,
+	);
+	try {
+		const root = await harness.root(context);
+		await root.configure({ model: options.model }, context);
+		conversation.resolve(root);
+		return { harness, instance: runtime.instance(harness, root.id) };
+	} catch (error) {
+		await harness.close(context);
+		throw error;
+	}
+}
+
+/**
+ * Runs the tasks again that Durable parked. Durable parks a task that was cut off `restartLimit` times in a row, as
+ * a host that is killed during one answer again and again does to the task of `answer`. A person started the host
+ * once more, so the work is wanted.
+ */
+async function retryParked(harness: Harness, log: Log): Promise<void> {
+	const { tasks } = await harness.inspect(context);
+	for (const { record, state } of tasks) {
+		if (state.kind === "blocked" && state.reason === "restart_limit") {
+			await harness.retryTask(record.id, context);
+			log.line(`task ${String(record.id)} (${record.kind}) was parked and runs again`);
+		}
+	}
+}
+
+/**
+ * Starts the host of one chat file. It creates a missing file, opens the Harness, gives the net its first token
+ * (the request id `start` adds it once for a net instance), and reports one save, so every start reads the file.
+ * Then each change of the file, after the quiet time, is one more save.
+ */
+export async function openHost(options: HostOptions): Promise<Host> {
+	const log = createLog(options.log);
+	const { provider, modelId } = options.model;
+	log.line(`chat ${options.file}, state ${options.state}, model ${provider}/${modelId}`);
+	await createIfMissing(options.file);
+	const { harness, instance } = await openHarness(options, log);
+	const enqueueSave = (requestId: string): Promise<unknown> => instance.enqueue({ requestId, tokens: saved }, context);
+	const reporter = createSaveReporter({
+		bootId: options.bootId,
+		settleMs: options.settleMs,
+		setTimer: options.setTimer,
+		enqueue: enqueueSave,
+		report: (error) => {
+			log.report("save", error);
+		},
+	});
+	const name = sameFile(basename(options.file));
+	const onChange = (changed: string | null): void => {
+		// With no name the change can be the file's, and a save too many only reads the file once more.
+		if (changed === null || sameFile(changed) === name) {
+			reporter.notice();
+		}
+	};
+	let endWatch = (): void => undefined;
+	// A watch and a reporter that have ended stay ended, so the close and a Harness that failed share this.
+	const quiet = async (): Promise<void> => {
+		endWatch();
+		await reporter.stop();
+	};
+	let closing = false;
+	let broken: { readonly error: unknown } | undefined;
+	const close = async (): Promise<void> => {
+		closing = true;
+		await quiet();
+		await harness.close(context);
+	};
+	const ended = harness.closed.then(async (end): Promise<SessionEnd> => {
+		await quiet();
+		const how: SessionEnd = end.reason === "closed" && broken !== undefined ? { reason: "failed", ...broken } : end;
+		log.line(how.reason === "closed" ? "closed" : `failed: ${messageOf(how.error)}`);
+		return how;
+	});
+	// A host whose watch broke would live on and see no save. So it closes, and ends as failed: a process that
+	// stops is noticed, and the next start reads the file. A close that already runs keeps its own end.
+	const onWatchError = (error: unknown): void => {
+		log.report("watch", error);
+		if (!closing) {
+			broken = { error };
+			close().catch((failure: unknown) => {
+				log.report("close", failure);
+			});
+		}
+	};
+	try {
+		endWatch = options.watch(dirname(options.file), onChange, onWatchError);
+		await retryParked(harness, log);
+		await instance.enqueue({ requestId: "start", tokens: initialMarking }, context);
+		await enqueueSave(`save:${options.bootId}:0`);
+		harness.resume();
+		// The system arms its watch a moment after it starts, and reports no change before that. So the start counts
+		// as a change: a save made in that moment is read one quiet time later.
+		reporter.notice();
+	} catch (error) {
+		await harness.close(context);
+		await ended;
+		throw error;
+	}
+	return { close, ended };
+}

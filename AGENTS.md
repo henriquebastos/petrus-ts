@@ -15,6 +15,7 @@ Read `README.md` first. Then read the doc for the topic you change, in full:
 | Classical nets with handlers and their invariants     | `examples/classics/README.md`                                                                |
 | A workflow net with cancellation                      | `examples/classics/docs/order-process.md`                                                    |
 | Scale runs, count budgets                             | `examples/classics/docs/scale.md`                                                            |
+| A chat in one Markdown file: file and assistant seams | `examples/markdown-chat/README.md`                                                           |
 | Code style                                            | `docs/style-guide.md`                                                                        |
 | A lint, type, dependency or test gate                 | the config file and its comments, the gate test in `test/gates/`, its fixture in `fixtures/` |
 

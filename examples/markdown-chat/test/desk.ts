@@ -2,17 +2,39 @@ import type { Context } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { CommitPublication, Conversation, SessionEnd } from "@earendil-works/pi-durable";
 import { createRegistry, Harness, MemoryStorage, SessionFailed } from "@earendil-works/pi-durable";
+import type { PlaceId } from "@petrus/petri-net";
 import { definitionOrder } from "@petrus/petri-net";
-import { createRuntime } from "@petrus/runtime";
+import { busyPlaceId, createRuntime } from "@petrus/runtime";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
 import { durableAssistant } from "../src/durable-assistant.ts";
 import type { ChatFile, Unanswered } from "../src/net.ts";
-import { initialMarking, markdownChat, markdownChatHandlers, saved } from "../src/net.ts";
+import {
+	answer,
+	idle,
+	initialMarking,
+	markdownChat,
+	markdownChatHandlers,
+	messages,
+	publish,
+	read,
+	replies,
+	saved,
+} from "../src/net.ts";
 import type { FauxModel } from "./faux-model.ts";
 
 /** The context of every Durable call in the tests. */
 export const context: Context = BACKGROUND_CONTEXT;
+
+/** The places that hold the token of the cycle: `idle`, the two places between the handlers, and the handlers' busy places. */
+export const cyclePlaces: readonly PlaceId[] = [
+	idle.id,
+	busyPlaceId(read.id),
+	messages.id,
+	busyPlaceId(answer.id),
+	replies.id,
+	busyPlaceId(publish.id),
+];
 
 /** The error of a process that died. */
 class Crashed extends Error {
@@ -60,12 +82,15 @@ export type Desk = {
 	readonly reports: () => readonly unknown[];
 	/** The messages that the handlers gave to the host as not answered. */
 	readonly unanswered: () => readonly Unanswered[];
+	/** The numbers of the blocks that the handlers said they wrote. */
+	readonly published: () => readonly number[];
 };
 
 export function createDesk(): Desk {
 	const storage = new DiskStorage();
 	const reports: unknown[] = [];
 	const unanswered: Unanswered[] = [];
+	const published: number[] = [];
 	const history: PlaceCounts[] = [];
 	let time = 0;
 	const clock = { now: () => time };
@@ -77,9 +102,10 @@ export function createDesk(): Desk {
 				net: markdownChat,
 				policy: definitionOrder,
 				clock,
-				handlers: markdownChatHandlers(file, durableAssistant(bound.promise), (message) =>
-					unanswered.push(message),
-				),
+				handlers: markdownChatHandlers(file, durableAssistant(bound.promise), {
+					published: (n) => published.push(n),
+					unanswered: (message) => unanswered.push(message),
+				}),
 				retryDelayMs: 0,
 			});
 			const registry = createRegistry();
@@ -129,6 +155,7 @@ export function createDesk(): Desk {
 		commits: () => storage.landed,
 		reports: () => reports,
 		unanswered: () => unanswered,
+		published: () => published,
 	};
 }
 
@@ -227,7 +254,7 @@ async function flush(): Promise<void> {
  * Memory storage that outlives each process over it: its close keeps the memory for the next one. A process lets
  * `commitsLeft` commits land, and every later commit fails as a crash.
  */
-class DiskStorage extends MemoryStorage {
+export class DiskStorage extends MemoryStorage {
 	commitsLeft = Number.POSITIVE_INFINITY;
 	landed = 0;
 
