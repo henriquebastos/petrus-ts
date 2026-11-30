@@ -12,13 +12,16 @@ import type { Watch } from "./directory-watch.ts";
 import { createIfMissing, diskFile } from "./disk-file.ts";
 import { durableAssistant } from "./durable-assistant.ts";
 import type { Notices } from "./net.ts";
-import { initialMarking, markdownChat, markdownChatHandlers, saved } from "./net.ts";
+import { initialMarking, markdownChat, markdownChatHandlers, oneSave } from "./net.ts";
 import type { SetTimer } from "./save-reporter.ts";
-import { createSaveReporter } from "./save-reporter.ts";
+import { createSaveReporter, saveRequestId } from "./save-reporter.ts";
 
-/** What the composition root may observe of the running net instance, to show it. It changes nothing. */
+/**
+ * What the host gives its observer of the running net instance, to show it: the command passes it to the live
+ * view. It changes nothing.
+ */
 export type Observation = {
-	/** The executable net of the instance, which its log names. */
+	/** The net that the instance runs, with the transitions that its log names. */
 	readonly net: Net;
 	/** The committed state of the instance. */
 	readonly read: () => Promise<NetInstanceState>;
@@ -34,21 +37,23 @@ export type HostOptions = {
 	readonly file: string;
 	/** Durable's storage of this chat: the net instance and the transcript. One process at a time may hold it. */
 	readonly storage: Storage;
-	/** Where the storage keeps the state, for the start line of the log. */
+	/** Where the storage keeps the state, for the first line of the log. */
 	readonly state: string;
 	readonly models: Models;
-	/** The model of the assistant. It is set at each start, so a new start can change it. */
+	/** The model of the assistant. It is set at each run of the host, so a new run can change it. */
 	readonly model: { readonly provider: string; readonly modelId: string };
 	/** The quiet time after a change of the file before the host reports a save. */
 	readonly settleMs: number;
 	/** How long the task of a transition waits before it runs work again that threw. */
 	readonly retryDelayMs: number;
 	/**
-	 * How many starts of transitions this start of the host may make: a turn takes four, a save with no message
-	 * one. It bounds a cycle that nobody watches. A new start of the host grants the number again.
+	 * How many starts of transitions this run of the host may make. A turn takes five: `read`, `answer`, `publish`,
+	 * the `read` of the save that `publish` puts, and the `read` of the save that the watch reports when the block
+	 * is written. A save with no message takes one. It bounds a cycle that nobody watches. A new run of the host
+	 * grants the number again.
 	 */
 	readonly startLimit: number;
-	/** Names this start: the request ids of its saves and its runtime differ from those of every other start. */
+	/** Names this run of the host: the request ids of its saves and its runtime differ from those of every other run. */
 	readonly bootId: string;
 	readonly clock: Clock;
 	readonly setTimer: SetTimer;
@@ -99,15 +104,16 @@ function createLog(log: (line: string) => void): Log {
 }
 
 /**
- * A name as a file system that ignores case and Unicode form compares it. Such a system opens the file under the
- * name the person typed, and its watch reports the name it stored. On a system that keeps them apart, a change of
- * a file whose name differs only so reads the chat file once more, and nothing else.
+ * The form of a name in which two names are equal when a file system that ignores case and Unicode form takes
+ * them for one file. Such a system opens the file under the name the person typed, and its watch reports the name
+ * it stored. On a system that keeps them apart, a change of a file whose name differs only so reads the chat file
+ * once more, and nothing else.
  */
-function sameFile(name: string): string {
+function comparableName(name: string): string {
 	return name.normalize("NFC").toLowerCase();
 }
 
-/** The Harness of this start, with the runtime of the net over the file and the conversation's assistant. */
+/** The Harness of this run of the host, with the runtime of the net over the file and the conversation's assistant. */
 async function openHarness(
 	options: HostOptions,
 	log: Log,
@@ -173,8 +179,8 @@ async function retryParked(harness: Harness, log: Log): Promise<void> {
 }
 
 /**
- * Lets this start of the host make `startLimit` starts of transitions. The runtime keeps the ceiling and the count
- * of an instance over all starts of the host, so the ceiling goes up to the count plus the limit.
+ * Lets this run of the host make `startLimit` starts of transitions. The runtime keeps the ceiling and the count
+ * of an instance over all runs of the host, so the ceiling goes up to the count plus the limit.
  */
 async function grantStarts(instance: NetInstance, startLimit: number): Promise<void> {
 	const { ceiling, used } = await instance.budget(context);
@@ -185,13 +191,15 @@ async function grantStarts(instance: NetInstance, startLimit: number): Promise<v
 
 /**
  * Starts the host of one chat file. It creates a missing file, opens the Harness, gives the net its first token
- * (the request id `start` adds it once for a net instance), and reports one save, so every start reads the file.
- * Then each change of the file, after the quiet time, is one more save.
+ * (the request id `start` adds it once for a net instance), and reports one save, so every run of the host reads
+ * the file. Then each change of the file, after the quiet time, is one more save.
  */
 export async function openHost(options: HostOptions): Promise<Host> {
 	const log = createLog(options.log);
 	const { provider, modelId } = options.model;
 	log.line(`chat ${options.file}, state ${options.state}, model ${provider}/${modelId}`);
+	// The command has created the file before it opened the state. A host that is opened without the command, as
+	// in the tests, has not; a file that is there stays as it is.
 	await createIfMissing(options.file);
 	const { harness, instance, net } = await openHarness(options, log);
 	const observation: Observation = {
@@ -199,12 +207,49 @@ export async function openHost(options: HostOptions): Promise<Host> {
 		read: () => instance.state(context),
 		subscribe: (wake) => harness.subscribeCommits(wake),
 	};
-	const enqueueSave = async (requestId: string): Promise<void> => {
-		await instance.enqueue({ requestId, tokens: saved }, context);
+	let endWatch = (): void => undefined;
+	// Ends the watch and the save reporter, which is made below: no change of the file is a save after this.
+	// Both stay ended, so the close and a Harness that failed share it.
+	const stopReporting = async (): Promise<void> => {
+		endWatch();
+		await reporter.stop();
+	};
+	let closing = false;
+	let broken: { readonly error: unknown } | undefined;
+	const close = async (): Promise<void> => {
+		closing = true;
+		await stopReporting();
+		await harness.close(context);
+	};
+	const ended = harness.closed.then(async (end): Promise<SessionEnd> => {
+		await stopReporting();
+		const how: SessionEnd = end.reason === "closed" && broken !== undefined ? { reason: "failed", ...broken } : end;
+		log.line(how.reason === "closed" ? "closed" : `failed: ${messageOf(how.error)}`);
+		return how;
+	});
+	// A host whose watch broke would live on and see no save, and one whose net may start nothing more would see
+	// the saves and answer none. So it closes, and ends as failed: a process that stops is noticed, and the next
+	// run of the host reads the file. A close that already runs keeps its own end.
+	const fail = (about: string, error: unknown): void => {
+		log.report(about, error);
+		if (!closing) {
+			broken = { error };
+			close().catch((failure: unknown) => {
+				log.report("close", failure);
+			});
+		}
+	};
+	// The runtime pauses an instance that has made all the starts of this run of the host. The host asks after each
+	// save that it enqueues: a paused instance would take the save and start nothing for it.
+	const failWhenPaused = async (): Promise<void> => {
 		if ((await instance.budget(context)).paused) {
 			const made = `the net made the ${String(options.startLimit)} starts of transitions of one start of the host`;
 			fail("start limit", new Error(`${made}; start the host again to go on`));
 		}
+	};
+	const enqueueSave = async (requestId: string): Promise<void> => {
+		await instance.enqueue({ requestId, tokens: oneSave }, context);
+		await failWhenPaused();
 	};
 	const reporter = createSaveReporter({
 		bootId: options.bootId,
@@ -215,42 +260,11 @@ export async function openHost(options: HostOptions): Promise<Host> {
 			log.report("save", error);
 		},
 	});
-	const name = sameFile(basename(options.file));
+	const name = comparableName(basename(options.file));
 	const onChange = (changed: string | null): void => {
 		// With no name the change can be the file's, and a save too many only reads the file once more.
-		if (changed === null || sameFile(changed) === name) {
-			reporter.notice();
-		}
-	};
-	let endWatch = (): void => undefined;
-	// A watch and a reporter that have ended stay ended, so the close and a Harness that failed share this.
-	const quiet = async (): Promise<void> => {
-		endWatch();
-		await reporter.stop();
-	};
-	let closing = false;
-	let broken: { readonly error: unknown } | undefined;
-	const close = async (): Promise<void> => {
-		closing = true;
-		await quiet();
-		await harness.close(context);
-	};
-	const ended = harness.closed.then(async (end): Promise<SessionEnd> => {
-		await quiet();
-		const how: SessionEnd = end.reason === "closed" && broken !== undefined ? { reason: "failed", ...broken } : end;
-		log.line(how.reason === "closed" ? "closed" : `failed: ${messageOf(how.error)}`);
-		return how;
-	});
-	// A host whose watch broke would live on and see no save, and one whose net may start nothing more would see
-	// the saves and answer none. So it closes, and ends as failed: a process that stops is noticed, and the next
-	// start reads the file. A close that already runs keeps its own end.
-	const fail = (about: string, error: unknown): void => {
-		log.report(about, error);
-		if (!closing) {
-			broken = { error };
-			close().catch((failure: unknown) => {
-				log.report("close", failure);
-			});
+		if (changed === null || comparableName(changed) === name) {
+			reporter.fileChanged();
 		}
 	};
 	try {
@@ -261,11 +275,11 @@ export async function openHost(options: HostOptions): Promise<Host> {
 		await instance.enqueue({ requestId: "start", tokens: initialMarking }, context);
 		await options.observe?.(observation);
 		await grantStarts(instance, options.startLimit);
-		await enqueueSave(`save:${options.bootId}:0`);
+		await enqueueSave(saveRequestId(options.bootId, 0));
 		harness.resume();
-		// The system arms its watch a moment after it starts, and reports no change before that. So the start counts
-		// as a change: a save made in that moment is read one quiet time later.
-		reporter.notice();
+		// The system arms its watch a moment after it starts, and reports no change before that. So the start of the
+		// host counts as a change: a save made in that moment is read one quiet time later.
+		reporter.fileChanged();
 	} catch (error) {
 		await harness.close(context);
 		await ended;

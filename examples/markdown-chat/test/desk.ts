@@ -21,7 +21,7 @@ import {
 	publish,
 	read,
 	replies,
-	saved,
+	oneSave,
 } from "../src/net.ts";
 import type { FauxModel } from "./faux-model.ts";
 import { textOf } from "./faux-model.ts";
@@ -168,7 +168,7 @@ export function createDesk(): Desk {
 					await instance.enqueue({ requestId: "start", tokens: initialMarking }, context);
 				},
 				saved: async (name) => {
-					await instance.enqueue({ requestId: `save:${name}`, tokens: saved }, context);
+					await instance.enqueue({ requestId: `save:${name}`, tokens: oneSave }, context);
 				},
 				settle: () =>
 					settled(harness, (at) => {

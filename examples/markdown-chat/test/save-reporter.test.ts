@@ -32,7 +32,7 @@ describe("createSaveReporter", () => {
 		const timers = createTimers();
 		const saves: string[] = [];
 		const { reporter } = reporterOver(timers, (requestId) => Promise.resolve(saves.push(requestId)));
-		reporter.notice();
+		reporter.fileChanged();
 		timers.pass(settleMs - 1);
 		expect(saves).toStrictEqual([]);
 		timers.pass(1);
@@ -47,11 +47,11 @@ describe("createSaveReporter", () => {
 			const timers = createTimers();
 			const saves: string[] = [];
 			const { reporter } = reporterOver(timers, (requestId) => Promise.resolve(saves.push(requestId)));
-			reporter.notice();
+			reporter.fileChanged();
 			for (const gap of gaps) {
 				timers.pass(gap);
 				await flush();
-				reporter.notice();
+				reporter.fileChanged();
 			}
 			timers.pass(settleMs);
 			await flush();
@@ -68,10 +68,10 @@ describe("createSaveReporter", () => {
 			saves.push(requestId);
 			return saves.length === 1 ? first.promise : Promise.resolve();
 		});
-		reporter.notice();
+		reporter.fileChanged();
 		timers.pass(settleMs);
-		reporter.notice();
-		reporter.notice();
+		reporter.fileChanged();
+		reporter.fileChanged();
 		timers.pass(settleMs);
 		await flush();
 		expect(saves).toStrictEqual(["save:boot:1"]);
@@ -88,11 +88,11 @@ describe("createSaveReporter", () => {
 			saves.push(requestId);
 			return saves.length === 1 ? Promise.reject(outage) : Promise.resolve();
 		});
-		reporter.notice();
+		reporter.fileChanged();
 		timers.pass(settleMs);
 		await flush();
 		expect(reports).toStrictEqual([outage]);
-		reporter.notice();
+		reporter.fileChanged();
 		timers.pass(settleMs);
 		await flush();
 		expect(saves).toStrictEqual(["save:boot:1", "save:boot:2"]);
@@ -107,9 +107,9 @@ describe("createSaveReporter", () => {
 			saves.push(requestId);
 			return first.promise;
 		});
-		reporter.notice();
+		reporter.fileChanged();
 		timers.pass(settleMs);
-		reporter.notice();
+		reporter.fileChanged();
 		let stopped = false;
 		const stopping = reporter.stop().then(() => {
 			stopped = true;
@@ -118,7 +118,7 @@ describe("createSaveReporter", () => {
 		expect({ stopped, armed: timers.armed() }).toStrictEqual({ stopped: false, armed: [] });
 		first.resolve(undefined);
 		await stopping;
-		reporter.notice();
+		reporter.fileChanged();
 		timers.pass(settleMs);
 		await flush();
 		expect(saves).toStrictEqual(["save:boot:1"]);
@@ -133,9 +133,9 @@ describe("createSaveReporter", () => {
 			saves.push(requestId);
 			return first.promise;
 		});
-		reporter.notice();
+		reporter.fileChanged();
 		timers.pass(settleMs);
-		reporter.notice();
+		reporter.fileChanged();
 		timers.pass(settleMs);
 		const stopping = reporter.stop();
 		first.resolve(undefined);

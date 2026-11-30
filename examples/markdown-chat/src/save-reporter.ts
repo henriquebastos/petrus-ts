@@ -2,9 +2,9 @@
 export type SetTimer = (callback: () => void, delayMs: number) => () => void;
 
 export type SaveReporterOptions = {
-	/** Names this start of the host, so the request ids of two starts never meet. */
+	/** Names this run of the host, so the request ids of two runs never meet. */
 	readonly bootId: string;
-	/** The quiet time: how long after the last notice the file counts as saved. */
+	/** The quiet time: how long after the last change the file counts as saved. */
 	readonly settleMs: number;
 	readonly setTimer: SetTimer;
 	/** Enqueues one "the file was saved" under the request id. */
@@ -15,16 +15,24 @@ export type SaveReporterOptions = {
 
 export type SaveReporter = {
 	/** The file may have changed. */
-	readonly notice: () => void;
-	/** Ends the quiet time that runs, with no save, and waits for the enqueue that runs. Later notices do nothing. */
+	readonly fileChanged: () => void;
+	/** Ends the quiet time that runs, with no save, and waits for the enqueue that runs. Later changes do nothing. */
 	readonly stop: () => Promise<void>;
 };
 
 /**
- * Turns the change notices of a file into saves. An editor writes a file in several steps, and a person saves
- * often, so each notice starts the quiet time again, and its end enqueues one save, under
- * `save:<boot id>:<counter>`. A quiet time that ends while an enqueue runs gives another save right after it: the
- * first one may have been read before the last change.
+ * The request id of a save of one run of the host. The reporter counts its saves from 1, so 0 is free for the
+ * save that the host itself enqueues when it starts.
+ */
+export function saveRequestId(bootId: string, counter: number): string {
+	return `save:${bootId}:${String(counter)}`;
+}
+
+/**
+ * Turns the changes of a file into saves. An editor writes a file in several steps, and a person saves often, so
+ * each change starts the quiet time again, and its end enqueues one save, under `saveRequestId`. A quiet time
+ * that ends while an enqueue runs gives another save right after it: the first one may have been read before the
+ * last change.
  */
 export function createSaveReporter(options: SaveReporterOptions): SaveReporter {
 	let disarm: (() => void) | undefined;
@@ -32,14 +40,15 @@ export function createSaveReporter(options: SaveReporterOptions): SaveReporter {
 	let waiting = false;
 	let stopped = false;
 	let counter = 0;
-	const ended = (): void => {
+	const enqueueEnded = (): void => {
 		running = undefined;
 		if (waiting) {
 			waiting = false;
-			save();
+			enqueueOneSave();
 		}
 	};
-	const save = (): void => {
+	/** What the end of a quiet time does: one save now, or one right after the enqueue that runs. */
+	const enqueueOneSave = (): void => {
 		if (stopped) {
 			return;
 		}
@@ -49,14 +58,14 @@ export function createSaveReporter(options: SaveReporterOptions): SaveReporter {
 		}
 		counter += 1;
 		running = options
-			.enqueue(`save:${options.bootId}:${String(counter)}`)
+			.enqueue(saveRequestId(options.bootId, counter))
 			.then(() => undefined, options.report)
-			.then(ended);
+			.then(enqueueEnded);
 	};
 	return {
-		notice: () => {
+		fileChanged: () => {
 			disarm?.();
-			disarm = stopped ? undefined : options.setTimer(save, options.settleMs);
+			disarm = stopped ? undefined : options.setTimer(enqueueOneSave, options.settleMs);
 		},
 		stop: async () => {
 			stopped = true;

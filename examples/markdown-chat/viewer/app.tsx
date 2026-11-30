@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { LiveView, NetLayout, Recording } from "@petrus/net-view-model";
 import { applyLive, readLiveMessage } from "@petrus/net-view-model";
 import { layoutNet } from "@petrus/net-layout";
@@ -17,11 +17,14 @@ export type LiveSource = (listener: {
 
 type Connection = "connecting" | "live" | "offline";
 
-/** What the page holds before the first message. */
+/**
+ * What the page holds before the first message. `applyLive` starts from the same value when it gets `null`, but
+ * the view model does not export it, and the page reads `view.recording` before any message.
+ */
 const nothing: LiveView = { instance: null, recording: null, notes: [], failed: null };
 
 /** The view after the text of one message. A text that is no valid message is a failure of the feed. */
-function received(view: LiveView, data: string): LiveView | "resync" {
+function viewAfter(view: LiveView, data: string): LiveView | "resync" {
 	try {
 		return applyLive(view, readLiveMessage(JSON.parse(data)));
 	} catch (error) {
@@ -38,20 +41,24 @@ function useFeed(open: LiveSource): {
 	readonly connection: Connection;
 	readonly reconnect: () => void;
 } {
+	// The view is held twice. The state is what the page renders. The ref is what the listener of the feed reads:
+	// it must apply each message to the view after the message before, also when two come between two renders,
+	// and it must know at once whether the result is `resync`.
 	const held = useRef(nothing);
 	const [view, setView] = useState(nothing);
 	const [connection, setConnection] = useState<Connection>("connecting");
 	const [attempt, setAttempt] = useState(0);
+	/** Opens the feed again: the effect below runs for each new `attempt`, and closes the feed of the one before. */
+	const reconnect = useCallback((): void => {
+		setConnection("connecting");
+		setAttempt((made) => made + 1);
+	}, []);
 	useEffect(() => {
-		const reopen = (): void => {
-			setConnection("connecting");
-			setAttempt((made) => made + 1);
-		};
 		return open({
 			message: (data) => {
-				const next = received(held.current, data);
+				const next = viewAfter(held.current, data);
 				if (next === "resync") {
-					reopen();
+					reconnect();
 					return;
 				}
 				held.current = next;
@@ -62,15 +69,8 @@ function useFeed(open: LiveSource): {
 				setConnection("offline");
 			},
 		});
-	}, [open, attempt]);
-	return {
-		view,
-		connection,
-		reconnect: () => {
-			setConnection("connecting");
-			setAttempt(attempt + 1);
-		},
-	};
+	}, [open, attempt, reconnect]);
+	return { view, connection, reconnect };
 }
 
 /** Names the net instance and its topology. The layout and the viewer are made anew when it changes. */
@@ -78,25 +78,31 @@ function identityOf(instance: string | null, recording: Recording | null): strin
 	return recording === null ? null : JSON.stringify([instance, recording.nodes, recording.arcs]);
 }
 
-/** The layout of one identity, or why there is none. */
-type Laid = { readonly identity: string | null; readonly layout: NetLayout | null; readonly problem: string | null };
+/** The layout of one identity, or why there is none. Both are null while the layout is computed. */
+type LayoutResult = {
+	readonly identity: string | null;
+	readonly layout: NetLayout | null;
+	readonly problem: string | null;
+};
 
-const notLaid: Laid = { identity: null, layout: null, problem: null };
+const noLayout: LayoutResult = { identity: null, layout: null, problem: null };
 
 /** The layout of the recording's net, computed once for each instance and topology. */
-function useLayout(instance: string | null, recording: Recording | null): Laid {
+function useLayout(instance: string | null, recording: Recording | null): LayoutResult {
 	const identity = identityOf(instance, recording);
-	const [laid, setLaid] = useState(notLaid);
-	const graph = useRef(recording);
-	graph.current = recording;
+	const [result, setResult] = useState(noLayout);
+	// The effect reads the recording from a ref, so that it runs for a new identity only, and not for each
+	// recording that only has more frames.
+	const latestRecording = useRef(recording);
+	latestRecording.current = recording;
 	useEffect(() => {
-		const net = graph.current;
-		if (net === null) return undefined;
+		const toLayOut = latestRecording.current;
+		if (toLayOut === null) return undefined;
 		let current = true;
 		const settle = (layout: NetLayout | null, problem: string | null): void => {
-			if (current) setLaid({ identity, layout, problem });
+			if (current) setResult({ identity, layout, problem });
 		};
-		layoutNet(net).then(
+		layoutNet(toLayOut).then(
 			(layout) => {
 				settle(layout, null);
 			},
@@ -108,7 +114,7 @@ function useLayout(instance: string | null, recording: Recording | null): Laid {
 			current = false;
 		};
 	}, [identity]);
-	return laid.identity === identity ? laid : notLaid;
+	return result.identity === identity ? result : noLayout;
 }
 
 /** Opens the feed again. In the viewer's header it takes the look of the header's own buttons. */
@@ -126,10 +132,20 @@ function Reconnect({
 	);
 }
 
-const headings: Readonly<Record<Connection, string>> = {
+const waitHeadings = {
 	connecting: "Connecting to the host…",
-	live: "Laying out the net…",
+	layingOut: "Laying out the net…",
 	offline: "The host does not answer",
+} as const;
+
+/**
+ * What the page waits for when it shows no problem. A feed starts with a snapshot, which is a recording or a
+ * failure, so a page with a live feed and no problem has a recording, and waits only for its layout.
+ */
+const waitOf: Readonly<Record<Connection, keyof typeof waitHeadings>> = {
+	connecting: "connecting",
+	live: "layingOut",
+	offline: "offline",
 };
 
 /** What the page shows while it has no net to show, or must not show one. */
@@ -145,7 +161,7 @@ function Screen({
 	return (
 		<main className="load-screen">
 			<p className="eyebrow">PETRUS / MARKDOWN CHAT</p>
-			<h1>{problem === null ? headings[connection] : "Cannot show this net"}</h1>
+			<h1>{problem === null ? waitHeadings[waitOf[connection]] : "Cannot show this net"}</h1>
 			{problem !== null && <p role="alert">{problem}</p>}
 			{connection === "offline" && <Reconnect reconnect={reconnect} inHeader={false} />}
 		</main>
@@ -186,16 +202,16 @@ export function App({
 	readonly clock: ClockText;
 }): ReactElement {
 	const { view, connection, reconnect } = useFeed(open);
-	const laid = useLayout(view.instance, view.recording);
-	const problem = view.failed ?? laid.problem;
-	if (view.recording === null || laid.layout === null || problem !== null) {
+	const { identity, layout, problem: layoutProblem } = useLayout(view.instance, view.recording);
+	const problem = view.failed ?? layoutProblem;
+	if (view.recording === null || layout === null || problem !== null) {
 		return <Screen connection={connection} problem={problem} reconnect={reconnect} />;
 	}
 	return (
 		<Viewer
-			key={laid.identity}
+			key={identity}
 			recording={view.recording}
-			layout={laid.layout}
+			layout={layout}
 			timer={timer}
 			live={chips[connection]}
 			notes={view.notes}

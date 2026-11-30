@@ -9,7 +9,7 @@ import { watchDirectory } from "./directory-watch.ts";
 import { createIfMissing } from "./disk-file.ts";
 import type { Host } from "./host.ts";
 import { openHost } from "./host.ts";
-import type { View } from "./live-view.ts";
+import type { ServedView } from "./live-view.ts";
 import { openView } from "./live-view.ts";
 import type { SetTimer } from "./save-reporter.ts";
 import type { AppFiles } from "./view-server.ts";
@@ -29,16 +29,17 @@ export type Arguments = {
 
 const defaults = { model: "openai/gpt-6-luna", "settle-ms": "2000" };
 
-/** The words of the command line, or `undefined` for an option the command does not have or one with no value. */
-function words(argv: readonly string[]): ReturnType<typeof read> | undefined {
+/** The options and the positionals of the command line, or `undefined` for an option the command does not have or one with no value. */
+function optionsAndPositionals(argv: readonly string[]): ReturnType<typeof parseCommandLine> | undefined {
 	try {
-		return read(argv);
+		return parseCommandLine(argv);
 	} catch {
 		return undefined;
 	}
 }
 
-function read(argv: readonly string[]): {
+/** Throws for an option the command does not have, or one with no value. */
+function parseCommandLine(argv: readonly string[]): {
 	readonly values: { readonly model: string; readonly "settle-ms": string; readonly view?: string };
 	readonly positionals: readonly string[];
 } {
@@ -83,7 +84,10 @@ function viewOf(text: string | undefined): Result<number | undefined, string> {
 		: err(`--view takes a port from 0 to 65535, not ${text}`);
 }
 
-function numbersOf(values: ReturnType<typeof read>["values"]): Result<Pick<Arguments, "settleMs" | "view">, string> {
+/** The two options that take a number. */
+function settleMsAndViewOf(
+	values: ReturnType<typeof parseCommandLine>["values"],
+): Result<Pick<Arguments, "settleMs" | "view">, string> {
 	const settleMs = settleMsOf(values["settle-ms"]);
 	const view = viewOf(values.view);
 	if (!settleMs.ok) {
@@ -94,13 +98,13 @@ function numbersOf(values: ReturnType<typeof read>["values"]): Result<Pick<Argum
 
 /** The arguments of a command line, or what is wrong with it. */
 export function parseArguments(argv: readonly string[]): Result<Arguments, string> {
-	const given = words(argv);
+	const given = optionsAndPositionals(argv);
 	if (given === undefined) {
 		return err("an option is unknown or has no value");
 	}
 	const file = fileOf(given.positionals);
 	const model = modelOf(given.values.model);
-	const numbers = numbersOf(given.values);
+	const numbers = settleMsAndViewOf(given.values);
 	if (!file.ok) {
 		return file;
 	}
@@ -134,11 +138,14 @@ export type CommandOptions = {
 /** How long a task waits before it runs work again that threw, such as `publish` on a file that keeps changing. */
 const retryDelayMs = 2_000;
 
-/** The starts of transitions that one start of the host may make: about 2,000 turns, or 10,000 saves with no message. */
+/**
+ * The starts of transitions that one run of the host may make: about 2,000 turns, at five starts a turn (see
+ * `HostOptions.startLimit`), or 10,000 saves with no message.
+ */
 const startLimit = 10_000;
 
 /** The arguments, when the command line is right and the models have its model. */
-function checked(options: CommandOptions): Result<Arguments, string> {
+function validArguments(options: CommandOptions): Result<Arguments, string> {
 	const parsed = parseArguments(options.arguments);
 	if (!parsed.ok) {
 		return parsed;
@@ -210,7 +217,12 @@ async function chatFileProblem(file: string): Promise<string | undefined> {
  * The host of the chat file, over the SQLite state next to it and the watch of the system. A host that fails to
  * start closes its Harness, and the storage with it. With a view, the host hands it the net instance.
  */
-async function open(given: Arguments, state: string, options: CommandOptions, view: View | undefined): Promise<Host> {
+async function openChatHost(
+	given: Arguments,
+	state: string,
+	options: CommandOptions,
+	view: ServedView | undefined,
+): Promise<Host> {
 	return openHost({
 		file: given.file,
 		model: given.model,
@@ -230,30 +242,31 @@ async function open(given: Arguments, state: string, options: CommandOptions, vi
 }
 
 /**
- * The exit code of a host that starts: that of the running host, or 1 for a start that failed, which prints one
- * line. A second stop signal during the start does not wait for it; a host that still opens is closed.
+ * The exit code of a host that is being opened: that of the running host, or 1 when the opening failed, which
+ * prints one line. A second stop signal during the opening does not wait for it; a host that still opens is closed.
  */
-async function started(
+async function exitCodeOfOpening(
 	opening: Promise<Host>,
 	state: string,
 	stop: StopSignals,
 	options: CommandOptions,
 ): Promise<number> {
+	const stoppedTwice = stop.second.then(() => "stopped twice" as const);
 	const outcome = opening.then(ok, (error: unknown) => err(error));
-	const start = await Promise.race([outcome, stop.second]);
-	if (start === undefined) {
+	const first = await Promise.race([stoppedTwice, outcome]);
+	if (first === "stopped twice") {
 		void outcome.then((late) => (late.ok ? late.value.close() : undefined)).catch(() => undefined);
 		return 1;
 	}
-	if (!start.ok) {
-		options.logError(`the start failed, with the state ${state}: ${messageOf(start.error)}`);
+	if (!first.ok) {
+		options.logError(`the start failed, with the state ${state}: ${messageOf(first.error)}`);
 		return 1;
 	}
-	return exitCode(start.value, stop, options);
+	return exitCode(first.value, stop, options);
 }
 
-/** The built app, when the command line asks for the view. A view with no built app is refused. */
-async function viewerApp(given: Arguments, options: CommandOptions): Promise<Result<AppFiles | undefined, string>> {
+/** The files of the built app, when the command line asks for the view. A view with no built app is refused. */
+async function builtAppFiles(given: Arguments, options: CommandOptions): Promise<Result<AppFiles | undefined, string>> {
 	if (given.view === undefined) {
 		return ok(undefined);
 	}
@@ -264,49 +277,65 @@ async function viewerApp(given: Arguments, options: CommandOptions): Promise<Res
 }
 
 /** The view that listens on its port, when the command line asks for one. A port that is taken is refused. */
-async function listening(
+async function servedView(
 	given: Arguments,
 	app: AppFiles | undefined,
 	options: CommandOptions,
-): Promise<Result<View | undefined, string>> {
+): Promise<Result<ServedView | undefined, string>> {
 	if (given.view === undefined || app === undefined) {
 		return ok(undefined);
 	}
 	const report = (error: unknown): void => {
 		options.log(`report view: ${messageOf(error)}`);
 	};
-	const view = { port: given.view, app, file: given.file, state: statePath(given.file), clock: options.clock, report };
-	return openView(view).then(ok, (error: unknown) =>
+	const viewOptions = {
+		port: given.view,
+		app,
+		file: given.file,
+		state: statePath(given.file),
+		clock: options.clock,
+		report,
+	};
+	return openView(viewOptions).then(ok, (error: unknown) =>
 		err(`--view cannot listen on port ${String(given.view)}: ${messageOf(error)}`),
 	);
 }
 
 /**
- * What the host needs before its state opens: the built app when a view is asked for, a path that can be the chat
- * file, and the view's port. Each failure is one line, and leaves no state behind.
+ * The served view, or `undefined` when none is asked for, once all is there that the host needs before its state
+ * opens: the built app when a view is asked for, a path that can be the chat file, and the view's port. Each
+ * failure is one line, and leaves no state behind.
  */
-async function prepared(given: Arguments, options: CommandOptions): Promise<Result<View | undefined, string>> {
-	const app = await viewerApp(given, options);
+async function servedViewOnceReady(
+	given: Arguments,
+	options: CommandOptions,
+): Promise<Result<ServedView | undefined, string>> {
+	const app = await builtAppFiles(given, options);
 	if (!app.ok) {
 		return app;
 	}
 	const problem = await chatFileProblem(given.file);
 	return problem === undefined
-		? listening(given, app.value, options)
+		? servedView(given, app.value, options)
 		: err(`${given.file} cannot be the chat file: ${problem}; ${usage}`);
 }
 
 /** Runs the host with its view: each line of the terminal is also a note of the view, which closes with the host. */
-async function runViewed(given: Arguments, view: View, stop: StopSignals, options: CommandOptions): Promise<number> {
+async function runViewed(
+	given: Arguments,
+	view: ServedView,
+	stop: StopSignals,
+	options: CommandOptions,
+): Promise<number> {
 	const log = (line: string): void => {
 		options.log(line);
 		view.note(line);
 	};
-	const shown = { ...options, log };
+	const noted = { ...options, log };
 	const state = statePath(given.file);
 	log(`view ${view.url}`);
 	try {
-		return await started(open(given, state, shown, view), state, stop, shown);
+		return await exitCodeOfOpening(openChatHost(given, state, noted, view), state, stop, noted);
 	} finally {
 		await view.close();
 	}
@@ -318,16 +347,16 @@ async function runViewed(given: Arguments, view: View, stop: StopSignals, option
  * served prints one line and gives 2.
  */
 export async function runCommand(options: CommandOptions): Promise<number> {
-	const parsed = checked(options);
+	const parsed = validArguments(options);
 	if (!parsed.ok) {
 		options.logError(`${parsed.error}; ${usage}`);
 		return 2;
 	}
-	// The signals are taken before the start, so one that comes during the start closes the host, and does not end
-	// the process by its default action with the state half written.
+	// The signals are taken before the host is opened, so one that comes during the opening closes the host, and
+	// does not end the process by its default action with the state half written.
 	const stop = stopSignals(options.onStopSignal);
 	const given = { ...parsed.value, file: resolve(parsed.value.file) };
-	const view = await prepared(given, options);
+	const view = await servedViewOnceReady(given, options);
 	if (!view.ok) {
 		options.logError(view.error);
 		return 2;
@@ -336,5 +365,5 @@ export async function runCommand(options: CommandOptions): Promise<number> {
 		return runViewed(given, view.value, stop, options);
 	}
 	const state = statePath(given.file);
-	return started(open(given, state, options, undefined), state, stop, options);
+	return exitCodeOfOpening(openChatHost(given, state, options, undefined), state, stop, options);
 }

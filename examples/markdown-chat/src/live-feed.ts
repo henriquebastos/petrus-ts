@@ -12,29 +12,33 @@ export type LiveFeed = {
 	/** A message of the follower of the net instance, for the displays. */
 	readonly emit: (message: LiveMessage) => void;
 	/**
-	 * From now on `snapshot` gives the snapshot, as the follower of the net instance does. The displays that are
-	 * connected get it at once. Call it right after the follower is made, before it can emit.
+	 * From now on `snapshot` gives the snapshot of the feed; the host passes the one of the follower of its net
+	 * instance. The displays that are connected get a snapshot at once, without the notes, which they hold.
+	 * Call it right after the follower is made, before the follower can emit.
 	 */
-	readonly follow: (snapshot: () => LiveMessage) => void;
+	readonly setSnapshot: (snapshot: () => LiveMessage) => void;
 };
 
-/** The frames that a display has after this message, when the message says so. */
-function framesAfter(message: LiveMessage): number | undefined {
+/** The number of frames that a display has after this message, when the message says so. */
+function frameCountAfter(message: LiveMessage): number | undefined {
 	if (message.type === "recording") return message.recording.frames.length;
 	return message.type === "frames" ? message.from + message.frames.length : undefined;
 }
 
 /**
- * A feed with no follower yet: a display that connects now learns that the host is starting. The notes are kept
- * for the life of the feed, so a display that connects late still gets the whole log of this start of the host.
+ * A feed with no follower yet: a display that connects now learns that the host is starting. It learns it from a
+ * `failed` message, because the live messages have none for a host that is starting, and `failed` says what is
+ * true of it: the host cannot give a picture of its net instance yet. A display shows the reason as it shows any
+ * failure. The notes are kept for the life of the feed, so a display that connects late still gets the whole log
+ * of this run of the host.
  */
 export function createLiveFeed(clock: Clock): LiveFeed {
 	let snapshot = (): LiveMessage => ({ type: "failed", message: "The host has not opened its net instance yet." });
-	let frames = 0;
+	let frameCount = 0;
 	const notes: LiveMessage[] = [];
 	const listeners = new Set<(message: LiveMessage) => void>();
 	const emit = (message: LiveMessage): void => {
-		frames = framesAfter(message) ?? frames;
+		frameCount = frameCountAfter(message) ?? frameCount;
 		for (const listener of listeners) listener(message);
 	};
 	return {
@@ -46,13 +50,13 @@ export function createLiveFeed(clock: Clock): LiveFeed {
 			};
 		},
 		note: (text) => {
-			const note = { position: frames, at: clock.now(), source: "host", text };
+			const note = { position: frameCount, at: clock.now(), source: "host", text };
 			const message: LiveMessage = { type: "note", seq: notes.length, note };
 			notes.push(message);
 			emit(message);
 		},
 		emit,
-		follow: (next) => {
+		setSnapshot: (next) => {
 			snapshot = next;
 			emit(next());
 		},

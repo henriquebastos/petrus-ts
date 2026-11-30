@@ -91,7 +91,7 @@ describe("openViewServer", () => {
 	test("a display gets the snapshot first, then every note so far in seq order, then each message as it comes", async () => {
 		const feed = createLiveFeed({ now: () => 5 });
 		feed.note("chat");
-		feed.follow(() => snapshotOf(1));
+		feed.setSnapshot(() => snapshotOf(1));
 		feed.note("block 1 written");
 		const server = await serverOver(feed);
 		const stream = await eventsOf(server);

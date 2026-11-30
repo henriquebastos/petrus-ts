@@ -1,5 +1,5 @@
 // Runs the chat of one Markdown file:
-// node examples/markdown-chat/src/main.ts <file.md> [--model <provider>/<id>] [--settle-ms <n>]
+// node examples/markdown-chat/src/main.ts <file.md> [--model <provider>/<id>] [--settle-ms <n>] [--view <port>]
 // It is the composition root: the only file that reads the system clock, arms timers and reads the process. The
 // OpenAI provider of pi-ai reads its key from OPENAI_API_KEY.
 import { randomUUID } from "node:crypto";
@@ -17,7 +17,7 @@ export async function runProcess(models: Models): Promise<never> {
 	const code = await runCommand({
 		arguments: process.argv.slice(2),
 		models,
-		// A new id at each start: a save of this start must not meet the request id of a save of an earlier one.
+		// A new id at each run of the host: a save of this run must not meet the request id of a save of an earlier one.
 		bootId: randomUUID(),
 		// eslint-disable-next-line no-restricted-properties -- the composition root makes the clock that the runtime takes
 		clock: { now: () => Date.now() },

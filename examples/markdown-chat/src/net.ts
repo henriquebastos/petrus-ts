@@ -4,9 +4,10 @@ import type { ColourSet, Marking, Net, Place } from "@petrus/petri-net";
 import { placeId, transitionId } from "@petrus/petri-net";
 import type { Execution, ExecutionInput, HandlerResult, HandlerTransition, Signal } from "@petrus/runtime";
 import { execution } from "@petrus/runtime";
-import type { Static, TSchema } from "typebox";
+import type { TSchema } from "typebox";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+import type { Reply as DocumentReply } from "./document.ts";
 import { nextReplyNumber, tail, withReply } from "./document.ts";
 
 /**
@@ -14,21 +15,27 @@ import { nextReplyNumber, tail, withReply } from "./document.ts";
  * of the file, `answer` gives it to the assistant, and `publish` writes the reply into the file. The one token that
  * starts on `idle` moves through the cycle and comes back, so one cycle runs at a time and the reads and writes of
  * the file by the handlers never overlap: `idle + read:busy + messages + answer:busy + replies + publish:busy = 1`
- * at every commit.
+ * at every commit. The `:busy` places are not written in this file: the runtime adds one for each of the three
+ * transitions (see `markdownChat`).
  */
 
 /**
  * The number of a block of the document: at most 15 digits, as a marker can carry. A file whose highest block has
- * the last number leaves none for a reply, so the result of `read` does not fit and no message goes on.
+ * the last number leaves none for a reply. The result of `read` then does not fit its colour set, so `fitting`
+ * refuses it, and the task of `read` runs again every `retryDelayMs`, for ever, holding the token of the cycle:
+ * the host answers nothing until the highest number in the file is a lower one.
  */
-const number = Type.Integer({ minimum: 1, maximum: 999_999_999_999_999 });
+const BlockNumber = Type.Integer({ minimum: 1, maximum: 999_999_999_999_999 });
 
 /** A message read from the file, and the number of the block for its reply. */
-const Message = Type.Object({ n: number, text: Type.String() }, { additionalProperties: false });
+const Message = Type.Object({ n: BlockNumber, text: Type.String() }, { additionalProperties: false });
 
-/** A reply to publish: `Reply` of the document. */
+/**
+ * A reply to publish, as a token. It is `Reply` of the document with the numbers of a block: `publisher` gives
+ * a parsed token to `publishReply` as a `Reply` of the document, so the compiler checks that the two agree.
+ */
 const Reply = Type.Object(
-	{ n: number, question: Type.String(), answer: Type.String() },
+	{ n: BlockNumber, question: Type.String(), answer: Type.String() },
 	{ additionalProperties: false },
 );
 
@@ -98,14 +105,20 @@ export const publish: HandlerTransition<"reply"> = {
 	},
 };
 
-/** The net without its handler transitions; the runtime adds them from `markdownChatHandlers`. */
+/**
+ * The net as it is written: the four places, and no transition. `read`, `answer` and `publish` are handler
+ * transitions, which the runtime takes from `markdownChatHandlers` and expands. For each such `t` the net that
+ * runs, `runtime.net`, has a start transition `t`, a place `t:busy` that holds the binding while the handler
+ * works, a place `t:result` for what the handler gives, and an end transition `t:v` for each variant `v`, such
+ * as `read:message`. Those are the names that the log and a view show.
+ */
 export const markdownChat: Net = { places: [saves, idle, messages, replies], transitions: [] };
 
 /** The token of the cycle on `idle`. The host enqueues it once for a net instance. */
 export const initialMarking: Marking = { [idle.id]: ["turn"] };
 
-/** The tokens of one "the file was saved", for the host to enqueue. */
-export const saved: Marking = { [saves.id]: ["save"] };
+/** The marking of one "the file was saved": one token on `saves`, for the host to enqueue. */
+export const oneSave: Marking = { [saves.id]: ["save"] };
 
 /**
  * The chat file outside the net. The user can change it at any time, also between a read and a write. A `Version`
@@ -161,13 +174,10 @@ const publishAttempts = 3;
  * that is a second run after a crash. When the file changed between the read and the write, it reads again, so the
  * reply goes into the newest text.
  */
-async function publishReply<Version>(
-	file: ChatFile<Version>,
-	written: Static<typeof Reply>,
-): Promise<"written" | "there"> {
+async function publishReply<Version>(file: ChatFile<Version>, toPublish: DocumentReply): Promise<"written" | "there"> {
 	for (let attempt = 0; attempt < publishAttempts; attempt += 1) {
 		const { text, version } = await file.read();
-		const next = withReply(text, written);
+		const next = withReply(text, toPublish);
 		if (next === text) {
 			return "there";
 		}
@@ -176,7 +186,7 @@ async function publishReply<Version>(
 		}
 	}
 	throw new Error(
-		`The file changed during each of ${String(publishAttempts)} attempts to write reply ${String(written.n)}.`,
+		`The file changed during each of ${String(publishAttempts)} attempts to write reply ${String(toPublish.n)}.`,
 	);
 }
 
@@ -265,9 +275,9 @@ export function markdownChatHandlers<Version>(
 		return { variant: "answered", value: { n, question: text, answer: end.text } };
 	};
 	const publisher: Work = async (input) => {
-		const written = Value.Parse(Reply, input.binding.reply);
-		if ((await publishReply(file, written)) === "written") {
-			notices.published(written.n);
+		const toPublish = Value.Parse(Reply, input.binding.reply);
+		if ((await publishReply(file, toPublish)) === "written") {
+			notices.published(toPublish.n);
 		}
 		return { variant: "published", value: null };
 	};

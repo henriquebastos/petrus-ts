@@ -20,12 +20,19 @@ export type ViewOptions = {
 	readonly report: (error: unknown) => void;
 };
 
-/** The live view of one host: a page on this machine that shows the net instance and follows its commits. */
-export type View = {
+/**
+ * What one host serves of itself: a page on this machine that shows the net instance and follows its commits.
+ * The page holds a `LiveView` of the view model, which is what a display has received of this feed.
+ */
+export type ServedView = {
 	readonly url: string;
 	/** A line of the host's log, for the displays. */
 	readonly note: (line: string) => void;
-	/** Starts to follow the net instance. The host calls it once its instance has its first token. */
+	/**
+	 * Starts to follow the net instance. The host calls it once, and only once its instance has its first log
+	 * entry: the time of that entry is part of the name of the instance, and a second call would leave the
+	 * follower of the first one running.
+	 */
 	readonly observe: (observation: Observation) => Promise<void>;
 	readonly close: () => Promise<void>;
 };
@@ -38,7 +45,7 @@ const maxBufferedBytes = 1_048_576;
  * host is starting. The view only reads: it gets the committed state after each commit and replays the new log
  * entries, so nothing it does changes the instance.
  */
-export async function openView(options: ViewOptions): Promise<View> {
+export async function openView(options: ViewOptions): Promise<ServedView> {
 	const feed = createLiveFeed(options.clock);
 	const server = await openViewServer({ port: options.port, app: options.app, feed, maxBufferedBytes });
 	let stopFollowing = (): void => undefined;
@@ -47,9 +54,13 @@ export async function openView(options: ViewOptions): Promise<View> {
 		note: feed.note,
 		observe: async ({ net, read, subscribe }) => {
 			const { log } = await read();
+			// The feed's `emit` goes to the follower before the feed has the follower's snapshot. No message can come
+			// between the two: `followLog` reads for the first time in a microtask, and `setSnapshot` runs before that,
+			// in this same turn.
 			const follower = followLog({
 				net,
-				// A state keeps the time of its first entry over every start of the host, and another state has another.
+				// A state keeps the time of its first entry over every run of the host, and another state has another.
+				// The log has an entry by now (see `observe`); for an empty log the name would end in `@undefined`.
 				instance: `${options.state}@${String(log[0]?.at)}`,
 				title: basename(options.file),
 				source: `The running host of ${options.file}`,
@@ -58,7 +69,7 @@ export async function openView(options: ViewOptions): Promise<View> {
 				emit: feed.emit,
 				report: options.report,
 			});
-			feed.follow(follower.snapshot);
+			feed.setSnapshot(follower.snapshot);
 			stopFollowing = follower.stop;
 		},
 		close: async () => {

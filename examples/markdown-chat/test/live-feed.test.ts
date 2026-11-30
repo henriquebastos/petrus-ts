@@ -11,7 +11,7 @@ describe("createLiveFeed", () => {
 			{ type: "failed", message: "The host has not opened its net instance yet." },
 		]);
 		feed.listen((message) => got.push(message));
-		feed.follow(() => snapshotOf(2));
+		feed.setSnapshot(() => snapshotOf(2));
 		expect(got).toStrictEqual([snapshotOf(2)]);
 		expect(feed.opening()).toStrictEqual([snapshotOf(2)]);
 	});
@@ -22,7 +22,7 @@ describe("createLiveFeed", () => {
 		const got: LiveMessage[] = [];
 		feed.listen((message) => got.push(message));
 		feed.note("chat");
-		feed.follow(() => snapshotOf(2));
+		feed.setSnapshot(() => snapshotOf(2));
 		feed.note("block 1 written");
 		feed.emit(framesOf(2, 4));
 		feed.note("closed");

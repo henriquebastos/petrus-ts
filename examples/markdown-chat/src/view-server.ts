@@ -62,16 +62,22 @@ function refuse(response: ServerResponse, status: number, reason: string): void 
 }
 
 /** Sends the feed to one display as Server-Sent Events, and gives the function that ends it. */
-function follow(response: ServerResponse, { feed, maxBufferedBytes }: ViewServerOptions): () => void {
+function streamFeed(response: ServerResponse, { feed, maxBufferedBytes }: ViewServerOptions): () => void {
 	response.writeHead(200, {
 		"content-type": "text/event-stream",
 		"cache-control": "no-store",
 		"x-content-type-options": "nosniff",
 	});
+	/** False when the message waits in the buffer of the response, because the display has not read what came before. */
 	const send = (message: LiveMessage): boolean => response.write(`data: ${JSON.stringify(message)}\n\n`);
-	// The snapshot of a long run is larger than the limit. It may wait until the display has read it once.
+	let openingWaits = false;
+	for (const message of feed.opening()) {
+		if (!send(message)) openingWaits = true;
+	}
+	// How many bytes may wait for this display. The snapshot of a long run is larger than the limit, so the bytes
+	// of an opening that waits are allowed on top of it, until the display has read the buffer empty once.
 	let allowance = maxBufferedBytes;
-	if (!feed.opening().map(send).every(Boolean)) {
+	if (openingWaits) {
 		allowance += response.writableLength;
 		response.once("drain", () => {
 			allowance = maxBufferedBytes;
@@ -96,14 +102,16 @@ function follow(response: ServerResponse, { feed, maxBufferedBytes }: ViewServer
  * server in its `Host` header. It only answers GET: nothing here changes the host.
  */
 export async function openViewServer(options: ViewServerOptions): Promise<ViewServer> {
-	const displays = new Set<() => void>();
-	let hosts: ReadonlySet<string> = new Set();
+	/** For each display that is connected, the function that ends its stream. */
+	const displayEnders = new Set<() => void>();
+	/** The values of the `Host` header that name this server. None until it listens and knows its port. */
+	let ownHostHeaders: ReadonlySet<string> = new Set();
 	const route = (request: IncomingMessage, response: ServerResponse): void => {
 		const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
 		if (path === "/events") {
-			const end = follow(response, options);
-			displays.add(end);
-			response.once("close", () => displays.delete(end));
+			const end = streamFeed(response, options);
+			displayEnders.add(end);
+			response.once("close", () => displayEnders.delete(end));
 			return;
 		}
 		const file = options.app.get(path === "/" ? "/index.html" : path);
@@ -117,7 +125,7 @@ export async function openViewServer(options: ViewServerOptions): Promise<ViewSe
 		if (request.method !== "GET") {
 			response.setHeader("allow", "GET");
 			refuse(response, 405, "Only GET");
-		} else if (!hosts.has(request.headers.host ?? "")) {
+		} else if (!ownHostHeaders.has(request.headers.host ?? "")) {
 			refuse(response, 403, "This server answers only to its own address");
 		} else {
 			route(request, response);
@@ -130,11 +138,11 @@ export async function openViewServer(options: ViewServerOptions): Promise<ViewSe
 			resolve(typeof address === "object" && address !== null ? address.port : options.port);
 		});
 	});
-	hosts = new Set([`127.0.0.1:${String(port)}`, `localhost:${String(port)}`]);
+	ownHostHeaders = new Set([`127.0.0.1:${String(port)}`, `localhost:${String(port)}`]);
 	return {
 		port,
 		close: async () => {
-			for (const end of displays) end();
+			for (const end of displayEnders) end();
 			const closed = new Promise<void>((resolve) => {
 				server.close(() => {
 					resolve();

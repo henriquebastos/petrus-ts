@@ -100,10 +100,12 @@ function tailStart(text: string): number {
  */
 function insertionPoint(text: string, question: string): number {
 	const start = tailStart(text);
-	const questionStart = text.length - text.slice(start).trimStart().length;
-	const questionEnd = questionStart + question.length;
-	const stands = text.startsWith(question, questionStart) && /^(?:[ \t]*\r?\n|\s*$)/.test(text.slice(questionEnd));
-	return stands ? questionEnd : start;
+	// `tail` trims, so a question that is still there starts at the first character of the tail that is not white space.
+	const tailTextStart = text.length - text.slice(start).trimStart().length;
+	const questionEnd = tailTextStart + question.length;
+	const restOfLastLineIsBlank = /^(?:[ \t]*\r?\n|\s*$)/.test(text.slice(questionEnd));
+	const questionStillStartsTail = text.startsWith(question, tailTextStart) && restOfLastLineIsBlank;
+	return questionStillStartsTail ? questionEnd : start;
 }
 
 function lineEnds(whiteSpace: string): number {
@@ -151,6 +153,8 @@ export function nextReplyNumber(text: string): number {
  * Throws when no marker can carry `n`, because the text would then never show that it has the reply.
  */
 export function withReply(text: string, reply: Reply): string {
+	// A round trip and not a range: `n` is right exactly when the marker written for it reads back as `n`, which
+	// is how `hasReply` finds the block later.
 	if (markerNumber(markerLine("end", reply.n), "end") !== reply.n) {
 		throw new Error(`The number of a reply is a positive integer of at most 15 digits, not ${String(reply.n)}.`);
 	}
