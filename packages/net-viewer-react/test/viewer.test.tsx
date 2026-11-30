@@ -153,6 +153,50 @@ test("the keys step, jump, play and go live, and a focused form control keeps it
 	expect(position()).toBe("4 / 4");
 });
 
+test("a focused text field or text area keeps its keys, Space too", () => {
+	const clock = manualTimer();
+	const fields = (
+		<>
+			<input aria-label="Host text" />
+			<textarea aria-label="Host note" />
+		</>
+	);
+	render(<Viewer recording={recordingOf(5)} layout={layout} timer={clock.timer} toolbar={fields} />);
+	for (const field of [screen.getByLabelText("Host text"), screen.getByLabelText("Host note")]) {
+		press("]", field);
+		press("}", field);
+		press(" ", field);
+		expect([position(), clock.intervals()]).toStrictEqual(["1 / 4", []]);
+	}
+	press("]");
+	expect(position()).toBe("2 / 4");
+});
+
+test("a viewer takes the keys of the page only while it is mounted", () => {
+	const { unmount } = render(viewer(5));
+	// `fireEvent` gives false for an event whose default action a listener prevented, as the viewer does for its keys.
+	expect(fireEvent.keyDown(document.body, { key: "]" })).toBe(false);
+	expect(position()).toBe("2 / 4");
+	unmount();
+	expect(fireEvent.keyDown(document.body, { key: "]" })).toBe(true);
+	expect(fireEvent.keyDown(document.body, { key: " " })).toBe(true);
+});
+
+test("frames that arrive while the reader is behind do not replay the travel of the reader's last step", () => {
+	const { rerender } = render(viewer(4, "live"));
+	press("{");
+	press("]");
+	press("]");
+	expect(position()).toBe("2 / 3");
+	// The bar is mounted anew for each travel, which is what plays its flash again.
+	const bar = node("transition:produce").querySelector('[data-flash="true"]');
+	expect(bar).not.toBeNull();
+	rerender(viewer(5, "live"));
+	expect(position()).toBe("2 / 4");
+	expect(screen.getByText("BEHIND 2")).toBeDefined();
+	expect(node("transition:produce").querySelector('[data-flash="true"]')).toBe(bar);
+});
+
 test("play steps forward on the injected timer and stops at the last frame", () => {
 	const clock = manualTimer();
 	render(<Viewer recording={recordingOf(4)} layout={layout} timer={clock.timer} />);
@@ -190,6 +234,23 @@ test("a click on a history card or a tape tick moves the cursor, and the rail ke
 	expect(position()).toBe("0 / 4");
 	expect(scrolled.at(-1)).toBe(cards[0]);
 	expect(sentence()).toBe("Empty instance");
+});
+
+test("a history card says that its marking change is derived, in a title and in its accessible name", () => {
+	render(viewer(5));
+	const history = within(screen.getByRole("list", { name: "Run history" }));
+	const cards = history.getAllByRole("button");
+	expect(cards.map((card) => card.querySelector(".card-change")?.getAttribute("title"))).toStrictEqual(
+		cards.map(() => "Marking change (derived)"),
+	);
+	// The name of a card keeps the kind and the deltas that the card shows.
+	const named = (name: RegExp): readonly Element[] => history.queryAllByRole("button", { name });
+	expect(named(/Marking change \(derived\): occurrence, orders −1, free −1, busy \+1/)).toStrictEqual([
+		cards[2],
+		cards[3],
+	]);
+	expect(named(/Marking change \(derived\): ingress, orders \+5, free \+2/)).toStrictEqual([cards[1]]);
+	expect(named(/Marking change \(derived\): initial$/)).toStrictEqual([cards[0]]);
 });
 
 test("the LOG tab dims a note written after a later frame than the cursor's, and not one written after the cursor's", () => {
@@ -236,23 +297,6 @@ test("the step inspector shows an occurrence's binding and its removed and added
 	expect(step.getByText("Marking change: removed / added (derived)")).toBeDefined();
 	expect(step.getByRole("group", { name: "Removed tokens" }).textContent).toBe('Removedorders−1"o1"free−1"slot"');
 	expect(step.getByRole("group", { name: "Added tokens" }).textContent).toBe(
-test("a history card says that its marking change is derived, in a title and in its accessible name", () => {
-	render(viewer(5));
-	const history = within(screen.getByRole("list", { name: "Run history" }));
-	const cards = history.getAllByRole("button");
-	expect(cards.map((card) => card.querySelector(".card-change")?.getAttribute("title"))).toStrictEqual(
-		cards.map(() => "Marking change (derived)"),
-	);
-	// The name of a card keeps the kind and the deltas that the card shows.
-	const named = (name: RegExp): readonly Element[] => history.queryAllByRole("button", { name });
-	expect(named(/Marking change \(derived\): occurrence, orders −1, free −1, busy \+1/)).toStrictEqual([
-		cards[2],
-		cards[3],
-	]);
-	expect(named(/Marking change \(derived\): ingress, orders \+5, free \+2/)).toStrictEqual([cards[1]]);
-	expect(named(/Marking change \(derived\): initial$/)).toStrictEqual([cards[0]]);
-});
-
 		'Addedbusy+1{"slot":"slot","order":"o1"}',
 	);
 	expect(step.getByRole("region", { name: "Enabled bindings at this step" }).textContent).toBe(

@@ -39,6 +39,7 @@ Tests: `test/viewer.test.tsx`
 
 The transport has first, back, play or pause, forward, last, and `cursor / last`. The keys are `[` and `]` to step,
 `{` and `}` for the ends, Space for play, and `l` for "Go live". A focused text or choice control keeps its keys.
+The viewer listens for its keys on the document, and only while it is mounted.
 Play steps forward on `timer` and stops at the last frame.
 
 With no `live` prop the chip reads `RECORDED` and the cursor starts at the first ingress.
@@ -49,7 +50,9 @@ A cursor past the end is shown at the last frame.
 
 Tests: `test/viewer.test.tsx` "a live viewer follows the last frame as frames arrive, until the reader steps back",
 "Go live and a step to the last frame both follow again",
-"the keys step, jump, play and go live, and a focused form control keeps its keys" and
+"the keys step, jump, play and go live, and a focused form control keeps its keys",
+"a focused text field or text area keeps its keys, Space too",
+"a viewer takes the keys of the page only while it is mounted" and
 "play steps forward on the injected timer and stops at the last frame".
 
 ## 1c Look
@@ -67,13 +70,15 @@ The canvas opens at the zoom that fits the net, at most 1.2, with names of 13 un
 `../../examples/classics/verify-viewer.ts` fails when a place is under 36 px or a name under 10 px at that zoom.
 
 A forward step animates: dots travel the input arcs, then the output arcs, and the bar flashes.
-Frames that arrive under a following reader animate the last occurrence among them. Backward moves and jumps do not animate.
+Frames that arrive under a following reader animate the last occurrence among them. Backward moves and jumps do not animate,
+and frames that arrive while the reader is behind do not play the last animation again.
 The dots indicate arc flow, not token multiplicity or elapsed runtime. Reduced-motion preference disables them.
 The displayed marking is the selected frame, not a temporary animation state.
 
 Tests: `test/viewer.test.tsx` "a place shows one dot per token up to four and a count above that, and each node has a tooltip",
-"the theme toggle moves from the system theme to Mocha, to Latte and back, and a new viewer keeps the choice" and
-"frames that arrive under a following reader flash the last occurrence that arrived, and a jump does not".
+"the theme toggle moves from the system theme to Mocha, to Latte and back, and a new viewer keeps the choice",
+"frames that arrive under a following reader flash the last occurrence that arrived, and a jump does not" and
+"frames that arrive while the reader is behind do not replay the travel of the reader's last step".
 
 ## 1d Limits
 
