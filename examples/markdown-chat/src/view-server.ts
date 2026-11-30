@@ -61,6 +61,11 @@ function refuse(response: ServerResponse, status: number, reason: string): void 
 	respond(response, status, "text/plain; charset=utf-8", `${reason}\n`);
 }
 
+/** The path of the request target, or `undefined` for a malformed target, such as `//`: `new URL` would throw for it. */
+function pathOf(request: IncomingMessage): string | undefined {
+	return URL.parse(request.url ?? "/", "http://127.0.0.1")?.pathname;
+}
+
 /** Sends the feed to one display as Server-Sent Events, and gives the function that ends it. */
 function streamFeed(response: ServerResponse, { feed, maxBufferedBytes }: ViewServerOptions): () => void {
 	response.writeHead(200, {
@@ -91,7 +96,10 @@ function streamFeed(response: ServerResponse, { feed, maxBufferedBytes }: ViewSe
 		}
 	});
 	response.once("close", stopListening);
+	// The `close` event comes some turns after the end, and a message written between the two is an error of the
+	// response. So the display stops listening before its response ends.
 	return () => {
+		stopListening();
 		response.end();
 	};
 }
@@ -99,7 +107,8 @@ function streamFeed(response: ServerResponse, { feed, maxBufferedBytes }: ViewSe
 /**
  * Serves the built app and the feed of the running host, to this machine only: it listens on 127.0.0.1. A page of
  * another site could still reach it through a name that it points at 127.0.0.1, so a request must name this
- * server in its `Host` header. It only answers GET: nothing here changes the host.
+ * server in its `Host` header. It only answers GET: nothing here changes the host. No request ends the host
+ * either: a malformed request target gets 400, and a request whose answer throws loses its connection.
  */
 export async function openViewServer(options: ViewServerOptions): Promise<ViewServer> {
 	/** For each display that is connected, the function that ends its stream. */
@@ -107,7 +116,11 @@ export async function openViewServer(options: ViewServerOptions): Promise<ViewSe
 	/** The values of the `Host` header that name this server. None until it listens and knows its port. */
 	let ownHostHeaders: ReadonlySet<string> = new Set();
 	const route = (request: IncomingMessage, response: ServerResponse): void => {
-		const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+		const path = pathOf(request);
+		if (path === undefined) {
+			refuse(response, 400, "The request target is malformed");
+			return;
+		}
 		if (path === "/events") {
 			const end = streamFeed(response, options);
 			displayEnders.add(end);
@@ -121,7 +134,7 @@ export async function openViewServer(options: ViewServerOptions): Promise<ViewSe
 			respond(response, 200, file.type, file.body);
 		}
 	};
-	const server = createServer((request, response) => {
+	const answer = (request: IncomingMessage, response: ServerResponse): void => {
 		if (request.method !== "GET") {
 			response.setHeader("allow", "GET");
 			refuse(response, 405, "Only GET");
@@ -129,6 +142,14 @@ export async function openViewServer(options: ViewServerOptions): Promise<ViewSe
 			refuse(response, 403, "This server answers only to its own address");
 		} else {
 			route(request, response);
+		}
+	};
+	const server = createServer((request, response) => {
+		// A throw of this listener would end the process, and the host with it. The request loses its connection instead.
+		try {
+			answer(request, response);
+		} catch {
+			response.destroy();
 		}
 	});
 	const port = await new Promise<number>((resolve, reject) => {

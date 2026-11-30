@@ -106,14 +106,15 @@ pnpm --filter @petrus/example-markdown-chat build
 node examples/markdown-chat/src/main.ts notes/chat.md --view 5311
 ```
 
-The host prints `view http://127.0.0.1:5311/`: that page shows the running net, follows each commit and lists
-the terminal's lines. `src/view-server.ts` listens only on 127.0.0.1, answers only GET and refuses a foreign
+The host prints `view http://127.0.0.1:5311/`: that page follows the running net and the
+terminal's lines. `src/view-server.ts` listens only on 127.0.0.1, answers only GET and refuses a foreign
 `Host` header. Frames are replay positions, not committed snapshots; none sent disagrees with the committed marking.
-An old tab reconnects after a host restart; LOG holds only the new process's lines, kept in the feed's
-memory, start-up ones at `s0`. Long runs are unbounded: each commit copies the whole log; host and page keep
+An old tab reconnects after a restart; LOG holds only the new process's lines,
+start-up ones at `s0`. Runs are unbounded: each commit copies the whole log; host and page keep
 all frames.
 Tests: `test/command.test.ts` "--view serves the app and feeds the running net and the terminal's lines";
-`test/view-server.test.ts` "answers 403 to a Host header that does not name its own address".
+`test/view-server.test.ts` "answers 403 to a Host header that does not name its own address",
+"a malformed request target gets 400", "listens on 127.0.0.1 only".
 
 ## 6 Limits
 

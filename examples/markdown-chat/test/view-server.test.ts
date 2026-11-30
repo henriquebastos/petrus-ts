@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { connect } from "node:net";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LiveMessage } from "@petrus/net-view-model";
 import { afterEach, describe, expect, test } from "vitest";
@@ -16,6 +16,11 @@ const app: AppFiles = new Map([
 	["/index.html", { type: "text/html; charset=utf-8", body: Buffer.from("<!doctype html><title>app</title>") }],
 	["/assets/app.js", { type: "text/javascript; charset=utf-8", body: Buffer.from("console.log('app')") }],
 ]);
+
+/** An IPv4 address of this machine that other machines can reach, when it has one. */
+const outsideAddress = Object.values(networkInterfaces())
+	.flatMap((addresses) => addresses ?? [])
+	.find(({ family, internal }) => family === "IPv4" && !internal)?.address;
 
 let servers: ViewServer[] = [];
 let streams: Events[] = [];
@@ -42,10 +47,13 @@ async function eventsOf(server: ViewServer): Promise<Events> {
 	return stream;
 }
 
-/** The status of a GET with this `Host` header, which `fetch` does not let a caller set. */
-function statusFor(port: number, host: string): Promise<number | undefined> {
+/**
+ * The status of a GET with this `Host` header, which `fetch` does not let a caller set, and this request target,
+ * which `fetch` would parse and write anew.
+ */
+function statusFor(port: number, host: string, path = "/"): Promise<number | undefined> {
 	return new Promise((resolve, reject) => {
-		request({ host: "127.0.0.1", port, path: "/", headers: { host } }, (response) => {
+		request({ host: "127.0.0.1", port, path, headers: { host } }, (response) => {
 			response.resume();
 			resolve(response.statusCode);
 		})
@@ -86,6 +94,42 @@ describe("openViewServer", () => {
 		expect(await statusFor(port, `localhost:${String(port)}`)).toBe(200);
 		expect(await statusFor(port, `chat.example:${String(port)}`)).toBe(403);
 		expect(await statusFor(port, "127.0.0.1")).toBe(403);
+	});
+
+	test("a malformed request target gets 400", async () => {
+		const { port } = await serverOver(createLiveFeed({ now: () => 0 }));
+		const own = `127.0.0.1:${String(port)}`;
+		for (const target of ["//", "///", "//[", "http://"]) {
+			expect([target, await statusFor(port, own, target)]).toStrictEqual([target, 400]);
+		}
+		expect(await statusFor(port, own)).toBe(200);
+	});
+
+	test("a request whose answer throws loses its connection, and the server goes on", async () => {
+		const broken: ViewServerOptions["feed"] = {
+			opening: () => {
+				throw new Error("the feed has no snapshot");
+			},
+			listen: () => () => undefined,
+		};
+		const { port } = await serverOver(broken);
+		await expect(fetch(`http://127.0.0.1:${String(port)}/events`)).rejects.toThrow("fetch failed");
+		expect((await fetch(`http://127.0.0.1:${String(port)}/`)).status).toBe(200);
+	});
+
+	test.skipIf(outsideAddress === undefined)("listens on 127.0.0.1 only", async () => {
+		const { port } = await serverOver(createLiveFeed({ now: () => 0 }));
+		const outcome = await new Promise<string>((resolve) => {
+			const socket = connect(port, outsideAddress);
+			socket.once("connect", () => {
+				socket.destroy();
+				resolve("connected");
+			});
+			socket.once("error", (error) => {
+				resolve(error.message);
+			});
+		});
+		expect(outcome).toContain("ECONNREFUSED");
 	});
 
 	test("a display gets the snapshot first, then every note so far in seq order, then each message as it comes", async () => {
@@ -168,6 +212,29 @@ describe("openViewServer", () => {
 		}
 		socket.destroy();
 		expect(listeners.size).toBe(0);
+	});
+
+	test("a message that comes while the server closes is not written to a display that has ended", async () => {
+		const listeners = new Set<(message: LiveMessage) => void>();
+		const counted: ViewServerOptions["feed"] = {
+			opening: () => [snapshotOf(1)],
+			listen: (listener) => {
+				listeners.add(listener);
+				return () => listeners.delete(listener);
+			},
+		};
+		const server = await openViewServer({ port: 0, app, feed: counted, maxBufferedBytes: 1_048_576 });
+		const stream = await openEvents(`http://127.0.0.1:${String(server.port)}/events`);
+		await until(() => listeners.size === 1, "the display to listen");
+		const closing = server.close();
+		// The displays have ended, and the server still waits for their connections to close.
+		const stillListening = listeners.size;
+		for (const listener of listeners) listener(framesOf(1, 2));
+		await closing;
+		await stream.ended;
+		// A write after the end is an error of the response one turn later, and nobody listens for it.
+		await new Promise((resolve) => setImmediate(resolve));
+		expect([stillListening, stream.messages()]).toStrictEqual([0, [snapshotOf(1)]]);
 	});
 
 	test("close ends the displays and frees the port, and a port that is taken rejects", async () => {
