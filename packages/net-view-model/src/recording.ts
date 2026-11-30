@@ -1,5 +1,6 @@
 import { Type } from "typebox";
 import { Value } from "typebox/value";
+import type { LiveMessage } from "./live.ts";
 import type { Recording } from "./model.ts";
 
 const node = Type.Object({
@@ -33,5 +34,20 @@ const recording = Type.Object({
 /** Validates untrusted display data before a host passes it to a viewer. */
 export function readRecording(value: unknown): Recording {
 	if (!Value.Check(recording, value)) throw new TypeError("The recording has an invalid format");
+	return value;
+}
+
+const position = Type.Integer({ minimum: 0 });
+const note = Type.Object({ position, at: Type.Number(), source: Type.String(), text: Type.String() });
+const liveMessage = Type.Union([
+	Type.Object({ type: Type.Literal("recording"), instance: Type.String(), recording }),
+	Type.Object({ type: Type.Literal("frames"), from: position, frames: Type.Array(frame), committedMarking: marking }),
+	Type.Object({ type: Type.Literal("note"), seq: position, note }),
+	Type.Object({ type: Type.Literal("failed"), message: Type.String() }),
+]);
+
+/** Validates an untrusted live message before a display applies it. Its schemas are the recording's, so it is here. */
+export function readLiveMessage(value: unknown): LiveMessage {
+	if (!Value.Check(liveMessage, value)) throw new TypeError("The live message has an invalid format");
 	return value;
 }

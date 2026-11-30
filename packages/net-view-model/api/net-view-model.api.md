@@ -8,7 +8,46 @@ import type { Marking } from '@petrus/petri-net';
 import type { Net } from '@petrus/petri-net';
 
 // @public
+export function applyLive(view: LiveView | null, update: LiveMessage): LiveView | "resync";
+
+// @public
 export function inspectMarking(net: Net, marking: Marking): ViewFrame;
+
+// @public
+export type LiveMessage = {
+    readonly type: "recording";
+    readonly instance: string;
+    readonly recording: Recording;
+} | {
+    readonly type: "frames";
+    readonly from: number;
+    readonly frames: readonly ViewFrame[];
+    readonly committedMarking: ViewMarking;
+} | {
+    readonly type: "note";
+    readonly seq: number;
+    readonly note: ViewNote;
+} | {
+    readonly type: "failed";
+    readonly message: string;
+};
+
+// @public
+export type LiveView = {
+    readonly instance: string | null;
+    readonly recording: Recording | null;
+    readonly notes: readonly ViewNote[];
+    readonly failed: string | null;
+};
+
+// @public
+export type MarkingChange = {
+    readonly removed: ViewMarking;
+    readonly added: ViewMarking;
+};
+
+// @public
+export function markingChange(before: ViewMarking, after: ViewMarking): MarkingChange;
 
 // @public
 export type NetGraph = {
@@ -31,6 +70,9 @@ export type Point = {
 
 // @public
 export function projectNet(net: Net): NetGraph;
+
+// @public
+export function readLiveMessage(value: unknown): LiveMessage;
 
 // @public
 export function readRecording(value: unknown): Recording;
@@ -74,6 +116,14 @@ export type ViewNode = {
     readonly kind: "place" | "transition";
     readonly name: string;
     readonly detail: string;
+};
+
+// @public
+export type ViewNote = {
+    readonly position: number;
+    readonly at: number;
+    readonly source: string;
+    readonly text: string;
 };
 
 // @public

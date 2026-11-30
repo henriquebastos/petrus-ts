@@ -13,5 +13,30 @@ Guards and arc expressions remain in Petrus. They are not display strings that t
 `NetLayout` is separate data: node positions, directed point lists for arc routes, and arc-label positions.
 It contains no React objects. A host can supply saved layout data or call a layout package.
 
+## 1a Live messages
+
+`LiveMessage` is what a host sends to a display that follows a running net instance. A `recording` is a whole
+snapshot and always replaces what the display has. `frames` continues it: `from` is the number of frames the
+display must have. A `note` is one line of the host's log, numbered by `seq` from 0 in each feed. `failed` says
+why the host cannot give a true picture. `readLiveMessage` validates the shape of an untrusted message.
+
+`applyLive` is the pure reducer of a display. It gives the next `LiveView`, or `resync` when a message does not
+follow what the view holds: the display then opens the feed again, and its first snapshot replaces the view.
+A feed sends its notes again after each snapshot. A note the view holds at its `seq` changes nothing; another
+note at that `seq` comes from a new feed of the same instance, and the log goes on from there.
+The host supplies `instance`. It names one net instance over restarts of its host.
+A snapshot keeps the notes of its instance and those that came before any snapshot, and drops those of another.
+
+Tests: `test/live.test.ts` "a snapshot and the frames after it, in any pieces, give the recording of one snapshot",
+"frames from another position than the number of frames held are a resync, and frames from that number are not",
+"notes sent again after a snapshot of the same instance do not repeat",
+"another note at a seq that is held starts the log again from there, as after a restart of the host" and
+"reads every message that applyLive accepts, after a trip through JSON".
+
+`markingChange` gives the tokens removed and added between two markings, as multisets by `tokenKey`. It is derived:
+a token that an occurrence takes and puts back is on neither side.
+Test: `test/marking-change.test.ts`
+"before minus removed plus added is after, and no place has an equal token on both sides".
+
 Tests: `test/model.test.ts` "displays an empty net and treats prototype names as token keys".
 `../../examples/classics/test/recording.test.ts` "projection preserves parallel arcs and separates place IDs from transition IDs".

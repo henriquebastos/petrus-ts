@@ -52,6 +52,14 @@ export type Recording = NetGraph & {
 	readonly committedMarking: ViewMarking;
 };
 
+/** One line of the host's log. `position` is the number of frames that existed when the host wrote it. */
+export type ViewNote = {
+	readonly position: number;
+	readonly at: number;
+	readonly source: string;
+	readonly text: string;
+};
+
 /** Empty places have no entry. Prototype names are valid place names. */
 export function viewTokens(marking: ViewMarking, place: string): readonly unknown[] {
 	return Object.hasOwn(marking, place) ? (marking[place] ?? []) : [];

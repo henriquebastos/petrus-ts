@@ -1,4 +1,18 @@
-export type { NetGraph, NetLayout, Point, Recording, ViewArc, ViewFrame, ViewMarking, ViewNode } from "./model.ts";
+export type {
+	NetGraph,
+	NetLayout,
+	Point,
+	Recording,
+	ViewArc,
+	ViewFrame,
+	ViewMarking,
+	ViewNode,
+	ViewNote,
+} from "./model.ts";
 export { viewTokens } from "./model.ts";
+export type { LiveMessage, LiveView } from "./live.ts";
+export { applyLive } from "./live.ts";
+export type { MarkingChange } from "./marking-change.ts";
+export { markingChange } from "./marking-change.ts";
 export { inspectMarking, projectNet } from "./projection.ts";
-export { readRecording } from "./recording.ts";
+export { readLiveMessage, readRecording } from "./recording.ts";

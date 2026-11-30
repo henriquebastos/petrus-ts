@@ -1,0 +1,249 @@
+import { fc, test } from "@fast-check/vitest";
+import { describe, expect } from "vitest";
+import type { LiveMessage, LiveView, Recording, ViewFrame, ViewMarking, ViewNote } from "../src/index.ts";
+import { applyLive, readLiveMessage } from "../src/index.ts";
+
+/** Values that JSON keeps as they are. */
+const token = fc.oneof(
+	fc.integer({ min: 0, max: 2 }),
+	fc.constantFrom("a", "b", null, true),
+	fc.constantFrom<unknown>({ x: 1, y: [2, null] }, []),
+);
+/** JSON gives plain objects back, so the generated ones are plain too. */
+const plain = { noNullPrototype: true };
+const marking: fc.Arbitrary<ViewMarking> = fc.dictionary(
+	fc.constantFrom("p", "q"),
+	fc.array(token, { maxLength: 3 }),
+	plain,
+);
+const frame: fc.Arbitrary<ViewFrame> = fc.record(
+	{
+		kind: fc.constantFrom<ViewFrame["kind"]>("ingress", "occurrence"),
+		label: fc.constantFrom("save:1", "read", "read:nothing"),
+		at: fc.nat({ max: 9 }),
+		binding: fc.dictionary(fc.constantFrom("save", "turn"), token, plain),
+		marking,
+		enabled: fc.array(fc.record({ transition: fc.constant("read"), binding: fc.constant({}) }, plain), {
+			maxLength: 2,
+		}),
+	},
+	plain,
+);
+const initial: ViewFrame = {
+	kind: "initial",
+	label: "Initial marking",
+	at: null,
+	binding: {},
+	marking: {},
+	enabled: [],
+};
+
+function recordingOf(frames: readonly ViewFrame[], committedMarking: ViewMarking): Recording {
+	return {
+		format: "petrus-recording-1",
+		title: "Chat",
+		source: "test",
+		nodes: [{ id: "place:p", kind: "place", name: "p", detail: "P" }],
+		arcs: [],
+		frames: [initial, ...frames],
+		committedMarking,
+	};
+}
+
+const note: fc.Arbitrary<ViewNote> = fc.record(
+	{
+		position: fc.nat({ max: 9 }),
+		at: fc.nat({ max: 9 }),
+		source: fc.constant("host"),
+		text: fc.constantFrom("block 1 written", "closed"),
+	},
+	plain,
+);
+
+/** A run as a host sends it: a snapshot of the first frames, then the rest in pieces, each with its committed marking. */
+const run = fc
+	.record({
+		start: fc.array(frame, { maxLength: 3 }),
+		pieces: fc.array(fc.record({ frames: fc.array(frame, { maxLength: 3 }), committedMarking: marking }, plain), {
+			maxLength: 4,
+		}),
+		committedMarking: marking,
+	})
+	.map(({ start, pieces, committedMarking }) => {
+		const messages: LiveMessage[] = [
+			{ type: "recording", instance: "i", recording: recordingOf(start, committedMarking) },
+		];
+		let frames = start;
+		for (const piece of pieces) {
+			messages.push({ type: "frames", from: frames.length + 1, ...piece });
+			frames = [...frames, ...piece.frames];
+		}
+		const last = pieces.at(-1)?.committedMarking ?? committedMarking;
+		return { messages, whole: recordingOf(frames, last) };
+	});
+
+const nothing: LiveView = { instance: null, recording: null, notes: [], failed: null };
+
+function applied(messages: readonly LiveMessage[], from: LiveView = nothing): LiveView {
+	return messages.reduce((view, message) => {
+		const next = applyLive(view, message);
+		if (next === "resync") throw new Error(`resync at ${JSON.stringify(message)}`);
+		return next;
+	}, from);
+}
+
+describe("applyLive", () => {
+	test.prop([run])("a snapshot and the frames after it, in any pieces, give the recording of one snapshot", (sent) => {
+		expect(applied(sent.messages)).toStrictEqual({ instance: "i", recording: sent.whole, notes: [], failed: null });
+	});
+
+	test.prop([run, fc.integer({ min: -3, max: 3 }), fc.array(frame, { maxLength: 2 }), marking])(
+		"frames from another position than the number of frames held are a resync, and frames from that number are not",
+		(sent, offset, frames, committedMarking) => {
+			const view = applied(sent.messages);
+			const from = sent.whole.frames.length + offset;
+			fc.pre(from >= 0);
+			const next = applyLive(view, { type: "frames", from, frames, committedMarking });
+			expect(next === "resync").toBe(offset !== 0);
+		},
+	);
+
+	test("frames before a snapshot, and frames after a failure, are a resync", () => {
+		const frames: LiveMessage = { type: "frames", from: 1, frames: [], committedMarking: {} };
+		expect(applyLive(null, frames)).toBe("resync");
+		const failed = applied([
+			{ type: "recording", instance: "i", recording: recordingOf([], {}) },
+			{ type: "failed", message: "Replay differs from the committed marking" },
+		]);
+		expect(failed.failed).toBe("Replay differs from the committed marking");
+		expect(failed.recording).toStrictEqual(recordingOf([], {}));
+		expect(applyLive(failed, frames)).toBe("resync");
+	});
+
+	test("a failure before any snapshot is held with no recording, and the next snapshot clears it", () => {
+		const failed = applied([{ type: "failed", message: "The host is starting" }]);
+		expect(failed).toStrictEqual({ instance: null, recording: null, notes: [], failed: "The host is starting" });
+		const snapshot: LiveMessage = { type: "recording", instance: "i", recording: recordingOf([], {}) };
+		expect(applied([snapshot], failed)).toStrictEqual({
+			instance: "i",
+			recording: recordingOf([], {}),
+			notes: [],
+			failed: null,
+		});
+	});
+
+	test.prop([fc.array(note, { maxLength: 5 }), fc.nat({ max: 5 }), run])(
+		"notes sent again after a snapshot of the same instance do not repeat",
+		(notes, replayed, sent) => {
+			const lines: LiveMessage[] = notes.map((line, seq) => ({ type: "note", seq, note: line }));
+			const view = applied([...sent.messages, ...lines]);
+			expect(view.notes).toStrictEqual(notes);
+			const again = applied([...sent.messages.slice(0, 1), ...lines.slice(0, replayed)], view);
+			expect(again.notes).toStrictEqual(notes);
+		},
+	);
+
+	test("a snapshot keeps the notes that came before any snapshot, as from a host that is starting", () => {
+		const line: ViewNote = { position: 0, at: 2, source: "host", text: "chat" };
+		const later: ViewNote = { position: 1, at: 3, source: "host", text: "block 1 written" };
+		const view = applied([
+			{ type: "failed", message: "The host is starting" },
+			{ type: "note", seq: 0, note: line },
+			{ type: "recording", instance: "i", recording: recordingOf([], {}) },
+			{ type: "note", seq: 1, note: later },
+		]);
+		expect(view).toStrictEqual({ instance: "i", recording: recordingOf([], {}), notes: [line, later], failed: null });
+	});
+
+	test("a snapshot of another instance drops the notes", () => {
+		const line: ViewNote = { position: 1, at: 2, source: "host", text: "closed" };
+		const view = applied([
+			{ type: "recording", instance: "i", recording: recordingOf([], {}) },
+			{ type: "note", seq: 0, note: line },
+		]);
+		expect(applied([{ type: "recording", instance: "j", recording: recordingOf([], {}) }], view).notes).toStrictEqual(
+			[],
+		);
+	});
+
+	test("another note at a seq that is held starts the log again from there, as after a restart of the host", () => {
+		const line = (text: string, at: number): ViewNote => ({ position: 1, at, source: "host", text });
+		const first = applied([
+			{ type: "recording", instance: "i", recording: recordingOf([], {}) },
+			{ type: "note", seq: 0, note: line("chat", 1) },
+			{ type: "note", seq: 1, note: line("block 1 written", 2) },
+			{ type: "note", seq: 2, note: line("closed", 3) },
+		]);
+		const restarted = applied(
+			[
+				{ type: "recording", instance: "i", recording: recordingOf([], {}) },
+				{ type: "note", seq: 0, note: line("chat", 9) },
+			],
+			first,
+		);
+		expect(restarted.notes).toStrictEqual([line("chat", 9)]);
+	});
+
+	test("a note past the next seq is a resync", () => {
+		const line: ViewNote = { position: 1, at: 2, source: "host", text: "closed" };
+		expect(applyLive(null, { type: "note", seq: 1, note: line })).toBe("resync");
+		expect(applyLive(null, { type: "note", seq: 0, note: line })).toStrictEqual({
+			instance: null,
+			recording: null,
+			notes: [line],
+			failed: null,
+		});
+	});
+});
+
+describe("readLiveMessage", () => {
+	const snapshot: fc.Arbitrary<LiveMessage> = fc
+		.tuple(fc.array(frame, { maxLength: 3 }), marking)
+		.map(([frames, committedMarking]) => ({
+			type: "recording",
+			instance: "i",
+			recording: recordingOf(frames, committedMarking),
+		}));
+	const anyMessage: fc.Arbitrary<LiveMessage> = fc.oneof(
+		snapshot,
+		fc.record(
+			{
+				type: fc.constant<"frames">("frames"),
+				from: fc.nat({ max: 4 }),
+				frames: fc.array(frame, { maxLength: 2 }),
+				committedMarking: marking,
+			},
+			plain,
+		),
+		fc.record({ type: fc.constant<"note">("note"), seq: fc.nat({ max: 3 }), note }, plain),
+		fc.record({ type: fc.constant<"failed">("failed"), message: fc.string() }, plain),
+	);
+
+	test.prop([fc.array(anyMessage, { maxLength: 8 })])(
+		"reads every message that applyLive accepts, after a trip through JSON",
+		(messages) => {
+			let view: LiveView | null = null;
+			for (const message of messages) {
+				const next = applyLive(view, message);
+				if (next !== "resync") {
+					view = next;
+					expect(readLiveMessage(JSON.parse(JSON.stringify(message)))).toStrictEqual(message);
+				}
+			}
+		},
+	);
+
+	test.each([
+		["no type", { instance: "i" }],
+		["an unknown type", { type: "reset" }],
+		[
+			"a recording with no frame",
+			{ type: "recording", instance: "i", recording: { ...recordingOf([], {}), frames: [] } },
+		],
+		["frames from a negative position", { type: "frames", from: -1, frames: [], committedMarking: {} }],
+		["a note with no text", { type: "note", seq: 0, note: { position: 0, at: 0, source: "host" } }],
+		["a failure with no message", { type: "failed" }],
+	])("refuses %s", (_case, value) => {
+		expect(() => readLiveMessage(value)).toThrow("The live message has an invalid format");
+	});
+});

@@ -22,11 +22,13 @@ const budgets: Readonly<Record<string, Budget>> = {
 	// Native coordination replaces operation-run; execution and the pure adapter add two value modules.
 	"packages/runtime/src/index.ts": { maxFiles: 30, forbid: [/^node:/] },
 	// Display roots reach the six indexed-engine modules through the public petri-net root.
-	"packages/net-view-model/src/index.ts": { maxFiles: 19, forbid: [/^node:/, /^packages\/runtime\//] },
+	// The live messages and the marking change add two value modules to the view model, and so to the roots above it.
+	"packages/net-view-model/src/index.ts": { maxFiles: 21, forbid: [/^node:/, /^packages\/runtime\//] },
 	"packages/net-layout/src/index.ts": { maxFiles: 2, forbid: [/^node:/, /^packages\/runtime\//] },
-	"packages/runtime-replay/src/index.ts": { maxFiles: 21, forbid: [/^node:/, /^packages\/runtime\//] },
+	// The follower of a running instance adds one value module.
+	"packages/runtime-replay/src/index.ts": { maxFiles: 24, forbid: [/^node:/, /^packages\/runtime\//] },
 	"packages/net-viewer-react/src/index.ts": {
-		maxFiles: 24,
+		maxFiles: 26,
 		forbid: [/^node:/, /^packages\/(runtime|runtime-replay|net-layout)\//],
 	},
 };
