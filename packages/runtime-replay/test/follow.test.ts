@@ -352,4 +352,19 @@ describe("followLog", () => {
 		expect(host.emitted).toStrictEqual([]);
 		expect(host.reported).toStrictEqual([]);
 	});
+
+	test("a read that rejects after stop emits no failure and reports nothing", async () => {
+		const host = fakeHost();
+		await flush();
+		const release = host.holdRead();
+		host.failRead(new Error("The session is closed"));
+		host.commit(committed(log));
+		await flush();
+		host.follower.stop();
+		release();
+		await flush();
+		expect(host.reads()).toBe(2);
+		expect(host.emitted).toStrictEqual([]);
+		expect(host.reported).toStrictEqual([]);
+	});
 });

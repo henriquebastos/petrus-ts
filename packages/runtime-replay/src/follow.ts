@@ -26,7 +26,10 @@ export type FollowOptions = {
 	readonly report: (error: unknown) => void;
 };
 
-/** `snapshot` is what a display gets first: the recording so far, or the failure. `stop` ends the following. */
+/**
+ * `snapshot` is what a display gets first: the recording so far, or the failure. `stop` ends the following: a read
+ * that still runs emits nothing and reports nothing, also when it rejects.
+ */
 export type Follower = { readonly snapshot: () => LiveMessage; readonly stop: () => void };
 
 function messageOf(error: unknown): string {
@@ -114,8 +117,9 @@ export function followLog(options: FollowOptions): Follower {
 		return added;
 	}
 
+	/** A read that ends after `stop` is no failure: its host is closing, and nobody follows. */
 	function fail(error: unknown): void {
-		if (failed !== null) return;
+		if (failed !== null || stopped) return;
 		failed = messageOf(error);
 		const update: LiveMessage = { type: "failed", message: failed };
 		safely(() => {
