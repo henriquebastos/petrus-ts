@@ -29,7 +29,10 @@ export type Arguments = {
 
 const defaults = { model: "openai/gpt-6-luna", "settle-ms": "2000" };
 
-/** The options and the positionals of the command line, or `undefined` for an option the command does not have or one with no value. */
+/**
+ * The options and the positionals of the command line, or `undefined` for an option the command does not have or one
+ * with no value.
+ */
 function optionsAndPositionals(argv: readonly string[]): ReturnType<typeof parseCommandLine> | undefined {
 	try {
 		return parseCommandLine(argv);
@@ -171,9 +174,10 @@ function stopSignals(onStopSignal: CommandOptions["onStopSignal"]): StopSignals 
 }
 
 /**
- * Waits for the end of a running host and gives its exit code: 0 after a clean close, 1 after a Harness that failed. The first stop signal
- * closes the host, also when it came before the host was open. Durable's close waits for the request to the model,
- * and a provider can ignore its abort, so a second signal ends the wait at once, with 1.
+ * Waits for the end of a running host and gives its exit code: 0 after a clean close, 1 after a Harness that
+ * failed. The first stop signal closes the host, also when it came before the host was open. Durable's close
+ * waits for the request to the model, and a provider can ignore its abort, so a second signal ends the wait at
+ * once, with 1.
  */
 export function exitCode(
 	host: Host,
@@ -216,7 +220,9 @@ async function createChatFile(file: string): Promise<string | undefined> {
 
 /**
  * The host of the chat file, over the SQLite state next to it and the watch of the system. A host that fails to
- * start closes its Harness, and the storage with it. With a view, the host hands it the net instance.
+ * start closes its Harness, and the storage with it. One start fails before a Harness exists, when `openHost`
+ * cannot make the chat file after all: the storage then stays open until the process ends. With a view, the
+ * host hands it the net instance.
  */
 async function openChatHost(
 	given: Arguments,
@@ -243,8 +249,9 @@ async function openChatHost(
 }
 
 /**
- * Waits for a host that is being opened, and then for its end, and gives the exit code: that of the running host, or 1 when the opening failed, which
- * prints one line. A second stop signal during the opening does not wait for it; a host that still opens is closed.
+ * Waits for a host that is being opened, and then for its end, and gives the exit code: that of the running
+ * host, or 1 when the opening failed, which prints one line. A second stop signal during the opening does not
+ * wait for it; a host that still opens is closed.
  */
 async function exitCodeOfOpening(
 	opening: Promise<Host>,
@@ -321,7 +328,10 @@ async function createFileAndServeView(
 		: err(`${given.file} cannot be the chat file: ${problem}; ${usage}`);
 }
 
-/** Runs the host with its view: each line of the terminal is also a note of the view, which closes with the host. */
+/**
+ * Runs the host with its view, which closes with the host. Each line that goes to `log` is also a note of the
+ * view. A line that goes to `logError`, as for a start or a close that failed, is on the terminal only.
+ */
 async function runViewed(
 	given: Arguments,
 	view: ServedView,

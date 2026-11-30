@@ -24,7 +24,9 @@ export type LiveMessage =
 	| { readonly type: "failed"; readonly message: string };
 
 /**
- * What a display holds of one feed. `recording` is null until the first `recording` message. `failed` is the
+ * What a page holds of the net instance that it follows. The view outlives a connection: after a reconnect, and
+ * after a restart of the host, the messages apply to what it holds. `recording` is null until the first
+ * `recording` message. `failed` is the
  * reason of the last `failed` message, until a `recording` message ends it; the recording that was held when
  * it failed stays, and grows no more.
  */

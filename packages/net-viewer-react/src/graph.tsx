@@ -61,7 +61,9 @@ function PlaceShape({ tokenCount }: { readonly tokenCount: number }): ReactEleme
 	);
 }
 
-/** The flash of a fired transition plays once when the bar is mounted, so a new `key` replays it for each forward step. */
+/**
+ * The flash of a fired transition plays once when the bar is mounted, so a new `key` replays it for each forward step.
+ */
 function Bar({ fired }: { readonly fired: boolean }): ReactElement {
 	return <div className="shape" data-flash={fired} />;
 }
@@ -211,8 +213,8 @@ export function NetCanvas({
 }): ReactElement {
 	const { positions } = layout;
 	// Keep React Flow's measured dimensions when the frame changes the display data. The state takes the nodes
-	// and their corners once, at mount, while the routes below are read at each render: a host with a new layout
-	// mounts a new canvas, by `key`.
+	// and their corners once, at mount, while the routes and the handles of the arcs below are read from the
+	// layout at each render: a host with a new layout mounts a new canvas, by `key`.
 	const [measuredNodes, , onNodesChange] = useNodesState<DisplayNode>(
 		recording.nodes.map((node) => ({
 			id: node.id,

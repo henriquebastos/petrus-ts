@@ -60,10 +60,14 @@ function viewMarking(marking: Marking): ViewMarking {
  *
  * It emits no frame that it could not check: a frame reaches a display only from a read whose replay ended at
  * the committed marking. The one frame that no read checks is the first: until a read has agreed, `snapshot`
- * gives the recording of an empty log, which is the frame of the empty marking with an empty committed marking. When a read rejects, the replay throws, or the replayed marking differs from the
- * committed one (as after an edit of the net's code between two starts of its host), it emits `failed` once and
- * reports the error. The next read that agrees emits a whole recording. Nothing it does throws into the host,
- * and it leaves no rejection unhandled.
+ * gives the recording of an empty log, which is the frame of the empty marking with an empty committed marking.
+ *
+ * When a read rejects, the replay throws, or the replayed marking differs from the committed one (as after an
+ * edit of the net's code between two starts of its host), it emits `failed` once and reports the error. The
+ * next read that agrees emits a whole recording. After a read that rejected, that is the next read that
+ * succeeds. A replay that threw throws again at the same entry, and a replay that differed goes on from its own
+ * marking and agrees only if later entries bring it to the committed one: as a rule those two failures last
+ * until the host starts again. Nothing it does throws into the host, and it leaves no rejection unhandled.
  */
 export function followLog(options: FollowOptions): Follower {
 	const { net } = options;
@@ -71,7 +75,10 @@ export function followLog(options: FollowOptions): Follower {
 	// What `replay` gives for an empty log: the frame of the empty marking.
 	const frames: ViewFrame[] = [...replay(net, [])];
 	let marking: Marking = {};
-	/** The number of entries of the log that are replayed: one less than `frames.length`, whose first frame no entry made. */
+	/**
+	 * The number of entries of the log that are replayed: one less than `frames.length`, whose first frame no entry
+	 * made.
+	 */
 	let replayedEntries = 0;
 	let committed: ViewMarking = {};
 	let failed: string | null = null;
@@ -84,7 +91,8 @@ export function followLog(options: FollowOptions): Follower {
 		try {
 			call();
 		} catch {
-			// Nothing is left to tell: the callback that would report it is the one that threw.
+			// The throw is dropped, of `emit` as of `report`. It is an error of the host's code and no failure of
+			// the replay, and for a throw of `report` no callback is left to tell it to.
 		}
 	}
 
@@ -105,7 +113,11 @@ export function followLog(options: FollowOptions): Follower {
 			: { type: "failed", message: failed };
 	}
 
-	/** Replays the entries after the ones replayed, and keeps their frames. A throw of the replay leaves the frames and the marking as they were. */
+	/**
+	 * Replays the entries after the ones replayed, and keeps their frames. A throw of the replay leaves the frames
+	 * and the marking as they were. A marking that differs from the committed one is no throw of the replay:
+	 * `replayRead` finds it after this has kept the frames and the marking, and they stay.
+	 */
 	function advance(state: NetInstanceState): readonly ViewFrame[] {
 		if (state.log.length < replayedEntries) throw new Error("The log is shorter than the part already replayed");
 		let next = marking;
@@ -133,7 +145,10 @@ export function followLog(options: FollowOptions): Follower {
 		});
 	}
 
-	/** Ends a failure after a read that agrees. The displays hold no frame that they may show, so they get the whole recording. */
+	/**
+	 * Ends a failure after a read that agrees. The displays hold no frame that they may show, so they get the whole
+	 * recording.
+	 */
 	function recover(): LiveMessage {
 		failed = null;
 		return snapshot();

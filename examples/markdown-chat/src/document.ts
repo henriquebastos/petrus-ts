@@ -1,6 +1,7 @@
 /**
  * The chat document: a Markdown text in which the user writes messages and the host puts each reply of the
- * assistant in a block. Only this module knows the format.
+ * assistant in a block. Only this module reads and writes the format. `BlockNumber` of `net.ts` repeats one
+ * fact of it, the 15 digits of a number.
  *
  * A block is a start line `<!-- petrus:assistant N -->`, the lines of the answer and an end line
  * `<!-- petrus:end N -->`, with N a positive integer of at most 15 digits, so that N and N + 1 are exact numbers.

@@ -26,7 +26,10 @@ import { nextReplyNumber, tail, withReply } from "./document.ts";
  * The work, a word of this file only, is the function that the task calls for one operation, once or more.
  */
 
-/** The number of a block of the document: at most 15 digits, as a marker can carry. See `reader` for a file that has the last one. */
+/**
+ * The number of a block of the document: at most 15 digits, as a marker can carry. See `reader` for a file that has the
+ * last one.
+ */
 const BlockNumber = Type.Integer({ minimum: 1, maximum: 999_999_999_999_999 });
 
 /** A message read from the file, and the number of the block for its reply. */
@@ -169,7 +172,10 @@ function unansweredNote(reason: string): string {
 	return `The assistant did not answer this message (${reason}). Write the message again to ask again.`;
 }
 
-/** The user can save while `publish` works. Past this many changed files in a row the work throws, and its task runs it again later. */
+/**
+ * The user can save while `publish` works. Past this many changed files in a row the work throws, and its task runs it
+ * again later.
+ */
 const publishAttempts = 3;
 
 /**

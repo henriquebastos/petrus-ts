@@ -14,7 +14,10 @@ export type ViewNode = {
 	readonly detail: string;
 };
 
-/** One directed arc. `source` and `target` are ids of nodes, and `label` is the inscription. Parallel arcs have different ids. */
+/**
+ * One directed arc. `source` and `target` are ids of nodes, and `label` is the inscription. Parallel arcs have
+ * different ids.
+ */
 export type ViewArc = {
 	readonly id: string;
 	readonly source: string;
@@ -55,7 +58,10 @@ export type ViewMarking = Readonly<Record<string, readonly unknown[]>>;
  */
 export type ViewFrame = {
 	readonly kind: "initial" | "ingress" | "occurrence";
-	/** By kind: a caption for the initial marking, the request id of the ingress, or the name of the transition that occurred. */
+	/**
+	 * By kind: a caption for the initial marking, the request id of the ingress, or the name of the transition that
+	 * occurred.
+	 */
 	readonly label: string;
 	/** The time of the entry on the host's clock; null for the initial marking, which no entry made. */
 	readonly at: number | null;

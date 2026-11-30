@@ -49,7 +49,10 @@ function settle(state: CursorState, last: number): CursorState {
 	return { cursor: last, following: true, playing: false };
 }
 
-/** The cursor and the last frame of the render before, and what the move to them was: see `Navigation` for `pulse` and `since`. */
+/**
+ * The cursor and the last frame of the render before, and what the move to them was: see `Navigation` for `pulse` and
+ * `since`.
+ */
 type Travel = { readonly cursor: number; readonly last: number; readonly pulse: number; readonly since: number };
 
 function isForwardStep(before: Travel, cursor: number, last: number): boolean {

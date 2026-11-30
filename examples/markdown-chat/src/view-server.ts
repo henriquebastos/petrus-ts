@@ -61,7 +61,9 @@ function refuse(response: ServerResponse, status: number, reason: string): void 
 	respond(response, status, "text/plain; charset=utf-8", `${reason}\n`);
 }
 
-/** The path of the request target, or `undefined` for a malformed target, such as `//`: `new URL` would throw for it. */
+/**
+ * The path of the request target, or `undefined` for a malformed target, such as `//`: `new URL` would throw for it.
+ */
 function pathOf(request: IncomingMessage): string | undefined {
 	return URL.parse(request.url ?? "/", "http://127.0.0.1")?.pathname;
 }

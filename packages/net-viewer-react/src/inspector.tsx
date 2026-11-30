@@ -2,7 +2,10 @@ import type { ReactElement } from "react";
 import type { ViewFrame, Recording } from "@petrus/net-view-model";
 import { viewTokens } from "@petrus/net-view-model";
 
-/** The selected node at the frame of the cursor: every token of a place, duplicates included, or the enabled bindings of a transition. */
+/**
+ * The selected node at the frame of the cursor: every token of a place, duplicates included, or the enabled bindings of
+ * a transition.
+ */
 export function Inspector({
 	recording,
 	frame,

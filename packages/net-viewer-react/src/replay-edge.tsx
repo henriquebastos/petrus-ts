@@ -15,7 +15,10 @@ type Role = "input" | "output";
 
 /** A lead dot and two fading dots behind it, in milliseconds after the start of their phase. */
 const trailDelays = [0, 36, 54] as const;
-/** Input arcs carry their dots first. Output arcs start when those arrive: a dot travels for 300 ms, as `style.css` says. */
+/**
+ * Input arcs carry their dots first. Output arcs start when those arrive: a dot travels for 300 ms, as `style.css`
+ * says.
+ */
 const phaseStart: Readonly<Record<Role, number>> = { input: 0, output: 300 };
 const cornerRadius = 10;
 /** The arrowhead stops short of the node, so it does not touch the shape. */

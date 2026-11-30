@@ -21,8 +21,10 @@ type RailTab = "history" | "log" | "node";
 // One thing has several words on the page, and this is how the code reads them. A "frame" is the data: the
 // marking after one entry of the runtime's log, at an index of `recording.frames`. The page shows the frame at
 // index n as "step" n (`Step n / last`, `s3`), on the transport and the tape as "event" n, and in the footer
-// and the node tab as a "position". In the code, a "step" is also a move of the cursor by one frame (`stepForward`,
-// `StepButton`). It is never a step of the net: a frame does not say which occurrences happened together.
+// and the node tab as a "position". In the code, a "step" is also a move of the cursor: by one frame for
+// `stepForward`, by one frame or to an end for a `StepButton`, and by every frame that arrived at once for the
+// forward step of a reader who follows (see `Navigation`). It is never a step of the net: a frame does not say
+// which occurrences happened together.
 
 const tabs: readonly (readonly [RailTab, string])[] = [
 	["history", "Run history"],
@@ -161,7 +163,10 @@ function keyActions(
 	};
 }
 
-/** The notes and the clock of the rail. A host that passes no notes gets an empty log, which says so, and one that passes no clock gets logical ticks. */
+/**
+ * The notes and the clock of the rail. A host that passes no notes gets an empty log, which says so, and one that
+ * passes no clock gets logical ticks.
+ */
 function notesAndClock(
 	notes: readonly ViewNote[] | undefined,
 	clock: ClockText | undefined,
@@ -169,7 +174,10 @@ function notesAndClock(
 	return { notes: notes ?? noNotes, clock: clock ?? tickText };
 }
 
-/** The name of the transition of the last occurrence among the frames that a forward step brought, if any: the label of an occurrence is that name. */
+/**
+ * The name of the transition of the last occurrence among the frames that a forward step brought, if any: the label of
+ * an occurrence is that name.
+ */
 function firedSince(frames: readonly ViewFrame[], { pulse, since, cursor }: Navigation): string | null {
 	if (pulse === 0) return null;
 	return frames.slice(since, cursor + 1).findLast(({ kind }) => kind === "occurrence")?.label ?? null;
@@ -180,9 +188,10 @@ function firedSince(frames: readonly ViewFrame[], { pulse, since, cursor }: Navi
  * `live` they are a finished recording. With `live` they are those of a running net instance, and the prop says
  * whether its feed is connected, `"live"`, or lost, `"offline"`: `recording.frames` may then grow between
  * renders, and the reader follows the last frame until they move back. The host mounts a new viewer, by `key`,
- * when the instance or the topology changes. `clock` writes the `at` of a frame or a note; without it the reading
- * is a logical tick, `t<at>`. A host whose clock counts milliseconds passes one that gives a time of day, and
- * keeps it the same function between renders.
+ * when the instance, the topology or the layout changes: the canvas takes the corners of the nodes from the
+ * layout once, at its mount. `clock` writes the `at` of a frame or a note; without it the reading is a logical
+ * tick, `t<at>`. A host whose clock counts milliseconds passes one that gives a time of day, and keeps it the
+ * same function between renders.
  */
 export function Viewer({
 	recording,

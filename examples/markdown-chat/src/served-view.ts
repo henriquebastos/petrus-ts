@@ -13,7 +13,10 @@ export type ViewOptions = {
 	readonly app: AppFiles;
 	/** The chat file, whose name is the title of the view. */
 	readonly file: string;
-	/** The path of the file that holds the state. With the time of the first entry of the instance's log it names the net instance. */
+	/**
+	 * The path of the file that holds the state. With the time of the first entry of the instance's log it names the
+	 * net instance.
+	 */
 	readonly statePath: string;
 	readonly clock: Clock;
 	/** Gets the error when the view cannot show the net instance as it is: see `followLog`. The host goes on. */

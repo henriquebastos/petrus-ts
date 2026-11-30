@@ -15,7 +15,10 @@ export type LiveFeed = {
 	readonly listen: (listener: (message: LiveMessage) => void) => () => void;
 	/** A line that the host prints on the terminal, as a note for the displays. It is no entry of the instance's log. */
 	readonly note: (text: string) => void;
-	/** Sends a message to every display that listens. The follower's messages come in here; the feed's own notes and snapshots go out the same way. */
+	/**
+	 * Sends a message to every display that listens. The follower's messages come in here; the feed's own notes and
+	 * snapshots go out the same way.
+	 */
 	readonly emit: (message: LiveMessage) => void;
 	/**
 	 * From now on `snapshot` gives the snapshot of the feed; the host passes the one of the follower of its net

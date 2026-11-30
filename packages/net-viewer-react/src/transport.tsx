@@ -29,7 +29,10 @@ function StepButton({
 	);
 }
 
-/** First, back, play or pause, forward, last, the step of the cursor out of the last one, and the way back to the last frame of a live run. */
+/**
+ * First, back, play or pause, forward, last, the step of the cursor out of the last one, and the way back to the last
+ * frame of a live run.
+ */
 export function Transport({
 	navigation,
 	goLive,

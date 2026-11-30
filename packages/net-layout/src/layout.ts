@@ -14,7 +14,9 @@ import type { NetGraph, NetLayout, Point } from "@petrus/net-view-model";
 /** The shapes of the display: a place is a circle and a transition is a bar, both `height` high. */
 const shape = { width: { place: 50, transition: 20 }, height: 50 };
 
-/** About the width of one character of a node's name in the display's 13-unit text. A wider guess spreads the layers. */
+/**
+ * About the width of one character of a node's name in the display's 13-unit text. A wider guess spreads the layers.
+ */
 const nameCharacter = 6.5;
 /**
  * The room that ELK keeps for a name under its shape, as high as this and as wide as the text alone:
@@ -40,7 +42,9 @@ const inscription = { character: 7.2, lineHeight: 14, boxSide: 2, boxAbove: 4 };
  * painted box itself, all of it is gap.
  */
 const clearance = inscription.boxAbove + 3;
-/** How far from the halfway point of its arc an inscription may sit: 6, 12 and so on up to 90, tried from the nearest. */
+/**
+ * How far from the halfway point of its arc an inscription may sit: 6, 12 and so on up to 90, tried from the nearest.
+ */
 const distancesFromArc = Array.from({ length: 15 }, (_, index) => (index + 1) * 6);
 
 type Segment = { readonly from: Point; readonly to: Point; readonly length: number };
@@ -98,7 +102,7 @@ function obstaclesOf({ x = 0, y = 0, width = 0, height = 0 }: LaidOutNode, name:
 /**
  * What an inscription with its centre at `centre` must keep free of obstacles, with `margin` units around it.
  * With no margin it is as wide as the painted box and only as high as the line of text: an obstacle may then
- * touch the box above and below the text, and not the text.
+ * cover the 4 units of the painted box above and below the text, and not the text.
  */
 function inscriptionBox(text: string, centre: Point, margin: number): Box {
 	const halfWidth = (text.length * inscription.character) / 2 + inscription.boxSide + margin;
@@ -111,16 +115,17 @@ function inscriptionBox(text: string, centre: Point, margin: number): Box {
 	};
 }
 
+/** True when the two boxes share some area. Two boxes that only share an edge do not overlap. */
 function overlap(a: Box, b: Box): boolean {
 	return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 }
 
 /**
  * The centre of an arc's inscription: the halfway point of the route when `inscriptionBox` with no margin
- * touches no obstacle there, as on a long arc. The obstacles are those of every node of the net, not only of
+ * overlaps no obstacle there, as on a long arc. The obstacles are those of every node of the net, not only of
  * the two at the ends of the arc. Most often it is those two that hide the text, on an arc shorter than it.
  * The inscription then sits beside the arc: on the line through the halfway point at a right angle to the
- * route, at the nearest distance where `inscriptionBox` with `clearance` touches no obstacle, and at each
+ * route, at the nearest distance where `inscriptionBox` with `clearance` overlaps no obstacle, and at each
  * distance the upper side before the lower. A vertical arc has no upper side: there the first side is the
  * right of an arc that runs down, and the left of one that runs up.
  *
