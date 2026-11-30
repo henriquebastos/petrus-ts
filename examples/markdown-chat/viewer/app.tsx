@@ -177,11 +177,11 @@ function WaitOrProblemScreen({
 }
 
 /**
- * The `live` prop of the viewer. The frames are live only while messages come and the host follows its net
+ * The `feed` prop of the viewer. The frames are live only while messages come and the host follows its net
  * instance. So a connection that is lost or still being made counts as offline, and so does a view that keeps
  * its recording while the host is starting or has failed: that recording grows no more.
  */
-function viewerLive(connection: Connection, status: LiveView["status"]["type"]): "live" | "offline" {
+function viewerFeed(connection: Connection, status: LiveView["status"]["type"]): "live" | "offline" {
 	return connection === "live" && status === "following" ? "live" : "offline";
 }
 
@@ -237,7 +237,7 @@ export function App({
 			recording={view.recording}
 			layout={layout.layout}
 			timer={timer}
-			live={viewerLive(connection, view.status.type)}
+			feed={viewerFeed(connection, view.status.type)}
 			notes={view.notes}
 			clock={clock}
 			toolbar={<HeaderTools connection={connection} reconnect={reconnect} />}

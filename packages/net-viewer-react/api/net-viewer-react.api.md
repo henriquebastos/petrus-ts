@@ -44,7 +44,7 @@ export function Viewer(input: {
     readonly layout: NetLayout;
     readonly timer: PlayTimer;
     readonly toolbar?: ReactNode;
-    readonly live?: "live" | "offline" | undefined;
+    readonly feed: "live" | "offline" | undefined;
     readonly notes?: readonly ViewNote[] | undefined;
     readonly clock?: ClockText | undefined;
 }): ReactElement;

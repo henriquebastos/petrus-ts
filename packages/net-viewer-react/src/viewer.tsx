@@ -193,21 +193,22 @@ function firedSince(frames: readonly ViewFrame[], { pulse, since, cursor }: Navi
 }
 
 /**
- * Navigates frames without changing any execution state. `recording` carries the frames in every case. Without
- * `live` they are a finished recording. With `live` they are those of a running net instance, and the prop says
- * whether its feed is connected, `"live"`, or lost, `"offline"`: `recording.frames` may then grow between
- * renders, and the reader follows the last frame until they move back. The host mounts a new viewer, by `key`,
- * when the instance or the topology changes: the canvas takes the nodes once, at its mount. A new `layout` of
- * the same topology needs no new mount: the nodes move to its positions. `clock` writes the `at` of a frame or a
- * note; without it the reading is a logical tick, `t<at>`. A host whose clock counts milliseconds passes one that
- * gives a time of day, and keeps it the same function between renders.
+ * Navigates frames without changing any execution state. `recording` carries the frames in every case, and
+ * `feed` says where they come from. With `undefined` they are a finished recording, which has no feed. Otherwise
+ * they are those of a running net instance, and the prop says whether its feed is connected, `"live"`, or lost,
+ * `"offline"`: `recording.frames` may then grow between renders, and the reader follows the last frame until
+ * they move back. The host mounts a new viewer, by `key`, when the instance or the topology changes: the canvas
+ * takes the nodes once, at its mount. A new `layout` of the same topology needs no new mount: the nodes move to
+ * its positions. `clock` writes the `at` of a frame or a note; without it the reading is a logical tick,
+ * `t<at>`. A host whose clock counts milliseconds passes one that gives a time of day, and keeps it the same
+ * function between renders.
  */
 export function Viewer({
 	recording,
 	layout,
 	timer,
 	toolbar,
-	live,
+	feed,
 	notes,
 	clock,
 }: {
@@ -216,13 +217,13 @@ export function Viewer({
 	readonly timer: PlayTimer;
 	readonly toolbar?: ReactNode;
 	// `Feed`, spelled out: the API report prints the type of a prop, and `Feed` is not a public name.
-	readonly live?: "live" | "offline" | undefined;
+	readonly feed: "live" | "offline" | undefined;
 	readonly notes?: readonly ViewNote[] | undefined;
 	readonly clock?: ClockText | undefined;
 }): ReactElement {
 	const { frames } = recording;
 	// An offline feed is still that of a running net instance: its reader keeps following.
-	const canFollow = live !== undefined;
+	const canFollow = feed !== undefined;
 	const navigation = useNavigation(frames, canFollow, timer);
 	const { cursor, last, following, go } = navigation;
 	// The id of the selected node; the empty string while none is selected.
@@ -247,7 +248,7 @@ export function Viewer({
 	}
 	return (
 		<main className="viewer">
-			<Header title={recording.title} chip={chipOf(live, following, last - cursor)}>
+			<Header title={recording.title} chip={chipOf(feed, following, last - cursor)}>
 				{toolbar}
 				<ThemeToggle theme={theme} onNext={nextTheme} />
 			</Header>

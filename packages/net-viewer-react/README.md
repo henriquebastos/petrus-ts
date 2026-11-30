@@ -49,12 +49,13 @@ A key with Meta, with Ctrl alone, or Space or `l` with Alt, is left to the brows
 The viewer listens for its keys on the document, and only while it is mounted.
 Play steps forward on `timer` and stops at the last frame.
 
-With no `live` prop the chip reads `RECORDED` and the cursor starts at the first ingress, or at frame 0 without one.
-With `live`, `recording.frames` may be longer on a later render. The cursor is derived: while the reader follows,
+Every host passes `feed`. With `undefined`, a recording, the chip reads `RECORDED` and the cursor starts at the
+first ingress, or at frame 0 without one. With `"live"` or `"offline"`, `recording.frames` may be longer on a
+later render. The cursor is derived: while the reader follows,
 it is the last frame. A step back stops following and the chip reads `BEHIND n`.
-A step to the last frame, or "Go live", follows again. `live="offline"` shows `OFFLINE`.
+A step to the last frame, or "Go live", follows again. `feed="offline"` shows `OFFLINE`.
 A cursor past the end is shown at the last frame.
-A host that passes `live` and later none leaves the reader at the frame shown, and nothing plays.
+A host that passes a feed and later `undefined` leaves the reader at the frame shown, and nothing plays.
 
 Tests: `test/viewer.test.tsx` "a recording opens at its first ingress, wherever it is, and at frame 0 without one",
 "a live viewer follows the last frame as frames arrive, until the reader steps back",

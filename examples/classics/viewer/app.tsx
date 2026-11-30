@@ -40,6 +40,7 @@ export function App({ request, timer }: { readonly request: typeof fetch; readon
 				recording={load.recording}
 				layout={load.layout}
 				timer={timer}
+				feed={undefined}
 				toolbar={
 					<select
 						aria-label="Example net"

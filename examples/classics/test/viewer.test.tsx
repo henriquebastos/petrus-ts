@@ -71,6 +71,7 @@ test("navigates both history boundaries and preserves duplicate and changed toke
 				inscriptionPoints: {},
 			}}
 			timer={timer}
+			feed={undefined}
 		/>,
 	);
 	fireEvent.click(screen.getByRole("tab", { name: "Node" }));
