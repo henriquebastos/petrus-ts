@@ -34,7 +34,8 @@ export type ServedView = {
 	/**
 	 * Starts to follow the log of the net instance. The host calls it once, and only once that log has its first
 	 * entry: the time of that entry is part of the name of the instance, and a second call would leave the
-	 * follower of the first one running.
+	 * follower of the first one running. A log with no entry gives no name: the view reports it and follows
+	 * nothing, so its displays still learn that the host is starting.
 	 */
 	readonly observe: (observation: Observation) => Promise<void>;
 	readonly close: () => Promise<void>;
@@ -59,15 +60,18 @@ export async function openView(options: ViewOptions): Promise<ServedView> {
 		url: `http://127.0.0.1:${String(server.port)}/`,
 		note: feed.note,
 		observe: async ({ net, read, subscribe }) => {
-			const { log } = await read();
+			const first = (await read()).log[0];
+			if (first === undefined) {
+				options.report(new Error("The log of the net instance has no entry, so the view cannot name the instance"));
+				return;
+			}
 			// The feed's `emit` goes to the follower before the feed has the follower's snapshot. No message can come
 			// between the two: `followLog` reads for the first time in a microtask, and `setSnapshot` runs before that,
 			// in this same turn.
 			const follower = followLog({
 				net,
 				// A state keeps the time of its first entry over every run of the host, and another state has another.
-				// The log has an entry by now (see `observe`); for an empty log the name would end in `@undefined`.
-				instance: `${options.statePath}@${String(log[0]?.at)}`,
+				instance: `${options.statePath}@${String(first.at)}`,
 				title: basename(options.file),
 				source: `The running host of ${options.file}`,
 				read,
