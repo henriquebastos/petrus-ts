@@ -1,6 +1,6 @@
 import type { ReactElement } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { LiveView, NetLayout, Recording } from "@petrus/net-view-model";
+import type { LiveMessage, LiveView, NetLayout, Recording } from "@petrus/net-view-model";
 import { applyLive, emptyLiveView, readLiveMessage } from "@petrus/net-view-model";
 import { layoutNet } from "@petrus/net-layout";
 import type { ClockText, PlayTimer } from "@petrus/net-viewer-react";
@@ -18,15 +18,16 @@ export type LiveSource = (listener: {
 type Connection = "connecting" | "live" | "offline";
 
 /**
- * The view after the text of one message. A text that is no valid message is the page's own failure, and no
- * message of the host: the page holds it in the view as it holds a `failed` of the host, so that it is shown and
- * ended in the same way.
+ * The message of one text of the feed. A text that is no valid message is the page's own failure, and no message
+ * of the host: the page makes a `failed` of it, so that the view holds it, and a `recording` ends it, as for a
+ * failure of the host. Only the reading is caught: a throw of `applyLive` would be a bug, and is not shown as a
+ * failure of the feed.
  */
-function viewAfter(view: LiveView, data: string): LiveView | "resync" {
+function messageOf(data: string): LiveMessage {
 	try {
-		return applyLive(view, readLiveMessage(JSON.parse(data)));
+		return readLiveMessage(JSON.parse(data));
 	} catch (error) {
-		return applyLive(view, { type: "failed", message: String(error) });
+		return { type: "failed", message: String(error) };
 	}
 }
 
@@ -60,7 +61,7 @@ function useFeed(open: LiveSource): {
 	useEffect(() => {
 		return open({
 			message: (data) => {
-				const next = viewAfter(held.current, data);
+				const next = applyLive(held.current, messageOf(data));
 				if (next === "resync") {
 					reconnect();
 					return;
