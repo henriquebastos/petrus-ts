@@ -1,51 +1,56 @@
-# Broken net instances
+# 1 Faults and operator resolution
 
-The core rule:
+An enqueue that fails validation commits nothing. A coordinator whose settlement throws follows Durable's fault
+semantics. Its worker's terminal result remains stored, and its binding remains held. Petrus adds no retry loop.
 
-> A broken net instance is a bug that the runtime finds in a stored net instance or in its net. A commit with the
-> same input throws it again, so the runtime does not retry it: an enqueue rejects, and a handler task ends as
-> faulted. Its operation stays in flight.
+## 1a Fault boundaries
 
-## 1 Terms
+`BrokenNetInstance` identifies a stored marking that does not fit the net, a mismatched net or execution model,
+a missing start occurrence, or the 1,000-step transaction limit. Other errors can also fault native execution or
+coordination: an uncaught task error, malformed result, or throwing output arc.
 
-- A commit finds a **broken net instance** (`BrokenNetInstance` in `src/net-instance.ts`) when:
-  - the net does not become quiet in `stepLimit` (1,000) steps;
-  - the conversation holds an instance of another net;
-  - the stored marking does not fit the net (see `markingProblems`);
-  - a result names an operation that the log did not start.
-- Other throws are not broken net instances, and a handler task retries them after `retryDelayMs`: a handler's
-  throw, a transition with no handler, a result or a delay that does not fit, an arc that throws, and a
-  `StorageRequestError`. See section 3 of [handlers.md](handlers.md) and section 3 of [delays.md](delays.md).
-  Any other store failure fails the Durable Session, so the task stops with no report and no retry.
+A worker fault, orphan, or terminal outcome without a result produces no net output. An invalid declared result
+faults coordination rather than calling the worker again. Tests: `test/coordination.test.ts`
+"native %s results retain inputs without repeating execution",
+"stored malformed native result envelopes fault settlement and retain recoverable inputs".
+Test: `test/coordination.test.ts`
+"a worker fault aborts its live children and retains the binding until explicit resolution"
+checks that both children end aborted and the fault produces no output or automatic retry.
 
-## 2 Guarantees
+The start budget is not a fault. It pauses new starts and permits existing operations to settle.
+Raise its ceiling explicitly through `raiseStartLimit`; see [spec.md](spec.md).
 
-Paths are relative to this package.
+## 1b Resolution
 
-- An enqueue that finds a broken net instance rejects and commits nothing. Tests: `test/runtime.test.ts` "refuses a
-  net that can still fire after stepLimit steps, which is a bug in the net, and commits nothing", "refuses a
-  conversation that holds an instance of another net, which is a bug in the host", "refuses a stored marking that
-  does not fit the net, which is a bug in the store".
-- When the result's commit of a handler task finds a broken net instance, the task ends as faulted, with no retry.
-  Durable reports the error once, and `waitForIdle` returns. The commit records nothing, so the operation stays in
-  flight with its input tokens taken. Tests: `test/handlers.test.ts` "a net that does not become quiet after a
-  result ends the task faulted, reported once, and the operation stays in flight", "a stored log that names no
-  started operation ends the task faulted, reported once, with nothing committed", "an instance of another net
-  ends the task faulted, reported once, and the operation stays in flight", "a stored marking that does not fit
-  the net ends the task faulted, reported once, and the operation stays in flight".
-- The same holds for the commit of a delayed result in the `due` phase, and the handler does not run again.
-  Test: `test/delays.test.ts` "a broken net instance in the commit of a due result ends the task faulted, reported
-  once, with no new run of the handler".
-- An abort's commit ends its task as faulted on any throw. See section 3 of [aborts.md](aborts.md).
+`resolve(operationId, result, context)` supplies a declared result after the coordinator and worker are terminal.
+It refuses live coordination even when the worker already ended. It also refuses a live worker, a missing launch
+receipt, or inconsistent ownership. Pre-launch cancellation has an initialized empty receipt and needs no worker.
 
-The simulation gate runs the other-net case of the handler tests on a planted runtime whose task retries every
-throw (`fixtures/simulation/retry-every-throw-runtime.ts`). Its task reports the same bug after each retry delay
-and never ends.
+Resolution validates the result on every call, including duplicates. It admits the first valid result under the
+operation's reserved request id, fires output arcs, and allocates permitted downstream work in one transaction.
+Repeated or conflicting valid results return the first recorded ingress without new firings.
+Resolution preserves both tasks' original outcomes. A failed transaction changes neither the marking nor the budget.
 
-## 3 Limits
+Tests: `test/coordination.test.ts`
+"allocation creates one coordinator, launch creates one owned execution, and resolve refuses live coordination",
+"pre-launch cancellation creates no worker and requires an explicit result to release its binding",
+"a declared result in a native $status outcome settles once".
+Tests: `test/coordination.test.ts`
+"resolution rejects missing, foreign, mismatched and live workers without changing held inputs",
+"equal operation ids in different conversations resolve only their own binding",
+"a %s launch receipt cannot release inputs through scheduling or operator resolution";
+`test/recovery.test.ts`
+"resolve refuses a live coordinator after its worker committed a terminal result before a crash".
 
-- Nothing ends the operation of a faulted task. It stays in flight for ever, with its input tokens taken.
-- A fixed net or store does not resume a faulted task: `Harness.retryTask` does nothing for a task that has ended,
-  and `abort` returns `terminal`.
-- In the `run` phase, a net that does not become quiet for one handler result ends the task as faulted, also when
-  a new run of the handler could return another result.
+## 1c Repair and compatibility
+
+Repair the net or storage before supplying a result. Keep the operation's start occurrence, coordinator record,
+launch receipt, and worker record when one exists. An external edit to the instance must clear `stamp` in the same
+transaction so the cached marking cannot hide the edit.
+
+Use fresh development instances for this execution model. The instance records `native-v1`, and coordinator task
+names include that identity. Old-model instances are rejected, not migrated or silently reinterpreted.
+Test: `test/coordination.test.ts` "old execution models cannot reopen as native instances".
+
+Resolution does not restart tasks, undo external effects, or reconstruct missing ownership records.
+An operation id is scoped to its conversation. A host must include instance identity in external idempotency keys.

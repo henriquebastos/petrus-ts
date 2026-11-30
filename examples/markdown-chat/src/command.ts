@@ -104,8 +104,11 @@ export type CommandOptions = {
 	readonly logError: (line: string) => void;
 };
 
-/** How long the runtime waits before it runs a handler again that threw, such as `publish` on a file that keeps changing. */
+/** How long a task waits before it runs work again that threw, such as `publish` on a file that keeps changing. */
 const retryDelayMs = 2_000;
+
+/** The starts of transitions that one start of the host may make: about 2,000 turns, or 10,000 saves with no message. */
+const startLimit = 10_000;
 
 /** The arguments, when the command line is right and the models have its model. */
 function checked(options: CommandOptions): Result<Arguments, string> {
@@ -187,6 +190,7 @@ async function open(given: Arguments, state: string, options: CommandOptions): P
 		storage: await openNodeSqliteStorage(state),
 		models: options.models,
 		retryDelayMs,
+		startLimit,
 		bootId: options.bootId,
 		clock: options.clock,
 		setTimer: options.setTimer,

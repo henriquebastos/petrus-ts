@@ -5,6 +5,7 @@ import type { CommitPublication, Conversation, SessionEnd, Storage } from "@eare
 import { createRegistry, Harness, MemoryStorage, SessionFailed } from "@earendil-works/pi-durable";
 import type { PlaceId } from "@petrus/petri-net";
 import { definitionOrder } from "@petrus/petri-net";
+import type { NetInstance } from "@petrus/runtime";
 import { busyPlaceId, createRuntime } from "@petrus/runtime";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
@@ -68,6 +69,7 @@ const commitBudget = 200;
 
 /** One process of the host: a new Harness, the net instance in its root conversation, and the handlers over the file. */
 export type Process = {
+	readonly instance: NetInstance;
 	readonly conversation: Conversation;
 	/** Enqueues the first token of the cycle, as the host does at each start. */
 	readonly start: () => Promise<void>;
@@ -91,7 +93,7 @@ export type Desk = {
 	readonly history: () => readonly PlaceCounts[];
 	/** The storage commits that landed, over all processes. */
 	readonly commits: () => number;
-	/** The errors that the Harnesses reported, such as a handler's throw. */
+	/** The errors that the Harnesses reported, such as the throw of a transition's work. */
 	readonly reports: () => readonly unknown[];
 	/** The messages that the handlers gave to the host as not answered. */
 	readonly unanswered: () => readonly Unanswered[];
@@ -106,20 +108,30 @@ export function createDesk(): Desk {
 	const published: number[] = [];
 	const history: PlaceCounts[] = [];
 	let time = 0;
+	let opens = 0;
 	const clock = { now: () => time };
 	return {
 		open: async (file, model, crashAt = Number.POSITIVE_INFINITY) => {
 			const bound = Promise.withResolvers<Conversation>();
+			opens += 1;
 			const runtime = createRuntime({
 				name: "markdown-chat",
+				// Each process has its own runtime object.
+				nonce: `desk ${String(opens)}`,
 				net: markdownChat,
 				policy: definitionOrder,
 				clock,
-				handlers: markdownChatHandlers(file, durableAssistant(bound.promise), {
-					published: (n) => published.push(n),
-					unanswered: (message) => unanswered.push(message),
-				}),
-				retryDelayMs: 0,
+				executions: markdownChatHandlers(
+					file,
+					durableAssistant(bound.promise),
+					{
+						published: (n) => published.push(n),
+						unanswered: (message) => unanswered.push(message),
+					},
+					0,
+				),
+				// More starts than the storage takes commits, so the commit budget stops a cycle first.
+				startLimit: commitBudget,
 			});
 			const registry = createRegistry();
 			registry.install(runtime.extension);
@@ -146,6 +158,7 @@ export function createDesk(): Desk {
 			bound.resolve(conversation);
 			const instance = runtime.instance(harness, conversation.id);
 			return {
+				instance,
 				conversation,
 				fired: async () => {
 					const { log } = await instance.state(context);

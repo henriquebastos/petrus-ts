@@ -27,54 +27,10 @@ export type HandlerTransition<V extends string = string> = Omit<Transition<V>, "
 };
 
 /**
- * A result that counts `delayMs` after the occurrence that started the work, as the delay `@+delayMs` of a timed net.
- * Until then the operation stays in flight. The wait is a Durable sleep, so it survives a crash.
- */
-export type DelayedResult = { readonly delayMs: number; readonly result: HandlerResult };
-
-/**
- * What a handler gets besides the binding. `operationId` names this run of the work (see `Operation`). `signal`
- * aborts when the host aborts the operation or the Harness closes: the handler then stops its work, as the abort
- * waits until the run ends.
- */
-export type HandlerContext = { readonly operationId: string; readonly signal: Signal };
-
-/**
  * The standard `AbortSignal`. It is named through Chord's `Context`, because api-extractor cannot follow the global
  * type that `@types/node` declares.
  */
 export type Signal = NonNullable<Context["abortSignal"]>;
-
-/**
- * The variant that an aborted operation ends with. A handler transition that declares it gets the result
- * `{ variant: "aborted", value: null }` when the host aborts the operation, so its arcs can give the tokens back.
- */
-export const abortedVariant = "aborted";
-
-/** True when the handler transition declares the variant `aborted`, so its operations can be aborted. */
-export function declaresAborted(transition: HandlerTransition): boolean {
-	return Object.hasOwn(transition.variants, abortedVariant);
-}
-
-/**
- * Why the handler transitions break the handler rules: an `aborted` variant whose colour set does not hold `null`,
- * the value of an aborted result. An empty list means none does.
- */
-export function handlerProblems(transitions: readonly HandlerTransition[]): readonly string[] {
-	return transitions
-		.filter((transition) => transition.variants[abortedVariant]?.value.contains(null) === false)
-		.map((transition) => `${transition.id}: the colour set of the variant aborted must hold null`);
-}
-
-/**
- * A handler transition with the function that does its work outside the net. `run` returns an expected failure as a
- * variant, and a result that counts later as a delayed result. It throws only for a bug or an outage; then the
- * operation stays in flight and runs again.
- */
-export type Handler<V extends string = string> = {
-	readonly transition: HandlerTransition<V>;
-	readonly run: (binding: Binding<V>, context: HandlerContext) => Promise<HandlerResult | DelayedResult>;
-};
 
 /** The place that holds one token, the binding, for each run of the handler transition that has not ended. */
 export function busyPlaceId(transition: TransitionId): PlaceId {
@@ -110,6 +66,7 @@ export function withHandlers(net: Net, transitions: readonly HandlerTransition[]
 type Parts = { readonly places: readonly Place[]; readonly transitions: readonly Transition[] };
 
 function expand(handler: HandlerTransition): Parts {
+	const { variants, ...transition } = handler;
 	const busy: Place = {
 		id: busyPlaceId(handler.id),
 		colourSet: { name: `${handler.id} binding`, contains: (token) => isBindingOf(handler, token) },
@@ -119,13 +76,10 @@ function expand(handler: HandlerTransition): Parts {
 		colourSet: { name: `${handler.id} result`, contains: (token) => parseResult(handler, token) !== undefined },
 	};
 	const start: Transition = {
-		id: handler.id,
-		variables: handler.variables,
-		guard: handler.guard,
-		inputs: handler.inputs,
+		...transition,
 		outputs: [{ place: busy, expression: (binding) => [binding] }],
 	};
-	const ends = Object.entries(handler.variants).map(([name, variant]) => end(handler, name, variant, busy, result));
+	const ends = Object.entries(variants).map(([name, variant]) => end(handler, name, variant, busy, result));
 	return { places: [busy, result], transitions: [start, ...ends] };
 }
 
@@ -140,6 +94,7 @@ function end(
 		id: transitionId(`${handler.id}:${name}`),
 		variables: { busy: busy.colourSet, result: result.colourSet },
 		guard: ({ busy: started, result: ended }) => endsRun(handler, name, started, ended),
+		joinKeys: { busy: tokenKey, result: (token) => tokenKey(resultFields(token)?.binding ?? null) },
 		inputs: [
 			{ place: busy, variables: ["busy"] },
 			{ place: result, variables: ["result"] },
@@ -180,11 +135,15 @@ const resultKeys = tokenKey(["binding", "value", "variant"]);
 
 /** The three fields of a result token, not yet checked against the handler, or `undefined` when it has other keys. */
 function resultFields(token: Token): ResultFields | undefined {
-	return isRecord(token) && tokenKey(Object.keys(token).sort()) === resultKeys ? withNamedVariant(token) : undefined;
+	return hasResultKeys(token) ? withNamedVariant(token) : undefined;
 }
 
-function withNamedVariant(fields: Readonly<Record<string, Token>>): ResultFields | undefined {
-	const { binding = null, variant = null, value = null } = fields;
+function hasResultKeys(token: Token): token is Readonly<Record<"binding" | "value" | "variant", Token>> {
+	return isRecord(token) && tokenKey(Object.keys(token).sort()) === resultKeys;
+}
+
+function withNamedVariant(fields: Readonly<Record<"binding" | "value" | "variant", Token>>): ResultFields | undefined {
+	const { binding, variant, value } = fields;
 	return typeof variant === "string" ? { binding, variant, value } : undefined;
 }
 

@@ -43,7 +43,8 @@ Only `src/document.ts` knows the format. The host writes the markers.
 ## 2 The net
 
 `src/net.ts`. Places: `saves` (a token for each save), `idle` (the one token of the cycle), `messages` and
-`replies`. Its handler transitions run as Durable tasks ([handlers.md](../../packages/runtime/docs/handlers.md)):
+`replies`. Each handler transition runs a native Durable task, which runs its work again two seconds after a
+failure ([handlers.md](../../packages/runtime/docs/handlers.md)):
 
 - `read` takes a save and the token of the cycle, and reads the file. Variant `message` puts the message and its
   block number on `messages`; `nothing` gives the token back.
@@ -61,8 +62,8 @@ answered once and stays in the file, for any paragraphs written while answers ru
 - `src/net.ts` has two seams: `ChatFile` reads the text with a version and writes only while the file is at
   that version; `Assistant` asks a message under a request id.
 - `src/durable-assistant.ts` submits the message to a Durable conversation under the operation's id; Durable's
-  tasks do the agent's work. The conversation comes as a promise: a handler of `@petrus/runtime` gets no
-  conversation, and the runtime takes the handlers before the Harness opens.
+  tasks do the agent's work. The conversation comes as a promise: the runtime takes the executions before the
+  Harness opens.
 - `src/disk-file.ts`: the version is the text, and a write renames a temporary file over the file, so an editor
   never reads half a file.
 - `src/save-reporter.ts`: a change notice restarts the quiet time; its end enqueues one save, and one more after
@@ -75,11 +76,12 @@ answered once and stays in the file, for any paragraphs written while answers ru
   - Each start reads the file, and again a quiet time later, as the system's watch misses its first moment.
   - A change counts when it has the file's name, in any case and Unicode form, or no name. Test:
     `test/host.test.ts` "passes a change whose name differs from the file's only in case or in Unicode form".
-- `src/command.ts` gives the exit code; `src/main.ts` composes the parts.
+- `src/command.ts` gives the exit code.
 
 ## 4 Stops and crashes
 
-A handler can run again: `answer` finds its submission under the operation's id, and `publish` its block. So a stop loses no message and answers none twice:
+Work can run again: `answer` finds its submission under the operation's id, and `publish` its block. So a
+stop loses no message and answers none twice:
 
 - A stop of the storage at any commit. Test: `test/net.test.ts` "after a stop at any commit of one turn, a new
   Harness over the same storage leaves one block for the message and the message once in the transcript".
@@ -98,21 +100,21 @@ A handler can run again: `answer` finds its submission under the operation's id,
 - A model failure puts a note with the reason in the block, and the detail on the terminal. Test:
   `test/net.test.ts` "a model error gives its error text to the host, and the block holds only the note with the
   reason".
-- The exit code is 1 after a failed Harness, a failed close, a second Ctrl+C, a failed start (one
-  line), or a watch that broke: the host logs the error and closes, as it would see no save. Tests:
-  `test/command.test.ts` "is 1 when the host ended as failed"; `test/host.test.ts` "a watch that breaks is
-  logged and ends the host as failed, with exit code 1".
+- The exit code is 1 after a failed Harness, a failed close, a second Ctrl+C, a failed start (one line), or a
+  host that closed itself. It does so when its watch broke, and after 10,000 starts of
+  transitions in one run, about 2,000 turns; a new start goes on. Tests: `test/host.test.ts` "a watch that
+  breaks is logged and ends the host as failed, with exit code 1" and "a host that made the starts of one run
+  ends as failed, and a new start goes on".
 - A wrong command line, or a path that cannot be the chat file, prints one line and exits with 2. Test:
   `test/main.test.ts` "a directory as the chat file prints one line and no stack, and exits with 2".
 
 ## 5 Limits
 
-- Only one process may own a file's state; nothing prevents a second host.
+- Only one process may own a file's state; nothing prevents a second.
 - A save between the version check of a write and its rename is lost; no lock closes that window.
 - Load the file again in the editor after each block (Vim: `:set autoread`, then `:checktime`). An old buffer
-  written over a block asks its message again; Vim warns before such a write. Tests: `test/vim.test.ts` "a Vim
-  that loads the file again after each block has a chat of two turns" and "a Vim that writes an old buffer over
-  a block warns, and the message is asked again".
+  written over a block asks its message again; Vim warns before such a write. Test: `test/vim.test.ts` "a Vim
+  that loads the file again after each block has a chat of two turns".
 - The quiet time is the only sign that you finished: with an editor that saves by itself, a long pause sends
   what you typed so far. The read after a publish waits no quiet time.
 - A whole block pasted below a typed question becomes the last block: the question is never answered.
@@ -127,4 +129,4 @@ A handler can run again: `answer` finds its submission under the operation's id,
 - A chat file that is a symbolic link becomes a regular file at the first write; the target keeps the old text.
 - Each write replaces the file with a new one: on macOS its creation time and extended attributes are lost.
 - The state grows with every save, also one with no message: the runtime keeps the log of a net instance
-  (section 4 of [spec.md](../../packages/runtime/docs/spec.md)).
+  (section 1e of [spec.md](../../packages/runtime/docs/spec.md)).

@@ -82,10 +82,11 @@ async function otherNetIn(state: string): Promise<void> {
 	const clock = { now: () => 0 };
 	const runtime = createRuntime({
 		name: "other",
+		nonce: "other",
 		net: { places: [things], transitions: [] },
 		policy: definitionOrder,
 		clock,
-		retryDelayMs: 0,
+		startLimit: 1,
 	});
 	const registry = createRegistry();
 	registry.install(runtime.extension);

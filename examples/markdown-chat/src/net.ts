@@ -1,6 +1,9 @@
-import type { ColourSet, Marking, Net, Place, Token } from "@petrus/petri-net";
+import type { Task } from "@earendil-works/pi-durable";
+import { defineTask } from "@earendil-works/pi-durable";
+import type { ColourSet, Marking, Net, Place } from "@petrus/petri-net";
 import { placeId, transitionId } from "@petrus/petri-net";
-import type { Handler, HandlerTransition, Signal } from "@petrus/runtime";
+import type { Execution, ExecutionInput, HandlerResult, HandlerTransition, Signal } from "@petrus/runtime";
+import { execution } from "@petrus/runtime";
 import type { Static, TSchema } from "typebox";
 import { Type } from "typebox";
 import { Value } from "typebox/value";
@@ -145,20 +148,12 @@ export type Unanswered = {
 	readonly detail: string | undefined;
 };
 
-/** The token as a value of the schema. Its colour set has checked it, so another value is a bug in the net. */
-function valueOf<S extends TSchema>(schema: S, token: Token): Static<S> {
-	if (!Value.Check(schema, token)) {
-		throw new TypeError(`${JSON.stringify(token)} does not fit its colour set`);
-	}
-	return token;
-}
-
 /** The answer written for a message that got none, so the file shows the failure and the user can ask again. */
 function unansweredNote(reason: string): string {
 	return `The assistant did not answer this message (${reason}). Write the message again to ask again.`;
 }
 
-/** The user can save while `publish` works. Past this many changed files in a row the handler throws, and the runtime runs it again. */
+/** The user can save while `publish` works. Past this many changed files in a row the work throws, and its task runs it again later. */
 const publishAttempts = 3;
 
 /**
@@ -193,43 +188,92 @@ export type Notices = {
 	readonly unanswered: (unanswered: Unanswered) => void;
 };
 
-/** The handlers of the three transitions, over the chat file and the assistant. */
+/** The work of one operation outside the net: it gives the result, or throws for a bug or an outage. */
+type Work = (input: ExecutionInput, signal: Signal) => Promise<HandlerResult>;
+
+/** The result, when its value is in the colour set of its variant. The net would refuse another one for ever. */
+function fitting(transition: HandlerTransition, result: HandlerResult): HandlerResult {
+	if (transition.variants[result.variant]?.value.contains(result.value) !== true) {
+		throw new Error(`the result ${JSON.stringify(result)} of ${transition.id} does not fit the net`);
+	}
+	return result;
+}
+
+/**
+ * The native task of a transition. The runtime retries nothing, and work that ends with no result holds its
+ * tokens for ever. So the task ends only with a result that fits the net: after a throw, or a result that does not
+ * fit, it reports the error, sleeps `retryDelayMs` and runs the work again. After a crash Durable runs it again
+ * too, so the work runs at least once for one operation, and the seams make a second run harmless.
+ */
+function retrying(
+	transition: HandlerTransition,
+	retryDelayMs: number,
+	work: Work,
+): Task<ExecutionInput, { readonly phase: "run" }, HandlerResult, object> {
+	return defineTask<ExecutionInput, { readonly phase: "run" }, HandlerResult>({
+		name: `markdown-chat:${transition.id}`,
+		version: 1,
+		initial: () => ({ phase: "run" }),
+		phases: {
+			run: async ({ input }, runtime, context) => {
+				let result: HandlerResult;
+				try {
+					result = fitting(transition, await work(input, runtime.signal));
+				} catch (error) {
+					// A close or an abort stops the work: Durable ends this run of the task, and that is no failure.
+					if (runtime.signal.aborted) {
+						throw error;
+					}
+					runtime.report(error);
+					await runtime.sleepUntil(runtime.now() + retryDelayMs, { phase: "run" }, context);
+					return;
+				}
+				await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result } }), context);
+			},
+		},
+		// An abort gives no result, so the token of the cycle stays held. No part of this host aborts an operation.
+		abort: (_task, runtime, context) =>
+			runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+	});
+}
+
+/**
+ * The executions of the three transitions, over the chat file and the assistant. Each is a native Durable task
+ * that runs its work again `retryDelayMs` after a failure.
+ */
 export function markdownChatHandlers<Version>(
 	file: ChatFile<Version>,
 	assistant: Assistant,
 	notices: Notices,
-): readonly Handler[] {
-	const reader: Handler<"save" | "turn"> = {
-		transition: read,
-		run: async () => {
-			const { text } = await file.read();
-			const next = tail(text);
-			return next === ""
-				? { variant: "nothing", value: null }
-				: { variant: "message", value: { n: nextReplyNumber(text), text: next } };
-		},
+	retryDelayMs: number,
+): readonly Execution[] {
+	const reader: Work = async () => {
+		const { text } = await file.read();
+		const next = tail(text);
+		return next === ""
+			? { variant: "nothing", value: null }
+			: { variant: "message", value: { n: nextReplyNumber(text), text: next } };
 	};
-	const answerer: Handler<"message"> = {
-		transition: answer,
-		run: async (binding, { operationId, signal }) => {
-			const { n, text } = valueOf(Message, binding.message);
-			const end = await assistant.ask(text, operationId, signal);
-			if (end.status === "unanswered") {
-				notices.unanswered({ n, reason: end.reason, detail: end.detail });
-				return { variant: "unanswered", value: { n, question: text, answer: unansweredNote(end.reason) } };
-			}
-			return { variant: "answered", value: { n, question: text, answer: end.text } };
-		},
+	const answerer: Work = async (input, signal) => {
+		const { n, text } = Value.Parse(Message, input.binding.message);
+		// The id of the operation names the message: a second run of this work finds what the first one asked.
+		const end = await assistant.ask(text, input.id, signal);
+		if (end.status === "unanswered") {
+			notices.unanswered({ n, reason: end.reason, detail: end.detail });
+			return { variant: "unanswered", value: { n, question: text, answer: unansweredNote(end.reason) } };
+		}
+		return { variant: "answered", value: { n, question: text, answer: end.text } };
 	};
-	const publisher: Handler<"reply"> = {
-		transition: publish,
-		run: async (binding) => {
-			const written = valueOf(Reply, binding.reply);
-			if ((await publishReply(file, written)) === "written") {
-				notices.published(written.n);
-			}
-			return { variant: "published", value: null };
-		},
+	const publisher: Work = async (input) => {
+		const written = Value.Parse(Reply, input.binding.reply);
+		if ((await publishReply(file, written)) === "written") {
+			notices.published(written.n);
+		}
+		return { variant: "published", value: null };
 	};
-	return [reader, answerer, publisher];
+	return [
+		execution(read, retrying(read, retryDelayMs, reader)),
+		execution(answer, retrying(answer, retryDelayMs, answerer)),
+		execution(publish, retrying(publish, retryDelayMs, publisher)),
+	];
 }

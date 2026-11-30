@@ -28,7 +28,7 @@ function detailText(detail: JsonValue | undefined): string | undefined {
  * until Durable settles the submission; Durable's own tasks do the agent's work. A second call with the same
  * request id finds the same submission, so a message enters the transcript once.
  *
- * The conversation is a promise, because the runtime takes the handlers before the Harness opens, and the
+ * The conversation is a promise, because the runtime takes the executions before the Harness opens, and the
  * conversation exists only after. The host resolves it once it has the conversation; a call before that waits.
  */
 export function durableAssistant(conversation: Promise<AssistantConversation>): Assistant {

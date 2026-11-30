@@ -72,6 +72,7 @@ async function hostOver(
 		model: model.ref,
 		settleMs: 10,
 		retryDelayMs: 5,
+		startLimit: 100,
 		bootId: `boot${String(boots)}`,
 		clock: { now: () => Date.now() },
 		setTimer: processTimer,
@@ -94,11 +95,12 @@ async function cycleTokensIn(storage: Storage): Promise<number> {
 	const notices = { published: () => undefined, unanswered: () => undefined };
 	const runtime = createRuntime({
 		name: "markdown-chat",
+		nonce: "reader",
 		net: markdownChat,
 		policy: definitionOrder,
 		clock: { now: () => 0 },
-		handlers: markdownChatHandlers(memoryFile(), assistant, notices),
-		retryDelayMs: 0,
+		executions: markdownChatHandlers(memoryFile(), assistant, notices, 0),
+		startLimit: 0,
 	});
 	const registry = createRegistry();
 	registry.install(runtime.extension);
@@ -311,6 +313,27 @@ describe("openHost", () => {
 		await closed((await hostOver(storage, model)).host);
 		await closed((await hostOver(storage, model)).host);
 		expect(await cycleTokensIn(storage)).toBe(1);
+	});
+
+	test("a host that made the starts of one run ends as failed, and a new start goes on", async () => {
+		writeFileSync(file, "First?\n");
+		const storage = new DiskStorage();
+		const model = fauxModel();
+		// One turn takes four starts: read, answer, publish, and the read after the block. The next save, which the
+		// host reports a quiet time after its start, finds no start left.
+		const first = await hostOver(storage, model, { startLimit: 4 });
+		const paused = "the net made the 4 starts of transitions of one start of the host; start the host again to go on";
+		expect(await first.host.ended).toStrictEqual({ reason: "failed", error: new Error(paused) });
+		expect(first.logs.slice(1)).toStrictEqual([
+			"block 1 written",
+			`report start limit: ${paused}`,
+			`failed: ${paused}`,
+		]);
+		appendFileSync(file, "Second?\n");
+		const second = await hostOver(storage, model);
+		await until(() => second.logs.includes("block 2 written"), "block 2");
+		await closed(second.host);
+		expect(await askedIn(storage)).toStrictEqual(["First?", "Second?"]);
 	});
 
 	test("a storage that fails at a commit of the start makes openHost reject, at each of those commits", async () => {

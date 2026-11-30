@@ -10,6 +10,7 @@ import { createRuntime } from "@petrus/runtime";
 import type { Watch } from "./directory-watch.ts";
 import { createIfMissing, diskFile } from "./disk-file.ts";
 import { durableAssistant } from "./durable-assistant.ts";
+import type { Notices } from "./net.ts";
 import { initialMarking, markdownChat, markdownChatHandlers, saved } from "./net.ts";
 import type { SetTimer } from "./save-reporter.ts";
 import { createSaveReporter } from "./save-reporter.ts";
@@ -26,9 +27,14 @@ export type HostOptions = {
 	readonly model: { readonly provider: string; readonly modelId: string };
 	/** The quiet time after a change of the file before the host reports a save. */
 	readonly settleMs: number;
-	/** How long the runtime waits before it runs a handler again that threw. */
+	/** How long the task of a transition waits before it runs work again that threw. */
 	readonly retryDelayMs: number;
-	/** Names this start, so the request ids of its saves differ from those of every other start. */
+	/**
+	 * How many starts of transitions this start of the host may make: a turn takes four, a save with no message
+	 * one. It bounds a cycle that nobody watches. A new start of the host grants the number again.
+	 */
+	readonly startLimit: number;
+	/** Names this start: the request ids of its saves and its runtime differ from those of every other start. */
 	readonly bootId: string;
 	readonly clock: Clock;
 	readonly setTimer: SetTimer;
@@ -39,7 +45,8 @@ export type HostOptions = {
 
 /**
  * A running host. `ended` settles when the Harness has closed, and says how the host ended: `closed` after
- * `close`; `failed`, with the error, when the Harness failed, or when the watch broke and the host closed itself.
+ * `close`; `failed`, with the error, when the Harness failed, or when the host closed itself: its watch broke, or
+ * its net may start nothing more.
  */
 export type Host = { readonly close: () => Promise<void>; readonly ended: Promise<SessionEnd> };
 
@@ -51,7 +58,7 @@ function messageOf(error: unknown): string {
 
 type Log = {
 	readonly line: (text: string) => void;
-	/** A line about a failure. A handler that fails the same way at each run reports the same text: it is logged once. */
+	/** A line about a failure. Work that fails the same way at each run reports the same text: it is logged once. */
 	readonly report: (about: string, error: unknown) => void;
 };
 
@@ -87,20 +94,28 @@ async function openHarness(
 	log: Log,
 ): Promise<{ readonly harness: Harness; readonly instance: NetInstance }> {
 	const conversation = Promise.withResolvers<Conversation>();
+	const notices: Notices = {
+		published: (n) => {
+			log.line(`block ${String(n)} written`);
+		},
+		unanswered: ({ n, reason, detail }) => {
+			log.line(`message ${String(n)} not answered: ${[reason, detail].filter(Boolean).join(": ")}`);
+		},
+	};
 	const runtime = createRuntime({
 		name: "markdown-chat",
+		// The runtime keeps a cache under this name, which a new process must not take for its own.
+		nonce: options.bootId,
 		net: markdownChat,
 		policy: definitionOrder,
 		clock: options.clock,
-		handlers: markdownChatHandlers(diskFile(options.file), durableAssistant(conversation.promise), {
-			published: (n) => {
-				log.line(`block ${String(n)} written`);
-			},
-			unanswered: ({ n, reason, detail }) => {
-				log.line(`message ${String(n)} not answered: ${[reason, detail].filter(Boolean).join(": ")}`);
-			},
-		}),
-		retryDelayMs: options.retryDelayMs,
+		executions: markdownChatHandlers(
+			diskFile(options.file),
+			durableAssistant(conversation.promise),
+			notices,
+			options.retryDelayMs,
+		),
+		startLimit: options.startLimit,
 	});
 	const registry = createRegistry();
 	registry.install(runtime.extension);
@@ -139,6 +154,17 @@ async function retryParked(harness: Harness, log: Log): Promise<void> {
 }
 
 /**
+ * Lets this start of the host make `startLimit` starts of transitions. The runtime keeps the ceiling and the count
+ * of an instance over all starts of the host, so the ceiling goes up to the count plus the limit.
+ */
+async function grantStarts(instance: NetInstance, startLimit: number): Promise<void> {
+	const { ceiling, used } = await instance.budget(context);
+	if (ceiling < used + startLimit) {
+		await instance.raiseStartLimit(used + startLimit, context);
+	}
+}
+
+/**
  * Starts the host of one chat file. It creates a missing file, opens the Harness, gives the net its first token
  * (the request id `start` adds it once for a net instance), and reports one save, so every start reads the file.
  * Then each change of the file, after the quiet time, is one more save.
@@ -149,7 +175,13 @@ export async function openHost(options: HostOptions): Promise<Host> {
 	log.line(`chat ${options.file}, state ${options.state}, model ${provider}/${modelId}`);
 	await createIfMissing(options.file);
 	const { harness, instance } = await openHarness(options, log);
-	const enqueueSave = (requestId: string): Promise<unknown> => instance.enqueue({ requestId, tokens: saved }, context);
+	const enqueueSave = async (requestId: string): Promise<void> => {
+		await instance.enqueue({ requestId, tokens: saved }, context);
+		if ((await instance.budget(context)).paused) {
+			const made = `the net made the ${String(options.startLimit)} starts of transitions of one start of the host`;
+			fail("start limit", new Error(`${made}; start the host again to go on`));
+		}
+	};
 	const reporter = createSaveReporter({
 		bootId: options.bootId,
 		settleMs: options.settleMs,
@@ -185,10 +217,11 @@ export async function openHost(options: HostOptions): Promise<Host> {
 		log.line(how.reason === "closed" ? "closed" : `failed: ${messageOf(how.error)}`);
 		return how;
 	});
-	// A host whose watch broke would live on and see no save. So it closes, and ends as failed: a process that
-	// stops is noticed, and the next start reads the file. A close that already runs keeps its own end.
-	const onWatchError = (error: unknown): void => {
-		log.report("watch", error);
+	// A host whose watch broke would live on and see no save, and one whose net may start nothing more would see
+	// the saves and answer none. So it closes, and ends as failed: a process that stops is noticed, and the next
+	// start reads the file. A close that already runs keeps its own end.
+	const fail = (about: string, error: unknown): void => {
+		log.report(about, error);
 		if (!closing) {
 			broken = { error };
 			close().catch((failure: unknown) => {
@@ -197,9 +230,12 @@ export async function openHost(options: HostOptions): Promise<Host> {
 		}
 	};
 	try {
-		endWatch = options.watch(dirname(options.file), onChange, onWatchError);
+		endWatch = options.watch(dirname(options.file), onChange, (error) => {
+			fail("watch", error);
+		});
 		await retryParked(harness, log);
 		await instance.enqueue({ requestId: "start", tokens: initialMarking }, context);
+		await grantStarts(instance, options.startLimit);
 		await enqueueSave(`save:${options.bootId}:0`);
 		harness.resume();
 		// The system arms its watch a moment after it starts, and reports no change before that. So the start counts

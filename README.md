@@ -2,18 +2,18 @@
 
 Petrus runs coloured Petri nets as durable programs. Its aim is to coordinate outside work, such as AI agents and
 the services they call, as a net: each piece of work is a handler transition, and the log is one timeline of every
-change. A host adds tokens from outside under a request id. The
-commit that adds them steps the net until the selection policy picks nothing, and holds the new marking with the
-occurrences of its steps. It runs on Pi Durable (`@earendil-works/pi-durable`), the durable task and document
+change. A host adds tokens from outside under a request id. The admission commit reserves enabled bindings with
+coordinators. Owned native tasks execute the work, and terminal results release outputs in later commits.
+It runs on Pi Durable (`@earendil-works/pi-durable`), the durable task and document
 library of [Pi](https://github.com/earendil-works/pi). The [Python Petrus](https://github.com/henriquebastos/petrus)
 is a separate implementation; nothing is ported from it.
 
 ## Status
 
 Early, not released. `petri-net` has coloured nets, bindings with input arc expressions, Jensen steps and
-selection policies. `runtime` runs net instances on Pi Durable 1.4.0: enqueues under request ids, handler
-transitions as Durable tasks, delayed results, host aborts, and a faulted task when a stored instance is broken.
-The clock is a seam. Three examples run on it, with count budgets for scale. Every quality gate has a planted defect
+selection policies. `runtime` runs net instances on Pi Durable 1.4.0: request-id admission, owned native execution,
+task-defined cancellation and sleeps, terminal result settlement, and a durable authored-start budget.
+The clock is a seam. Examples run on it, with count budgets for scale. Every quality gate has a planted defect
 in `fixtures/` and a test in `test/gates/` that shows the gate still fails on it.
 
 Known limits are in the "Limits" sections of the package docs. The open work and the design proposals are the
@@ -21,10 +21,14 @@ Known limits are in the "Limits" sections of the package docs. The open work and
 
 ## Packages
 
-| Package             | Role                                                    | May import                     | Docs                                                                            |
+| Package | Role | May import | Docs |
 | ------------------- | ------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------- |
-| `@petrus/petri-net` | A coloured Petri net: places, bindings, firing. Pure.   | nothing                        | [README](packages/petri-net/README.md), [spec](packages/petri-net/docs/spec.md) |
-| `@petrus/runtime`   | Net instances on Pi Durable: enqueues, steps, handlers. | `petri-net`, Pi Durable, Chord | [README](packages/runtime/README.md), [spec](packages/runtime/docs/spec.md)     |
+| `@petrus/petri-net` | A coloured Petri net: places, bindings, firing. Pure. | nothing | [README](packages/petri-net/README.md), [spec](packages/petri-net/docs/spec.md) |
+| `@petrus/runtime` | Net instances on Pi Durable: enqueues, steps, handlers. | `petri-net`, Pi Durable, Chord | [README](packages/runtime/README.md), [spec](packages/runtime/docs/spec.md) |
+| `@petrus/net-view-model` | Display data, net projection, marking inspection. | `petri-net`, TypeBox | [README](packages/net-view-model/README.md) |
+| `@petrus/net-layout` | Automatic node placement and arc routes. | `net-view-model` types, ELK | [README](packages/net-layout/README.md) |
+| `@petrus/runtime-replay` | Runtime log replay through Petrus firing. | `petri-net`, `net-view-model`, `runtime` types | [README](packages/runtime-replay/README.md) |
+| `@petrus/net-viewer-react` | Canvas, inspector, replay controls. | `net-view-model`, React, React Flow | [README](packages/net-viewer-react/README.md) |
 
 `examples/comment-replies` is a host app on these packages: GitHub webhook deliveries in, request ids, Durable's
 JSONL storage. See its [README](examples/comment-replies/README.md). `examples/classics` runs nets from the
@@ -32,6 +36,9 @@ literature with handler transitions and checks each net's invariant at every com
 [README](examples/classics/README.md). `examples/markdown-chat` is a chat with an assistant in one Markdown file:
 a net whose handler transitions read the file, ask a Durable conversation and write the answer back. See its
 [README](examples/markdown-chat/README.md).
+The [PR review demo](examples/pr-review/README.md) adopts new commits during a scripted review and skips revisions
+superseded before selection. Its recordings use the same viewer as the classical nets. Its `petrus review` command
+monitors one GitHub pull request with that net and, when asked, publishes the reviews.
 An example imports packages only through their root, and no package imports an example.
 
 The layer rules in `.dependency-cruiser.cjs` also name the packages above these:
@@ -67,10 +74,12 @@ so the audit skips those parts.
 `pnpm periodic` runs StrykerJS on `packages/petri-net/src` and `packages/runtime/src`. It fails below a
 mutation score of 100: each surviving mutant needs a test, or a reasoned Stryker disable comment when it is equivalent.
 It keeps an incremental file in `reports/mutation/`, which git ignores. A full run, as on a fresh clone and its
-first push, takes about 30 minutes; a later run tests only the mutants that a change affects.
+first push, takes about 30 to 50 minutes; a later run tests only the mutants that a change affects, in about a minute.
+In an orb, `.agents/setup` keeps that file current in the project snapshot, 10 minutes of Stryker per setup at most.
 
 `pnpm install` installs the Husky hooks in `.husky/`. `pre-commit` runs `pnpm feedback`. `pre-push` runs
-`pnpm inspect` on the commits the push sends, then `pnpm periodic`.
+`pnpm inspect` on the commits the push sends, then `pnpm periodic`. It skips `periodic` when those commits change
+no package and no Stryker, Vitest, TypeScript or dependency file (`scripts/mutation-inputs.ts`).
 
 ## TypeScript versions
 

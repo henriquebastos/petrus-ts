@@ -2,8 +2,8 @@ import { fc, test } from "@fast-check/vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, describe, expect } from "vitest";
 import { nextReplyNumber, tail } from "../src/document.ts";
-import type { Assistant, ChatFile } from "../src/net.ts";
-import { answer, idle, markdownChatHandlers } from "../src/net.ts";
+import type { ChatFile } from "../src/net.ts";
+import { answer, idle, messages } from "../src/net.ts";
 import type { Desk, PlaceCounts, Process } from "./desk.ts";
 import { context, createDesk, cyclePlaces, isPlantedCrash } from "./desk.ts";
 import type { FauxModel } from "./faux-model.ts";
@@ -91,13 +91,24 @@ function savedAfterReads(
 }
 
 /**
- * The time for the property of the chat. Its 100 runs open about 140 Harnesses and make about 2,200 storage
- * commits. That takes 0.3 to 0.5 s alone and 1.0 to 1.4 s in the whole suite with coverage. In the coverage run
- * inside the Fallow gate, while the other gate tests load the machine, it took 1.2 to 5.9 s over 30 runs, and 2 of
- * them passed Vitest's default of 5 s. The time is the work of the Harness: four fifths go to running the tasks,
- * and nothing waits on a clock. Fewer runs or smaller cases would test less, so the property gets the time.
+ * The time for the property of the chat. Its 100 runs take about 0.45 s alone and 1.1 to 1.2 s in the whole suite
+ * with coverage. In the coverage run inside the Fallow gate, while the other gate tests load the machine, they
+ * took 1.3 to 3.8 s over 10 runs: too close to Vitest's default of 5 s, which a slower run would pass. The time is
+ * the work of the Harness, and nothing waits on a clock. Fewer runs or smaller cases would test less, so the
+ * property gets the time.
  */
 const propertyTimeoutMs = 30_000;
+
+/** Waits until the tasks of an operation that got an abort have ended: a later abort then says `terminal`. */
+async function aborted(process: Process, operationId: string): Promise<void> {
+	for (let turns = 0; turns < 500; turns += 1) {
+		if ((await process.instance.abort(operationId, context)) === "terminal") {
+			return;
+		}
+		await new Promise((resolve) => setImmediate(resolve));
+	}
+	throw new Error(`the tasks of ${operationId} did not end after its abort`);
+}
 
 describe("markdown chat", () => {
 	afterEach(() => {
@@ -477,11 +488,54 @@ describe("markdown chat", () => {
 		});
 		await hosted(desk, edited, model, (process) => save(process, "1"));
 		expect(atRemoval).toStrictEqual([{ asked: 0, writes: 0, reports: 2 }]);
-		// The runtime refuses the result, reports it, and runs `read` again: the number after the last one fits no token.
+		// The task of `read` refuses the result, reports it, and runs again later: the number after the last one fits no token.
 		const refusals = desk.reports().map((report) => String(report).includes('"n":1000000000000000'));
 		expect(refusals).toStrictEqual([true, true, true]);
 		expect(file.text()).toBe(lines("First?", "", ...block(1, answerTo("First?")), "", ""));
 		expect(model.requests()).toStrictEqual([["First?"]]);
+		expect(desk.history().at(-1)).toStrictEqual(resting);
+	});
+
+	test("an abort of the operation of answer ends its task with no result, so the token of the cycle stays held", async () => {
+		const desk = newDesk();
+		const file = memoryFile("First?\n");
+		const model = fauxModel();
+		const requested = Promise.withResolvers<undefined>();
+		const release = Promise.withResolvers<undefined>();
+		model.respond(async (asked) => {
+			requested.resolve(undefined);
+			await release.promise;
+			return fauxAssistantMessage(answerTo(asked.at(-1) ?? ""));
+		});
+		await hosted(desk, file, model, async (process) => {
+			await process.saved("1");
+			// This wait only makes the tasks run: it gives up while the model holds the request.
+			const running = process.settle().catch(() => undefined);
+			await requested.promise;
+			const inFlight = await process.instance.inFlight(context);
+			expect(inFlight.map(({ transition }) => transition)).toStrictEqual([answer.id]);
+			const id = inFlight[0]?.id ?? "";
+			expect(await process.instance.abort(id, context)).toBe("marked");
+			await aborted(process, id);
+			// The model answers after that, and its answer goes nowhere.
+			release.resolve(undefined);
+			await running;
+			await process.settle();
+			expect(await process.instance.inFlight(context)).toStrictEqual(inFlight);
+		});
+		expect(placeOfToken(desk.history().at(-1))).toBe("answer:busy");
+		expect(file.writes()).toBe(0);
+	});
+
+	test("the net refuses a message that does not fit its colour set, so the work of answer never gets one", async () => {
+		const desk = newDesk();
+		const model = fauxModel();
+		await hosted(desk, memoryFile(), model, async (process) => {
+			const misfit = { requestId: "misfit", tokens: { [messages.id]: ["First?"] } };
+			await expect(process.instance.enqueue(misfit, context)).rejects.toThrow("invalid batch misfit");
+			await process.settle();
+		});
+		expect(model.requests()).toStrictEqual([]);
 		expect(desk.history().at(-1)).toStrictEqual(resting);
 	});
 
@@ -519,18 +573,4 @@ describe("markdown chat", () => {
 		},
 		propertyTimeoutMs,
 	);
-});
-
-describe("markdownChatHandlers", () => {
-	test("a handler throws for a token that does not fit its colour set, which is a bug in the net", async () => {
-		const assistant: Assistant = { ask: () => Promise.resolve({ status: "answered", text: "One." }) };
-		const answerer = markdownChatHandlers(memoryFile(), assistant, {
-			published: () => undefined,
-			unanswered: () => undefined,
-		}).find((handler) => handler.transition.id === answer.id);
-		const signal = new AbortController().signal;
-		await expect(answerer?.run({ message: "First?" }, { operationId: "answer/1", signal })).rejects.toThrow(
-			new TypeError('"First?" does not fit its colour set'),
-		);
-	});
 });

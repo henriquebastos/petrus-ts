@@ -15,10 +15,20 @@ type Budget = { readonly maxFiles: number; readonly forbid: readonly RegExp[] };
 /** Budgets are the current graph sizes. Raise one on purpose, in the same change that grows the graph. */
 const budgets: Readonly<Record<string, Budget>> = {
 	"packages/petri-net/src/index.ts": {
-		maxFiles: 9,
+		// The indexed engine adds six value modules beside the unchanged pure oracle.
+		maxFiles: 15,
 		forbid: [/^node:/, /node_modules\//, /^packages\/(?!petri-net\/)/],
 	},
-	"packages/runtime/src/index.ts": { maxFiles: 20, forbid: [/^node:/] },
+	// Native coordination replaces operation-run; execution and the pure adapter add two value modules.
+	"packages/runtime/src/index.ts": { maxFiles: 30, forbid: [/^node:/] },
+	// Display roots reach the six indexed-engine modules through the public petri-net root.
+	"packages/net-view-model/src/index.ts": { maxFiles: 19, forbid: [/^node:/, /^packages\/runtime\//] },
+	"packages/net-layout/src/index.ts": { maxFiles: 2, forbid: [/^node:/, /^packages\/runtime\//] },
+	"packages/runtime-replay/src/index.ts": { maxFiles: 21, forbid: [/^node:/, /^packages\/runtime\//] },
+	"packages/net-viewer-react/src/index.ts": {
+		maxFiles: 24,
+		forbid: [/^node:/, /^packages\/(runtime|runtime-replay|net-layout)\//],
+	},
 };
 
 const cruiseOutput = Type.Object({

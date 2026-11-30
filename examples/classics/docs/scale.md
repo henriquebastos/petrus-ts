@@ -20,6 +20,39 @@ factor. The log is the runtime's, so its length is exact.
   commits(2N) <= 2 commits(N) + 10, for both nets".
 - The largest storage write grows at most linearly. Test: `test/scale.test.ts` "the largest storage write grows
   at most linearly: largest(2N) <= 2 largest(N) + 1,000 bytes, for both nets".
-- The final log has one entry for the first batch, three for each meal, and for each order eight, or ten when it
-  is cancelled. Test: `test/scale.test.ts` "the final log has 3N + 1 entries for N philosophers, and 8N + 2
-  ceil(N / 3) + 1 for N orders".
+- Every authored firing has a start, result ingress, and end. Pure `Split` and `Ship` now follow that lifecycle too.
+  The final log has one batch entry, three entries per meal, and twelve entries per order.
+  Test: `test/scale.test.ts` "the final log has 3N + 1 entries for N philosophers, and 12N + 1 for N orders".
+- The same formulas hold for generated N from 2 to 30, including all three remainders modulo 3.
+  Test: `test/scale.test.ts` "the log-length formulas hold for generated sizes from 2 to 30".
+
+## Work per net commit
+
+`test/scale.ts` wraps the net's guards and handler guards with counters. `test/token-key-counter.ts` counts
+actual `tokenKey` calls through V8's precise coverage API. The tokens are primitive strings, so getter-based
+counters would change their values or miss them. This measurement does not replace any package function.
+The counters reset at each net-document publication, not at Durable's unrelated storage commits.
+The first commit admits all N cases and is excluded from the work budgets.
+Hash capture runs separately: `state()` validates busy tokens and calls guards, so those observer calls must not enter the budget.
+
+The target is constant maximum work per later commit between N = 20 and N = 40, with small additive slack.
+Each net has its own assertion. The indexed engine and runtime cache meet both budgets.
+
+- Guard calls: maximum(2N) <= maximum(N) + 4. Test: `test/scale.test.ts`
+  "guard calls per commit after the first stay constant from N to 2N: %s".
+- Token-key calls: maximum(2N) <= maximum(N) + 16. Test: `test/scale.test.ts`
+  "token-key calls per commit after the first stay constant from N to 2N: %s".
+- Counter checks reject missing measurements. Test: `test/scale.test.ts`
+  "the per-commit counters observe guards and token keys for both nets".
+
+## State equality
+
+Run `pnpm scale:state` (`scripts/check-scale-state.ts`) from the repository root. It replays the expanded runtime net
+at N = 100 and N = 300 and checks each committed marking and log prefix. The observer also checks that its state read
+matches the net-document publication. Intermediate occurrence frames are not separate committed snapshots.
+The command reports native task counts and storage commit counts. Timing runs do not capture states.
+
+`test/scale-state-baseline.json` holds the hashes from revision `88e246b25fdde1f485eca0178085af980b36558d`.
+Those synchronous runs had 101 and 301 philosopher commits, and 235 and 701 order commits.
+The file remains historical evidence. Native scheduling changes traces, so new hashes do not replace it.
+The script rejects `--record`. This integration makes no latency claim.
