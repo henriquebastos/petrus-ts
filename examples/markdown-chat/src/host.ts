@@ -11,6 +11,7 @@ import { createRuntime } from "@petrus/runtime";
 import type { Watch } from "./directory-watch.ts";
 import { createIfMissing, diskFile } from "./disk-file.ts";
 import { durableAssistant } from "./durable-assistant.ts";
+import { messageOf } from "./error-message.ts";
 import type { Notices } from "./net.ts";
 import { initialMarking, markdownChatPlaces, markdownChatExecutions, oneSave } from "./net.ts";
 import type { SetTimer } from "./save-reporter.ts";
@@ -78,10 +79,6 @@ export type HostOptions = {
 export type Host = { readonly close: () => Promise<void>; readonly ended: Promise<SessionEnd> };
 
 const context: Context = BACKGROUND_CONTEXT;
-
-function messageOf(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
 
 type Log = {
 	readonly line: (text: string) => void;

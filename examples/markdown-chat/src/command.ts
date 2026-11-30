@@ -7,6 +7,7 @@ import { err, ok } from "@petrus/petri-net";
 import type { Clock } from "@petrus/runtime";
 import { watchDirectory } from "./directory-watch.ts";
 import { createIfMissing } from "./disk-file.ts";
+import { messageOf } from "./error-message.ts";
 import type { Host } from "./host.ts";
 import { openHost } from "./host.ts";
 import type { ServedView } from "./served-view.ts";
@@ -198,10 +199,6 @@ export function exitCode(
 			},
 		);
 	return Promise.race([ended, closed, stop.second.then(() => 1)]);
-}
-
-function messageOf(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 /**
