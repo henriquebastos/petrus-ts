@@ -52,9 +52,11 @@ With `live`, `recording.frames` may be longer on a later render. The cursor is d
 it is the last frame. A step back stops following and the chip reads `BEHIND n`.
 A step to the last frame, or "Go live", follows again. `live="offline"` shows `OFFLINE`.
 A cursor past the end is shown at the last frame.
+A host that passes `live` and later none leaves the reader at the frame shown, and nothing plays.
 
 Tests: `test/viewer.test.tsx` "a live viewer follows the last frame as frames arrive, until the reader steps back",
 "Go live and a step to the last frame both follow again",
+"a host that withdraws live leaves the reader at the frame shown, and nothing plays",
 "the keys step, jump, play and go live, and a focused form control keeps its keys",
 "a bracket key acts with Alt, and with Ctrl and Alt; Meta, Ctrl alone, and Alt with another key do not act",
 "a focused text field or text area keeps its keys, Space too",

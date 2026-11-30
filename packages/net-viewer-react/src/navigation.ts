@@ -8,7 +8,8 @@ const playInterval = 650;
 
 /**
  * What the reader of the page last asked for, as the hook stores it; the cursor that the page shows is derived
- * from it. With `following`, the cursor of a running net instance is the last frame, whatever `cursor` holds.
+ * from it. With `following`, the cursor of a running net instance is the last frame, and `settle` keeps `cursor`
+ * there, so a host that ends the run leaves the reader at the frame shown.
  * The stored state of a recording may say `following` too, after it reached the end, and there it means nothing.
  */
 type CursorState = { readonly cursor: number; readonly following: boolean; readonly playing: boolean };
@@ -43,10 +44,19 @@ function start(last: number, canFollow: boolean): CursorState {
 }
 
 /** A reader who reaches the last frame, or asks for one past it, follows the last frame, and a play ends there. */
-function settle(state: CursorState, last: number): CursorState {
+function arrive(state: CursorState, last: number): CursorState {
 	if (state.cursor < last) return state;
 	if (state.following && !state.playing) return state;
 	return { cursor: last, following: true, playing: false };
+}
+
+/**
+ * A reader who follows a running net instance is at the last frame, also after frames arrived or went. Any other
+ * reader stays where they are until they arrive at the last frame.
+ */
+function settle(state: CursorState, last: number, canFollow: boolean): CursorState {
+	if (!canFollow || !state.following) return arrive(state, last);
+	return state.cursor === last ? state : { ...state, cursor: last };
 }
 
 /**
@@ -100,12 +110,14 @@ function stepForward(state: CursorState): CursorState {
  */
 export function useNavigation(last: number, canFollow: boolean, timer: PlayTimer): Navigation {
 	const [stored, setStored] = useState(() => start(last, canFollow));
-	const settled = settle(stored, last);
+	const settled = settle(stored, last, canFollow);
 	// Set during render: React renders again at once with the settled state, and `settle` returns a settled
 	// state as it is, so that render sets nothing.
 	if (settled !== stored) setStored(settled);
 	const following = canFollow && settled.following;
-	const cursor = following ? last : Math.min(settled.cursor, last);
+	// The settled cursor of a reader who follows is the last frame. That of another reader may be past it, after
+	// the frames became fewer.
+	const cursor = Math.min(settled.cursor, last);
 	const step = useCallback(() => {
 		setStored(stepForward);
 	}, []);

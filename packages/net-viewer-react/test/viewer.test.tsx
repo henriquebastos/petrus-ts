@@ -81,6 +81,30 @@ test("Go live and a step to the last frame both follow again", () => {
 	expect(screen.getByText("LIVE")).toBeDefined();
 });
 
+test("a host that withdraws live leaves the reader at the frame shown, and nothing plays", () => {
+	const clock = manualTimer();
+	const page = (count: number, live?: "live"): ReactElement => (
+		<Viewer recording={recordingOf(count)} layout={layout} timer={clock.timer} live={live} />
+	);
+	const { rerender } = render(page(2, "live"));
+	rerender(page(5, "live"));
+	expect(position()).toBe("4 / 4");
+	// The bar is mounted anew for each travel, which is what plays its flash again.
+	const bar = node("transition:produce").querySelector('[data-flash="true"]');
+	expect(bar).not.toBeNull();
+	rerender(page(5));
+	expect(screen.getByText("RECORDED")).toBeDefined();
+	expect(position()).toBe("4 / 4");
+	expect(clock.intervals()).toStrictEqual([]);
+	expect(node("transition:produce").querySelector('[data-flash="true"]')).toBe(bar);
+	// A reader who was behind stays behind, at the same frame.
+	cleanup();
+	const behind = render(page(5, "live"));
+	press("[");
+	behind.rerender(page(5));
+	expect(position()).toBe("3 / 4");
+});
+
 test("a recorded viewer starts at the first ingress, does not follow, and offers no Go live", () => {
 	const { rerender } = render(viewer(3));
 	expect(screen.getByText("RECORDED")).toBeDefined();
