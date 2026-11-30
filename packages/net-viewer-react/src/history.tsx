@@ -33,6 +33,19 @@ function Deltas({
 	);
 }
 
+const derivedChange = "Marking change (derived)";
+
+/**
+ * What a card's change says in the accessible name of the card: that it is derived, then the kind and the deltas
+ * that the card shows. An `aria-label` takes the place of the content of its element in that name, so the label
+ * repeats the content.
+ */
+function changeLabel(kind: ViewFrame["kind"], removed: ViewMarking, added: ViewMarking): string {
+	const deltas = (marking: ViewMarking, sign: string): readonly string[] =>
+		Object.entries(marking).map(([place, tokens]) => `${place} ${sign}${String(tokens.length)}`);
+	return `${derivedChange}: ${[kind, ...deltas(removed, "−"), ...deltas(added, "+")].join(", ")}`;
+}
+
 function EnabledPills({ enabled }: { readonly enabled: ViewFrame["enabled"] }): ReactElement | null {
 	const transitions = [...new Set(enabled.map(({ transition }) => transition))];
 	if (transitions.length === 0) return null;
@@ -81,7 +94,7 @@ const HistoryCard = memo(function HistoryCard({
 					<span className="card-label">{frame.label}</span>
 					<span className="card-time">{frame.at === null ? "" : clock(frame.at)}</span>
 				</span>
-				<span className="card-change">
+				<span className="card-change" title={derivedChange} aria-label={changeLabel(frame.kind, removed, added)}>
 					<span className="card-kind">{frame.kind}</span>
 					<Deltas marking={removed} sign="−" side="removed" />
 					<Deltas marking={added} sign="+" side="added" />

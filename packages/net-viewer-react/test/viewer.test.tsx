@@ -236,6 +236,23 @@ test("the step inspector shows an occurrence's binding and its removed and added
 	expect(step.getByText("Marking change: removed / added (derived)")).toBeDefined();
 	expect(step.getByRole("group", { name: "Removed tokens" }).textContent).toBe('Removedorders−1"o1"free−1"slot"');
 	expect(step.getByRole("group", { name: "Added tokens" }).textContent).toBe(
+test("a history card says that its marking change is derived, in a title and in its accessible name", () => {
+	render(viewer(5));
+	const history = within(screen.getByRole("list", { name: "Run history" }));
+	const cards = history.getAllByRole("button");
+	expect(cards.map((card) => card.querySelector(".card-change")?.getAttribute("title"))).toStrictEqual(
+		cards.map(() => "Marking change (derived)"),
+	);
+	// The name of a card keeps the kind and the deltas that the card shows.
+	const named = (name: RegExp): readonly Element[] => history.queryAllByRole("button", { name });
+	expect(named(/Marking change \(derived\): occurrence, orders −1, free −1, busy \+1/)).toStrictEqual([
+		cards[2],
+		cards[3],
+	]);
+	expect(named(/Marking change \(derived\): ingress, orders \+5, free \+2/)).toStrictEqual([cards[1]]);
+	expect(named(/Marking change \(derived\): initial$/)).toStrictEqual([cards[0]]);
+});
+
 		'Addedbusy+1{"slot":"slot","order":"o1"}',
 	);
 	expect(step.getByRole("region", { name: "Enabled bindings at this step" }).textContent).toBe(
