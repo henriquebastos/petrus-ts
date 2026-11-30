@@ -24,13 +24,14 @@ Tests: `../../examples/classics/test/recording.test.ts`
 The host gives the executable net, an `instance` name, a `read` of the committed state, and a `subscribe` that
 wakes the follower after each commit. A wake only marks the log as changed, so a host may call it inside its
 commit. The read runs later, one at a time. Wakes during a read give one more read.
-A read replays only the entries it has not seen and emits one `frames` message. An unchanged log emits nothing.
+A read replays only the entries after the checked ones and emits one `frames` message. An unchanged log emits nothing.
 `snapshot` is what a display gets first.
 
 The follower emits no frame that it could not check. After each read it compares the replayed marking with the
 committed one, as multisets per place. A difference, a replay that throws, or a read that rejects emits `failed`
 once and calls `report`. A difference appears when the net's code changed between two starts of its host.
-The next read that agrees emits a whole `recording`. The follower never throws into the host.
+The follower keeps nothing of such a read: the next read replays again from the last one that agreed, and
+emits a whole `recording` when it agrees. The follower never throws into the host.
 After `stop`, a read that still runs emits nothing and reports nothing, also when it rejects.
 It uses no timer and no clock. It keeps every frame in memory, with no bound, and each read costs what the
 host's `read` costs. One read may add any number of entries, as the first read of a long log does.
@@ -38,7 +39,8 @@ host's `read` costs. One read may add any number of entries, as the first read o
 Tests: `test/follow.test.ts`
 "a wake reads nothing itself: the read runs after it has returned, one at a time, and wakes during a read give one more read",
 "a read whose log is as long as the one already seen emits nothing, and a longer log emits only its new frames",
-"a replayed marking that differs from the committed one emits failed once, reports it, and emits no frames; the next read that agrees emits a whole recording"
+"a replayed marking that differs from the committed one emits failed once, reports it, and emits no frames; the next read that agrees emits a whole recording",
+"after a read that disagrees, a later read that agrees emits a whole recording whose frames are the replay of the log as it then is",
 "a throw of the host's emit or report does not end the following",
 "stop ends the subscription, and a read that runs then emits nothing",
 "a read that rejects after stop emits no failure and reports nothing"

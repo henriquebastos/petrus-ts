@@ -3,7 +3,7 @@ import { tokenKey } from "@petrus/petri-net";
 import type { LiveMessage, Recording, ViewFrame, ViewMarking } from "@petrus/net-view-model";
 import { projectNet } from "@petrus/net-view-model";
 import type { NetInstanceState } from "@petrus/runtime";
-import { replay, replayEntry } from "./replay.ts";
+import { replay, replayFrom } from "./replay.ts";
 
 /** What a follower needs of the host of a running net instance. */
 export type FollowOptions = {
@@ -53,34 +53,40 @@ function viewMarking(marking: Marking): ViewMarking {
 }
 
 /**
+ * The replay of a log that a read has checked. `frames` are those of `replay` for that log, so one more than its
+ * entries, and `marking` is the replayed marking after the last. At that read it was the committed marking,
+ * `committed`, as multisets.
+ */
+type CheckedReplay = {
+	readonly frames: readonly ViewFrame[];
+	readonly marking: Marking;
+	readonly committed: ViewMarking;
+};
+
+/**
  * Follows the log of a running net instance. Each wake asks for one read of the committed state; reads run one at
  * a time, after the wake has returned, and wakes during a read give one more read. A read replays only the log
- * entries that no read before it has replayed, and emits their frames when the replayed marking is the
- * committed one.
+ * entries after the ones that a read before it has checked, and emits their frames when the replayed marking is
+ * the committed one.
  *
- * It emits no frame that it could not check: a frame reaches a display only from a read whose replay ended at
- * the committed marking. The one frame that no read checks is the first: until a read has agreed, `snapshot`
- * gives the recording of an empty log, which is the frame of the empty marking with an empty committed marking.
+ * It emits no frame that it could not check, and it keeps none: a frame is kept, and reaches a display, only
+ * from a read whose replay ended at the committed marking. The one frame that no read checks is the first: until
+ * a read has agreed, `snapshot` gives the recording of an empty log, which is the frame of the empty marking
+ * with an empty committed marking.
  *
  * When a read rejects, the replay throws, or the replayed marking differs from the committed one (as after an
- * edit of the net's code between two starts of its host), it emits `failed` once and reports the error. The
- * next read that agrees emits a whole recording. After a read that rejected, that is the next read that
- * succeeds. A replay that threw throws again at the same entry, and a replay that differed goes on from its own
- * marking and agrees only if later entries bring it to the committed one: as a rule those two failures last
- * until the host starts again. Nothing it does throws into the host, and it leaves no rejection unhandled.
+ * edit of the net's code between two starts of its host), it emits `failed` once and reports the error. It
+ * keeps nothing of that read: the next read replays again from the last one that agreed, and when it agrees it
+ * emits a whole recording. After a read that rejected, that is the next read that succeeds. A replay that threw
+ * throws again at the same entry, and one that differed differs again, while the log and the net stay as they
+ * are: as a rule those two failures last until the host starts again. Nothing it does throws into the host, and
+ * it leaves no rejection unhandled.
  */
 export function followLog(options: FollowOptions): Follower {
 	const { net } = options;
 	const graph = projectNet(net);
-	// What `replay` gives for an empty log: the frame of the empty marking.
-	const frames: ViewFrame[] = [...replay(net, [])];
-	let marking: Marking = {};
-	/**
-	 * The number of entries of the log that are replayed: one less than `frames.length`, whose first frame no entry
-	 * made.
-	 */
-	let replayedEntries = 0;
-	let committed: ViewMarking = {};
+	// Replaced only by a read that agreed. Until one has, it is the replay of an empty log, which no read checked.
+	let checked: CheckedReplay = { frames: replay(net, []), marking: {}, committed: {} };
 	let failed: string | null = null;
 	let pending = false;
 	let reading = false;
@@ -102,8 +108,8 @@ export function followLog(options: FollowOptions): Follower {
 			title: options.title,
 			source: options.source,
 			...graph,
-			frames: [...frames],
-			committedMarking: committed,
+			frames: checked.frames,
+			committedMarking: checked.committed,
 		};
 	}
 
@@ -114,24 +120,23 @@ export function followLog(options: FollowOptions): Follower {
 	}
 
 	/**
-	 * Replays the entries after the ones replayed, and keeps their frames. A throw of the replay leaves the frames
-	 * and the marking as they were. A marking that differs from the committed one is no throw of the replay:
-	 * `replayRead` finds it after this has kept the frames and the marking, and they stay.
+	 * The checked replay after one read of the committed state: the entries after the checked ones, replayed from
+	 * the checked marking. It throws when the read cannot be checked or does not agree, and `checked` then stays.
 	 */
-	function advance(state: NetInstanceState): readonly ViewFrame[] {
-		if (state.log.length < replayedEntries) throw new Error("The log is shorter than the part already replayed");
-		let next = marking;
-		const added = state.log.slice(replayedEntries).map((entry) => {
-			const replayed = replayEntry(net, next, entry);
-			next = replayed.marking;
-			return replayed.frame;
-		});
-		// One push for each frame: a call that takes them all as arguments throws a `RangeError` when one read
-		// adds more than about a hundred thousand.
-		for (const frame of added) frames.push(frame);
-		marking = next;
-		replayedEntries = state.log.length;
-		return added;
+	function checkedAfter(state: NetInstanceState): CheckedReplay {
+		// The first frame is of no entry.
+		const entries = checked.frames.length - 1;
+		if (state.log.length < entries) throw new Error("The log is shorter than the part already replayed");
+		const added = replayFrom(net, checked.marking, state.log.slice(entries));
+		if (multisetKey(added.marking) !== multisetKey(state.marking)) {
+			throw new Error("Replay differs from the committed marking");
+		}
+		// `concat` and no call that takes the frames as arguments: one read may add more than a call takes.
+		return {
+			frames: checked.frames.concat(added.frames),
+			marking: added.marking,
+			committed: viewMarking(state.marking),
+		};
 	}
 
 	/** A read that ends after `stop` is no failure: its host is closing, and nobody follows. */
@@ -157,22 +162,18 @@ export function followLog(options: FollowOptions): Follower {
 	}
 
 	/** The frames that a read added, for displays that hold the ones before `from`. Nothing when it added none. */
-	function framesMessage(from: number, added: readonly ViewFrame[]): LiveMessage | undefined {
-		return added.length === 0 ? undefined : { type: "frames", from, frames: added, committedMarking: committed };
+	function framesMessage(from: number): LiveMessage | undefined {
+		const added = checked.frames.slice(from);
+		return added.length === 0
+			? undefined
+			: { type: "frames", from, frames: added, committedMarking: checked.committed };
 	}
 
 	/** Replays what one read of the committed state adds to the log, checks it, and emits it. */
 	function replayRead(state: NetInstanceState): void {
-		const from = frames.length;
-		const added = advance(state);
-		if (multisetKey(marking) !== multisetKey(state.marking)) {
-			// `advance` has kept the frames of this read, and they are not checked. No display gets them now: the
-			// caller turns this throw into `failed`, and while that is set `snapshot` gives the failure and no
-			// `frames` message is made. They go out only in the whole recording of a later read that agrees.
-			throw new Error("Replay differs from the committed marking");
-		}
-		committed = viewMarking(state.marking);
-		const update = failed === null ? framesMessage(from, added) : recover();
+		const from = checked.frames.length;
+		checked = checkedAfter(state);
+		const update = failed === null ? framesMessage(from) : recover();
 		if (update !== undefined) {
 			safely(() => {
 				options.emit(update);

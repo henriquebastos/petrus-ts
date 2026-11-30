@@ -247,6 +247,28 @@ describe("followLog", () => {
 	});
 
 	test.each([
+		["another entry in the place of one of that read", [...log.slice(0, 1), ingress("second", ["c"]), worked("a")]],
+		["other entries after the ones that agreed", log],
+		["fewer entries than that read", log.slice(0, 1)],
+	])(
+		"after a read that disagrees, a later read that agrees emits a whole recording whose frames are the replay of the log as it then is: %s",
+		async (_case, later) => {
+			const host = fakeHost(committed(log.slice(0, 1)));
+			await flush();
+			// A read that is not to be trusted: its marking is not the one of its log, and no later log has its second entry.
+			host.commit({ marking: {}, log: [...log.slice(0, 1), ingress("other", ["c"])] });
+			await flush();
+			expect(host.emitted.slice(1)).toStrictEqual([
+				{ type: "failed", message: "Replay differs from the committed marking" },
+			]);
+			host.commit(committed(later));
+			await flush();
+			expect(host.emitted.slice(2)).toStrictEqual([recordingOf(later)]);
+			expect(host.follower.snapshot()).toStrictEqual(recordingOf(later));
+		},
+	);
+
+	test.each([
 		[
 			"a read that rejects",
 			(host: ReturnType<typeof fakeHost>): void => {

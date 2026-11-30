@@ -26,16 +26,27 @@ export function replayEntry(net: Net, before: Marking, entry: LogEntry): Replaye
 	};
 }
 
-/** Replays the runtime log with Petrus. Intermediate frames are not committed snapshots. */
-export function replay(net: Net, log: readonly LogEntry[]): readonly ViewFrame[] {
-	let marking: Marking = {};
-	const frames: ViewFrame[] = [inspectMarking(net, marking)];
-	for (const entry of log) {
+/**
+ * Replays the entries from the marking before them: the marking after the last entry, and one frame for each
+ * entry. It throws where `replayEntry` throws.
+ */
+export function replayFrom(
+	net: Net,
+	before: Marking,
+	entries: readonly LogEntry[],
+): { readonly marking: Marking; readonly frames: readonly ViewFrame[] } {
+	let marking = before;
+	const frames = entries.map((entry) => {
 		const next = replayEntry(net, marking, entry);
 		marking = next.marking;
-		frames.push(next.frame);
-	}
-	return frames;
+		return next.frame;
+	});
+	return { marking, frames };
+}
+
+/** Replays the runtime log with Petrus. Intermediate frames are not committed snapshots. */
+export function replay(net: Net, log: readonly LogEntry[]): readonly ViewFrame[] {
+	return [inspectMarking(net, {}), ...replayFrom(net, {}, log).frames];
 }
 
 function applyEntry(net: Net, marking: Marking, entry: LogEntry): Marking {
