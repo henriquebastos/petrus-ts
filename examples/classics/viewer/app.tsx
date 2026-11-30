@@ -41,6 +41,7 @@ export function App({ request, timer }: { readonly request: typeof fetch; readon
 				layout={load.layout}
 				timer={timer}
 				feed={undefined}
+				clock={undefined}
 				toolbar={
 					<select
 						aria-label="Example net"

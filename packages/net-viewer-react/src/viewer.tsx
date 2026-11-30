@@ -174,7 +174,7 @@ function keyActions(
 
 /**
  * The notes and the clock of the rail. A host that passes no notes gets an empty log, which says so, and one that
- * passes no clock gets logical ticks.
+ * passes `undefined` for its clock gets logical ticks.
  */
 function notesAndClock(
 	notes: readonly ViewNote[] | undefined,
@@ -199,7 +199,7 @@ function firedSince(frames: readonly ViewFrame[], { pulse, since, cursor }: Navi
  * `"offline"`: `recording.frames` may then grow between renders, and the reader follows the last frame until
  * they move back. The host mounts a new viewer, by `key`, when the instance or the topology changes: the canvas
  * takes the nodes once, at its mount. A new `layout` of the same topology needs no new mount: the nodes move to
- * its positions. `clock` writes the `at` of a frame or a note; without it the reading is a logical tick,
+ * its positions. `clock` writes the `at` of a frame or a note; with `undefined` the reading is a logical tick,
  * `t<at>`. A host whose clock counts milliseconds passes one that gives a time of day, and keeps it the same
  * function between renders.
  */
@@ -219,7 +219,7 @@ export function Viewer({
 	// `Feed`, spelled out: the API report prints the type of a prop, and `Feed` is not a public name.
 	readonly feed: "live" | "offline" | undefined;
 	readonly notes?: readonly ViewNote[] | undefined;
-	readonly clock?: ClockText | undefined;
+	readonly clock: ClockText | undefined;
 }): ReactElement {
 	const { frames } = recording;
 	// An offline feed is still that of a running net instance: its reader keeps following.

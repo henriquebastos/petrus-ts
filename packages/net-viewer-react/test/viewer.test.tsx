@@ -18,7 +18,9 @@ afterEach(() => {
 const idle = manualTimer().timer;
 
 function viewer(count: number, feed?: "live" | "offline", notes?: readonly ViewNote[]): ReactElement {
-	return <Viewer recording={recordingOf(count)} layout={layout} timer={idle} feed={feed} notes={notes} />;
+	return (
+		<Viewer recording={recordingOf(count)} layout={layout} timer={idle} feed={feed} clock={undefined} notes={notes} />
+	);
 }
 
 function position(): string | undefined {
@@ -84,7 +86,7 @@ test("Go live and a step to the last frame both follow again", () => {
 test("a host that withdraws live leaves the reader at the frame shown, and nothing plays", () => {
 	const clock = manualTimer();
 	const page = (count: number, feed?: "live"): ReactElement => (
-		<Viewer recording={recordingOf(count)} layout={layout} timer={clock.timer} feed={feed} />
+		<Viewer recording={recordingOf(count)} layout={layout} timer={clock.timer} feed={feed} clock={undefined} />
 	);
 	const { rerender } = render(page(2, "live"));
 	rerender(page(5, "live"));
@@ -122,7 +124,7 @@ test("a recording opens at its first ingress, wherever it is, and at frame 0 wit
 	// The frames of the fixture by index: 0 is initial, 1 and 4 are ingresses, 2 and 3 are occurrences.
 	const opensAt = (indexes: readonly number[], feed?: "live"): string | undefined => {
 		const recording = { ...recordingOf(0), frames: indexes.flatMap((index) => frames[index] ?? []) };
-		render(<Viewer recording={recording} layout={layout} timer={idle} feed={feed} />);
+		render(<Viewer recording={recording} layout={layout} timer={idle} feed={feed} clock={undefined} />);
 		const shown = position();
 		cleanup();
 		return shown;
@@ -161,6 +163,7 @@ test("the keys step, jump, play and go live, and a focused form control keeps it
 			layout={layout}
 			timer={clock.timer}
 			feed="live"
+			clock={undefined}
 			toolbar={<select aria-label="Host choice" />}
 		/>,
 	);
@@ -225,7 +228,16 @@ test("a focused text field or text area keeps its keys, Space too", () => {
 			<textarea aria-label="Host note" />
 		</>
 	);
-	render(<Viewer recording={recordingOf(5)} layout={layout} timer={clock.timer} feed={undefined} toolbar={fields} />);
+	render(
+		<Viewer
+			recording={recordingOf(5)}
+			layout={layout}
+			timer={clock.timer}
+			feed={undefined}
+			clock={undefined}
+			toolbar={fields}
+		/>,
+	);
 	for (const field of [screen.getByLabelText("Host text"), screen.getByLabelText("Host note")]) {
 		press("]", field);
 		press("}", field);
@@ -238,7 +250,7 @@ test("a focused text field or text area keeps its keys, Space too", () => {
 
 test("a focused summary keeps Space, and a disabled button does not", () => {
 	const clock = manualTimer();
-	render(<Viewer recording={recordingOf(5)} layout={layout} timer={clock.timer} feed={undefined} />);
+	render(<Viewer recording={recordingOf(5)} layout={layout} timer={clock.timer} feed={undefined} clock={undefined} />);
 	press("}");
 	const summary = screen.getByRole("group", { name: "Added tokens" }).querySelector("summary");
 	// Space opens and closes the fold of a long token value. `fireEvent` gives true for an event that no listener
@@ -280,7 +292,7 @@ test("frames that arrive while the reader is behind do not replay the travel of 
 
 test("play steps forward on the injected timer and stops at the last frame", () => {
 	const clock = manualTimer();
-	render(<Viewer recording={recordingOf(4)} layout={layout} timer={clock.timer} feed={undefined} />);
+	render(<Viewer recording={recordingOf(4)} layout={layout} timer={clock.timer} feed={undefined} clock={undefined} />);
 	fireEvent.click(screen.getByRole("button", { name: "Play" }));
 	expect(clock.intervals()).toStrictEqual([650]);
 	act(clock.tick);
@@ -426,7 +438,14 @@ test("the history cards, the LOG and the step inspector write a time as a logica
 		within(screen.getByRole("region", { name: "Step inspector" })).getByText("Time").nextElementSibling?.textContent,
 	];
 	const { unmount } = render(
-		<Viewer recording={recordingOf(3)} layout={layout} timer={idle} feed={undefined} notes={notes} />,
+		<Viewer
+			recording={recordingOf(3)}
+			layout={layout}
+			timer={idle}
+			feed={undefined}
+			clock={undefined}
+			notes={notes}
+		/>,
 	);
 	press("]");
 	expect(times()).toStrictEqual(["t1", "t1"]);
@@ -504,7 +523,7 @@ test("a new layout under the same key moves the nodes to its positions", () => {
 	const corner = (id: string): string | undefined =>
 		document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)?.style.transform;
 	const page = (given: NetLayout): ReactElement => (
-		<Viewer recording={recordingOf(5)} layout={given} timer={idle} feed={undefined} />
+		<Viewer recording={recordingOf(5)} layout={given} timer={idle} feed={undefined} clock={undefined} />
 	);
 	const { rerender } = render(page(layout));
 	// jsdom writes a translation without its zero.

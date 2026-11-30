@@ -72,6 +72,7 @@ test("navigates both history boundaries and preserves duplicate and changed toke
 			}}
 			timer={timer}
 			feed={undefined}
+			clock={undefined}
 		/>,
 	);
 	fireEvent.click(screen.getByRole("tab", { name: "Node" }));

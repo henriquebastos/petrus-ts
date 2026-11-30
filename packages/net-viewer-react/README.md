@@ -7,9 +7,10 @@ then a tape of ticks, a transport row, and a status line. Its optional toolbar s
 
 The host supplies layout. This package has no ELK, runtime replay, or Durable dependency.
 The host also supplies `timer`, the interval that play uses, so the package never reads a clock.
-The optional `clock` writes the `at` of a frame or a note in the history cards, the LOG and the step inspector.
-Without it a time is a logical tick, `t<at>`. A host whose clock counts milliseconds passes one that gives a time
-of day, as `../../examples/markdown-chat/viewer/main.tsx` does, and keeps it the same function between renders.
+Every host passes `clock`, which writes the `at` of a frame or a note in the history cards, the LOG and the step
+inspector. With `undefined` a time is a logical tick, `t<at>`. A host whose clock counts milliseconds passes one
+that gives a time of day, as `../../examples/markdown-chat/viewer/main.tsx` does, and keeps it the same function
+between renders.
 Test: `test/viewer.test.tsx`
 "the history cards, the LOG and the step inspector write a time as a logical tick, or as the host's clock says".
 Mount a new viewer with a different React key when the instance, the recording, or the topology changes.

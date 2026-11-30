@@ -46,7 +46,7 @@ export function Viewer(input: {
     readonly toolbar?: ReactNode;
     readonly feed: "live" | "offline" | undefined;
     readonly notes?: readonly ViewNote[] | undefined;
-    readonly clock?: ClockText | undefined;
+    readonly clock: ClockText | undefined;
 }): ReactElement;
 
 // @public
