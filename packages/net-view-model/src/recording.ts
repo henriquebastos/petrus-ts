@@ -11,15 +11,21 @@ const node = Type.Object({
 });
 const arc = Type.Object({ id: Type.String(), source: Type.String(), target: Type.String(), label: Type.String() });
 const marking = Type.Record(Type.String(), Type.Array(Type.Unknown()));
-const enabledBinding = Type.Object({ transition: Type.String(), binding: Type.Record(Type.String(), Type.Unknown()) });
-const frame = Type.Object({
-	kind: Type.Union([Type.Literal("initial"), Type.Literal("ingress"), Type.Literal("occurrence")]),
+const binding = Type.Record(Type.String(), Type.Unknown());
+/** The binding of a frame that no occurrence made: an object without a key. */
+const noBinding = Type.Record(Type.String(), Type.Never());
+/** What a frame of every kind holds. */
+const frameState = {
 	label: Type.String(),
-	at: Type.Union([Type.Number(), Type.Null()]),
-	binding: Type.Record(Type.String(), Type.Unknown()),
 	marking,
-	enabled: Type.Array(enabledBinding),
-});
+	enabled: Type.Array(Type.Object({ transition: Type.String(), binding })),
+};
+/** By kind, as `ViewFrame` says: only an entry of the log has a time, and only an occurrence has a binding. */
+const frame = Type.Union([
+	Type.Object({ kind: Type.Literal("initial"), at: Type.Null(), binding: noBinding, ...frameState }),
+	Type.Object({ kind: Type.Literal("ingress"), at: Type.Number(), binding: noBinding, ...frameState }),
+	Type.Object({ kind: Type.Literal("occurrence"), at: Type.Number(), binding, ...frameState }),
+]);
 
 const recording = Type.Object({
 	format: Type.Literal("petrus-recording-1"),

@@ -16,18 +16,26 @@ const marking: fc.Arbitrary<ViewMarking> = fc.dictionary(
 	fc.array(token, { maxLength: 3 }),
 	plain,
 );
-const frame: fc.Arbitrary<ViewFrame> = fc.record(
-	{
-		kind: fc.constantFrom<ViewFrame["kind"]>("ingress", "occurrence"),
-		label: fc.constantFrom("save:1", "read", "read:nothing"),
-		at: fc.nat({ max: 9 }),
-		binding: fc.dictionary(fc.constantFrom("save", "turn"), token, plain),
-		marking,
-		enabled: fc.array(fc.record({ transition: fc.constant("read"), binding: fc.constant({}) }, plain), {
-			maxLength: 2,
-		}),
-	},
-	plain,
+/** The fields that a frame of an entry of the log has, whatever its kind. */
+const entryFields = {
+	label: fc.constantFrom("save:1", "read", "read:nothing"),
+	at: fc.nat({ max: 9 }),
+	marking,
+	enabled: fc.array(fc.record({ transition: fc.constant("read"), binding: fc.constant({}) }, plain), {
+		maxLength: 2,
+	}),
+};
+/** A frame of an entry of the log. Only an occurrence has a binding that holds values. */
+const frame: fc.Arbitrary<ViewFrame> = fc.oneof(
+	fc.record({ kind: fc.constant<"ingress">("ingress"), binding: fc.constant({}), ...entryFields }, plain),
+	fc.record(
+		{
+			kind: fc.constant<"occurrence">("occurrence"),
+			binding: fc.dictionary(fc.constantFrom("save", "turn"), token, plain),
+			...entryFields,
+		},
+		plain,
+	),
 );
 const initial: ViewFrame = {
 	kind: "initial",

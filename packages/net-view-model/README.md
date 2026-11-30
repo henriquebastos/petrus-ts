@@ -8,6 +8,8 @@ Place IDs and transition IDs have separate prefixes. Parallel arcs keep separate
 
 `Recording` contains topology and one or more display frames. A static net needs one initial frame.
 `readRecording` validates the shape of untrusted data with TypeBox. It does not verify execution history.
+It refuses a frame whose time or binding is not that of its kind: the initial frame has no time, an ingress and
+an occurrence have one, and only an occurrence has a binding that holds values. `readLiveMessage` refuses the same.
 The host must create topology from a valid net and provide JSON-compatible tokens for serialized recordings.
 Guards and arc expressions remain in Petrus. They are not display strings that the viewer can execute.
 
@@ -50,5 +52,8 @@ Test: `test/marking-change.test.ts`
 "before minus removed plus added is after, and no place has an equal token on both sides".
 
 Tests: `test/model.test.ts` "displays an empty net and treats prototype names as token keys".
+`test/recording.test.ts`
+"a frame whose time and binding are those of its kind is read, in a recording and in a live message" and
+"a frame whose time or binding is not that of its kind is refused, in a recording and in a live message".
 `../../examples/classics/test/recording.test.ts` "projection preserves parallel arcs and separates place IDs from transition IDs".
 `test/marking-change.test.ts` "before minus removed plus added is after, and no place has an equal token on both sides".
