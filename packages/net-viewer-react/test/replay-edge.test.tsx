@@ -40,6 +40,7 @@ test.each([
 								{ x: 90, y: 20 },
 								{ x: 170, y: 80 },
 							],
+							labelPosition: undefined,
 						}}
 					/>
 				</svg>
@@ -67,7 +68,7 @@ test.each([
 						targetY={80}
 						sourcePosition={Position.Right}
 						targetPosition={Position.Left}
-						data={{ pulse: 0, firedId: null, route: [] }}
+						data={{ pulse: 0, firedId: null, route: [], labelPosition: undefined }}
 					/>
 				</svg>
 			</ReactFlowProvider>,
@@ -102,7 +103,7 @@ test("a route with a repeated point or a single segment still gives a finite pat
 						targetY={0}
 						sourcePosition={Position.Right}
 						targetPosition={Position.Left}
-						data={{ pulse: 0, firedId: null, route }}
+						data={{ pulse: 0, firedId: null, route, labelPosition: undefined }}
 					/>
 				</svg>
 			</ReactFlowProvider>,

@@ -7,8 +7,10 @@ type ArcData = {
 	readonly pulse: number;
 	/** The id of the transition that fired in the last forward step, or null after a jump. */
 	readonly firedId: string | null;
+	/** The points of the layout's route, and none for an arc that the layout does not route. */
 	readonly route: readonly Point[];
-	readonly labelPosition?: Point | undefined;
+	/** The centre of the inscription in the layout, or `undefined` when the layout places none. */
+	readonly labelPosition: Point | undefined;
 };
 type ReplayArc = Edge<ArcData> & { readonly data: ArcData };
 type Role = "input" | "output";
