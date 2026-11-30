@@ -120,6 +120,15 @@ async function otherNetIn(state: string): Promise<void> {
 	await harness.close(context);
 }
 
+/** Leaves a state at the path whose root conversation holds an entry of the kind of a note that holds no note. */
+async function unfitNoteIn(state: string): Promise<void> {
+	const storage = await openNodeSqliteStorage(state);
+	const harness = await Harness.open(storage, { models: createModels(), registry: createRegistry() }, context);
+	const root = await harness.root(context);
+	await root.commit((tx) => tx.appendEntry(root.id, { kind: "petrus.markdown-chat.note", data: "no note" }), context);
+	await harness.close(context);
+}
+
 describe("exitCode", () => {
 	/** A host that a test ends, the stop signals that a test sends, and what the command printed. */
 	function fakes(close: () => Promise<void> = () => Promise.resolve()): {
@@ -470,7 +479,7 @@ describe("runCommand", () => {
 		await expect(fetch(display.url)).rejects.toThrow();
 	});
 
-	test("a second start with --view gives a display the same instance, with the log of the first start", async () => {
+	test("a second start with --view gives a display the same instance, with the log and the lines of the first start", async () => {
 		builtApp();
 		writeFileSync(file, "First?\n");
 		const first = command([file, "--model", "<faux>", "--settle-ms", "10", "--view", "0"]);
@@ -478,12 +487,43 @@ describe("runCommand", () => {
 		await until(() => before.labels().at(-1) === "read:nothing", "the frames of the turn");
 		first.stop();
 		await first.code;
+		await before.events.ended;
 		const second = command([file, "--model", "<faux>", "--settle-ms", "10", "--view", "0"]);
 		const after = await displayOf(second);
 		await until(() => after.labels().length > before.labels().length, "the frames of the second start");
 		expect(after.view().instance).toBe(before.view().instance);
 		expect(after.labels().slice(0, before.labels().length)).toStrictEqual(before.labels());
-		expect(after.texts()).not.toContain("block 1 written");
+		// The first start stored its lines until its Harness began to close: all but `closed`.
+		const stored = before.view().notes.slice(0, -1);
+		expect(stored.map(({ text }) => text)).toStrictEqual([
+			`view ${before.url}`,
+			first.logs[1],
+			"block 1 written",
+			"closing; a second signal exits at once",
+		]);
+		await until(() => after.texts().length >= stored.length + 2, "the lines of both starts");
+		expect(after.view().notes.slice(0, stored.length)).toStrictEqual(stored);
+		expect(after.texts().slice(stored.length, stored.length + 2)).toStrictEqual([
+			`view ${after.url}`,
+			second.logs[1],
+		]);
+		expect(second.errors).toStrictEqual([]);
+	});
+
+	test("--view reports a stored note that does not fit as an error, and shows the lines that do", async () => {
+		builtApp();
+		await unfitNoteIn(statePath(file));
+		const running = command([file, "--model", "<faux>", "--settle-ms", "10", "--view", "0"]);
+		const display = await displayOf(running);
+		await until(() => display.texts().length >= 2, "the lines of the start");
+		running.stop();
+		expect(await running.code).toBe(0);
+		expect(running.errors).toHaveLength(1);
+		expect(running.errors[0]).toMatch(
+			/^report note: Entry \d+ of the kind petrus\.markdown-chat\.note holds no note$/,
+		);
+		expect(display.texts().slice(0, 2)).toStrictEqual([`view ${display.url}`, running.logs[1]]);
+		expect(running.logs).not.toContain(running.errors[0]);
 	});
 
 	test("a model that the models do not have ends with 2", async () => {

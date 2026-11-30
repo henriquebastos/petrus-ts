@@ -8,7 +8,7 @@ import type { Clock } from "@petrus/runtime";
 import { watchDirectory } from "./directory-watch.ts";
 import { createIfMissing } from "./disk-file.ts";
 import { messageOf } from "./error-message.ts";
-import type { Host } from "./host.ts";
+import type { Host, HostNotes } from "./host.ts";
 import { openHost } from "./host.ts";
 import type { ServedView } from "./served-view.ts";
 import { openView } from "./served-view.ts";
@@ -221,9 +221,20 @@ async function createChatFile(file: string): Promise<Result<undefined, string>> 
 }
 
 /**
+ * What the host keeps the notes of the view with. A note that is not stored, and a stored one that cannot be read,
+ * is one line of `logError`: a line of `log` would be a note itself.
+ */
+function notesOf(view: ServedView, options: CommandOptions): HostNotes {
+	const failed = (error: unknown): void => {
+		options.logError(`report note: ${messageOf(error)}`);
+	};
+	return { restore: view.restoreNotes, failed };
+}
+
+/**
  * The host of the chat file, over the SQLite state next to it and the watch of the system. A host that fails to
  * start closes the storage: with its Harness, or by itself when it fails before a Harness exists. With a view, the
- * host hands it the net instance.
+ * host hands it the net instance, and keeps its notes.
  */
 async function openChatHost(
 	given: Arguments,
@@ -246,6 +257,7 @@ async function openChatHost(
 		watch: watchDirectory,
 		log: options.log,
 		observe: view?.observe,
+		notes: view === undefined ? undefined : notesOf(view, options),
 	});
 }
 
@@ -331,7 +343,8 @@ async function createFileAndServeView(
 
 /**
  * Runs the host with its view, which closes with the host. Each line that goes to `log` is also a note of the
- * view. A line that goes to `logError`, as for a start or a close that failed, is on the terminal only.
+ * view, which the host stores for the view of its next run. A line that goes to `logError`, as for a start or a
+ * close that failed, is on the terminal only.
  */
 async function runViewed(
 	given: Arguments,

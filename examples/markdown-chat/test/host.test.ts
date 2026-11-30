@@ -15,6 +15,7 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import type { Storage } from "@earendil-works/pi-durable";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import type { LiveMessage } from "@petrus/net-view-model";
 import { definitionOrder, tokensAt } from "@petrus/petri-net";
 import { createRuntime } from "@petrus/runtime";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -23,11 +24,15 @@ import type { Watch } from "../src/directory-watch.ts";
 import { temporaryPath } from "../src/disk-file.ts";
 import type { Host, HostOptions } from "../src/host.ts";
 import { openHost } from "../src/host.ts";
+import type { LiveFeed } from "../src/live-feed.ts";
+import { createLiveFeed } from "../src/live-feed.ts";
 import type { Assistant } from "../src/net.ts";
 import { markdownChatPlaces, markdownChatExecutions } from "../src/net.ts";
+import { storedNotes } from "../src/note-entries.ts";
 import { askedIn, context, cyclePlaces, DiskStorage, isPlantedCrash } from "./desk.ts";
 import type { FauxModel } from "./faux-model.ts";
 import { answerTo, fauxModel } from "./faux-model.ts";
+import { framesOf } from "./live-messages.ts";
 import { memoryFile } from "./memory-file.ts";
 import { createTimers } from "./timers.ts";
 import { processTimer, until, watchedDirectory } from "./waiting.ts";
@@ -46,8 +51,14 @@ let state = "";
 let boots = 0;
 /** The hosts that the test opened. Each is closed after the test, also when a wait of the test failed. */
 let hosts: Host[] = [];
+/** The time of the feeds of a test: each note gets another one, over all its hosts. */
+let noteTime = 0;
+/** The failures to read or to store a note that the hosts of the test reported. */
+let noteFailures: unknown[] = [];
 
 beforeEach(() => {
+	noteTime = 0;
+	noteFailures = [];
 	directory = mkdtempSync(join(tmpdir(), "markdown-chat-host-"));
 	file = join(directory, "chat.md");
 	state = join(directory, ".chat.md.petrus.sqlite");
@@ -88,10 +99,46 @@ async function hostOver(
 		watch: watched.watch,
 		log: (line) => logs.push(line),
 		observe: undefined,
+		notes: undefined,
 		...others,
 	});
 	hosts.push(host);
 	return { host, logs, armed: watched.armed };
+}
+
+function noteMessages(feed: LiveFeed): readonly Extract<LiveMessage, { type: "note" }>[] {
+	return feed.opening().flatMap((message) => (message.type === "note" ? [message] : []));
+}
+
+/**
+ * A host whose lines are the notes of a feed, as the command makes one with `--view`. `texts` are the lines that
+ * the feed holds, those that earlier runs stored first.
+ */
+async function viewedHostOver(
+	storage: Storage,
+	model: FauxModel,
+	others: Partial<HostOptions> = {},
+): Promise<{ readonly host: Host; readonly feed: LiveFeed; readonly texts: () => readonly string[] }> {
+	const feed = createLiveFeed({ now: () => noteTime++ });
+	const { host } = await hostOver(storage, model, {
+		log: feed.note,
+		notes: { restore: feed.restoreNotes, failed: (error) => noteFailures.push(error) },
+		...others,
+	});
+	return { host, feed, texts: () => noteMessages(feed).map(({ note }) => note.text) };
+}
+
+/** The texts of the notes that the storage holds, oldest first. No host may be open over it. */
+async function noteTextsIn(storage: Storage): Promise<readonly string[]> {
+	const harness = await Harness.open(storage, { models: createModels(), registry: createRegistry() }, context);
+	try {
+		const notes = await storedNotes(await harness.root(context), (error) => {
+			throw new Error("a stored note does not fit", { cause: error });
+		});
+		return notes.map(({ text }) => text);
+	} finally {
+		await harness.close(context);
+	}
 }
 
 async function closed(host: Host): Promise<void> {
@@ -182,6 +229,122 @@ describe("openHost", () => {
 		await closed(second.host);
 		expect(model.requests()).toStrictEqual([["First?"], ["First?", answerTo("First?"), "Second?"]]);
 		expect(await askedIn(await openNodeSqliteStorage(state))).toStrictEqual(["First?", "Second?"]);
+	});
+
+	test("a view shows earlier runs' lines; the model sees none", async () => {
+		writeFileSync(file, "First?\n");
+		const model = fauxModel();
+		const chat = `chat ${file}, state ${state}, model ${model.ref.provider}/${model.ref.modelId}`;
+		const first = await viewedHostOver(await openNodeSqliteStorage(state), model);
+		// As the follower of a view does: the lines from here on are written after the frame at index 2.
+		first.feed.emit(framesOf(0, 2));
+		await until(() => first.texts().includes("block 1 written"), "block 1");
+		// A line of the command, which the host does not write itself.
+		first.feed.note("closing");
+		await closed(first.host);
+		expect(first.texts()).toStrictEqual([chat, "block 1 written", "closing", "closed"]);
+		// The Harness had begun to close when the host wrote `closed`.
+		const stored = noteMessages(first.feed).slice(0, -1);
+		expect(stored.map(({ note }) => note.position)).toStrictEqual([0, 3, 3]);
+		appendFileSync(file, "Second?\n");
+		const second = await viewedHostOver(await openNodeSqliteStorage(state), model);
+		await until(() => second.texts().includes("block 2 written"), "block 2");
+		await closed(second.host);
+		// The positions and the times of the stored notes are those that the first run gave.
+		expect(second.feed.opening().slice(0, 4)).toStrictEqual([{ type: "starting" }, ...stored]);
+		expect(noteMessages(second.feed).slice(3)).toMatchObject([
+			{ seq: 3, note: { position: 0, text: chat } },
+			{ seq: 4, note: { position: 0, text: "block 2 written" } },
+			{ seq: 5, note: { position: 0, text: "closed" } },
+		]);
+		expect(model.requests()).toStrictEqual([["First?"], ["First?", answerTo("First?"), "Second?"]]);
+		expect(await noteTextsIn(await openNodeSqliteStorage(state))).toStrictEqual([
+			chat,
+			"block 1 written",
+			"closing",
+			chat,
+			"block 2 written",
+		]);
+		expect(noteFailures).toStrictEqual([]);
+	});
+
+	test("the model sees no note, also one written during its answer", async () => {
+		writeFileSync(file, "First?\n");
+		const timers = createTimers();
+		const changes: ((name: string | null) => void)[] = [];
+		const watch: Watch = (_directory, onChange) => {
+			changes.push(onChange);
+			return () => undefined;
+		};
+		const storage = new DiskStorage();
+		const model = fauxModel();
+		const release = Promise.withResolvers<undefined>();
+		model.respond(async (asked) => {
+			await release.promise;
+			return fauxAssistantMessage(answerTo(asked.at(-1) ?? ""));
+		});
+		const options = { watch, setTimer: timers.setTimer, settleMs: 100 };
+		const { host, feed, texts } = await viewedHostOver(storage, model, options);
+		await until(() => model.requests().length === 1, "the request to the model");
+		// No task commits while the model holds the request, and no save comes: the next commit is the note's.
+		const landed = storage.landed;
+		feed.note("during the answer");
+		await until(() => storage.landed > landed, "the commit of the note");
+		release.resolve(undefined);
+		await until(() => texts().includes("block 1 written"), "block 1");
+		appendFileSync(file, "Second?\n");
+		changes[0]?.("chat.md");
+		timers.pass(100);
+		await until(() => texts().includes("block 2 written"), "block 2");
+		await closed(host);
+		expect(model.requests()).toStrictEqual([["First?"], ["First?", answerTo("First?"), "Second?"]]);
+		expect(await noteTextsIn(storage)).toStrictEqual([
+			texts()[0],
+			"during the answer",
+			"block 1 written",
+			"block 2 written",
+		]);
+		expect(await askedIn(storage)).toStrictEqual(["First?", "Second?"]);
+		expect(noteFailures).toStrictEqual([]);
+	});
+
+	test("a host with no view stores no note", async () => {
+		writeFileSync(file, "First?\n");
+		const storage = new DiskStorage();
+		const { host, logs } = await hostOver(storage, fauxModel());
+		await until(() => logs.includes("block 1 written"), "block 1");
+		await closed(host);
+		expect(await noteTextsIn(storage)).toStrictEqual([]);
+	});
+
+	test("the close waits for the queued notes", async () => {
+		const storage = new DiskStorage();
+		const { host, feed, texts } = await viewedHostOver(storage, fauxModel());
+		const queued = ["one", "two", "three", "four", "five"];
+		for (const line of queued) feed.note(line);
+		await closed(host);
+		expect(await noteTextsIn(storage)).toStrictEqual([texts()[0], ...queued]);
+		expect(noteFailures).toStrictEqual([]);
+	});
+
+	test("a storage that fails at the commit of a note ends the host as failed, and the note is reported as not stored", async () => {
+		const storage = new DiskStorage();
+		// No save comes: no watch reports, and no quiet time ends.
+		const quiet = { watch: () => () => undefined, setTimer: createTimers().setTimer };
+		const { host, feed, texts } = await viewedHostOver(storage, fauxModel(), quiet);
+		storage.commitsLeft = 0;
+		feed.note("not stored");
+		const end = await host.ended;
+		expect(end.reason === "failed" && isPlantedCrash(end.error)).toBe(true);
+		expect(noteFailures.map(isPlantedCrash)).toStrictEqual([true]);
+		// The lines of the failure are no notes of the storage: its Harness had closed.
+		expect(texts().slice(-3)).toStrictEqual([
+			"not stored",
+			"report session_failed: the process died",
+			"failed: the process died",
+		]);
+		storage.commitsLeft = Number.POSITIVE_INFINITY;
+		expect(await noteTextsIn(storage)).toStrictEqual([texts()[0]]);
 	});
 
 	test("a host that died five times during one answer gives the answer at the sixth start, where it runs the parked tasks again", async () => {

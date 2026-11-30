@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import type { Clock } from "@petrus/runtime";
 import { followLog } from "@petrus/runtime-replay";
-import type { Observation } from "./host.ts";
+import type { HostNotes, Observation } from "./host.ts";
 import { createLiveFeed } from "./live-feed.ts";
 import type { AppFiles } from "./view-server.ts";
 import { openViewServer } from "./view-server.ts";
@@ -32,6 +32,11 @@ export type ServedView = {
 	/** A line that the host prints on the terminal, for the displays. It is no entry of the instance's log. */
 	readonly note: (line: string) => void;
 	/**
+	 * Takes the notes that earlier runs of the host stored, and gives the lines of this run to be stored: see
+	 * `LiveFeed.restoreNotes`.
+	 */
+	readonly restoreNotes: HostNotes["restore"];
+	/**
 	 * Starts to follow the log of the net instance. The host calls it once, and only once that log has its first
 	 * entry: the time of that entry is part of the name of the instance, and a second call would leave the
 	 * follower of the first one running. A log with no entry gives no name: the view reports it and follows
@@ -50,7 +55,7 @@ const maxBufferedBytes = 1_048_576;
 /**
  * Listens, and serves the app and the feed. Until the host hands out its net instance, a display learns that the
  * host is starting. The view only reads: it gets the committed state after each commit and replays the new log
- * entries, so nothing it does changes the instance.
+ * entries, so nothing it does changes the instance. Its notes are stored by the host, not by the view.
  */
 export async function openView(options: ViewOptions): Promise<ServedView> {
 	const feed = createLiveFeed(options.clock);
@@ -59,6 +64,7 @@ export async function openView(options: ViewOptions): Promise<ServedView> {
 	return {
 		url: `http://127.0.0.1:${String(server.port)}/`,
 		note: feed.note,
+		restoreNotes: feed.restoreNotes,
 		observe: async ({ net, read, subscribe }) => {
 			const first = (await read()).log[0];
 			if (first === undefined) {

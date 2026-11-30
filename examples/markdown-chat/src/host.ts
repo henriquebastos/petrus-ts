@@ -4,6 +4,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";
 import type { Conversation, ReportInfo, SessionEnd, Storage } from "@earendil-works/pi-durable";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
+import type { ViewNote } from "@petrus/net-view-model";
 import type { Net } from "@petrus/petri-net";
 import { definitionOrder } from "@petrus/petri-net";
 import type { Clock, NetInstance, NetInstanceState } from "@petrus/runtime";
@@ -14,6 +15,7 @@ import { durableAssistant } from "./durable-assistant.ts";
 import { messageOf } from "./error-message.ts";
 import type { Notices } from "./net.ts";
 import { initialMarking, markdownChatPlaces, markdownChatExecutions, oneSave } from "./net.ts";
+import { createNoteWriter, storedNotes } from "./note-entries.ts";
 import type { SetTimer } from "./save-reporter.ts";
 import { createSaveReporter, saveRequestId } from "./save-reporter.ts";
 
@@ -31,6 +33,24 @@ export type Observation = {
 	 * inside the commit, where `wake` must neither block nor read. The function it returns ends this.
 	 */
 	readonly subscribe: (wake: () => void) => () => void;
+};
+
+/**
+ * What a host with a view is given for its notes. The view makes a note of each line that the host and its command
+ * write; the host keeps the notes in its conversation, so that the view of a later run shows the lines of this one.
+ */
+export type HostNotes = {
+	/**
+	 * Gets the notes that the runs before this one stored, once, when the Harness is open, and `store`. It calls
+	 * `store` with each note of this run in the order of the lines, first with those made before this call. `store`
+	 * returns at once: the note is written after the notes before it.
+	 */
+	readonly restore: (stored: readonly ViewNote[], store: (note: ViewNote) => void) => void;
+	/**
+	 * Gets the error of a note that could not be stored, and of a stored entry that holds no note. It must write no
+	 * line of the host, because a line is a note.
+	 */
+	readonly failed: (error: unknown) => void;
 };
 
 /** What a host is opened with: the chat file, the storage, the model, and the seams of time, timers and the watch. */
@@ -70,6 +90,12 @@ export type HostOptions = {
 	 * runs. `undefined` for a host with no observer.
 	 */
 	readonly observe: ((observation: Observation) => Promise<void>) | undefined;
+	/**
+	 * Keeps the lines of the host as notes over its runs: one entry of the conversation for each line, and a read
+	 * of the whole conversation at each start. `undefined` for a host with no view: it has no notes, and reads and
+	 * stores none.
+	 */
+	readonly notes: HostNotes | undefined;
 };
 
 /**
@@ -126,11 +152,16 @@ type Ending =
 	| { readonly kind: "closing" }
 	| { readonly kind: "failing"; readonly error: unknown };
 
+/** What `openHarness` gives: the Harness, its root conversation, and the net instance in that conversation. */
+type OpenHarness = {
+	readonly harness: Harness;
+	readonly root: Conversation;
+	readonly instance: NetInstance;
+	readonly net: Net;
+};
+
 /** The Harness of this run of the host, with the runtime of the net over the file and the conversation's assistant. */
-async function openHarness(
-	options: HostOptions,
-	log: Log,
-): Promise<{ readonly harness: Harness; readonly instance: NetInstance; readonly net: Net }> {
+async function openHarness(options: HostOptions, log: Log): Promise<OpenHarness> {
 	const conversation = Promise.withResolvers<Conversation>();
 	const notices: Notices = {
 		published: (n) => {
@@ -171,11 +202,39 @@ async function openHarness(
 		const root = await harness.root(context);
 		await root.configure({ model: options.model }, context);
 		conversation.resolve(root);
-		return { harness, instance: runtime.instance(harness, root.id), net: runtime.net };
+		return { harness, root, instance: runtime.instance(harness, root.id), net: runtime.net };
 	} catch (error) {
 		await harness.close(context);
 		throw error;
 	}
+}
+
+/** The notes of this run of the host on their way into its conversation. */
+type KeptNotes = {
+	/** Reads the notes that earlier runs stored, gives them to the view, and stores what the view gives from then on. */
+	readonly restore: () => Promise<void>;
+	/** Settles when the notes that are queued now are stored. */
+	readonly written: () => Promise<void>;
+};
+
+/**
+ * Keeps the notes of a host with a view in its root conversation. A note's commit never runs inside the call that
+ * made the note (see `NoteWriter.write`), so a line may be written from anywhere, also from a listener of the
+ * Harness's commits. A line that the host writes after its Harness began to close, as `closed`, is not stored: the
+ * Session takes no commit then.
+ */
+function keepNotes(harness: Harness, root: Conversation, notes: HostNotes | undefined): KeptNotes {
+	if (notes === undefined) {
+		return { restore: () => Promise.resolve(), written: () => Promise.resolve() };
+	}
+	const writer = createNoteWriter(root, notes.failed);
+	harness.subscribeClose(writer.stop);
+	return {
+		restore: async () => {
+			notes.restore(await storedNotes(root, notes.failed), writer.write);
+		},
+		written: writer.written,
+	};
 }
 
 /**
@@ -224,6 +283,8 @@ type StartParts = {
 	readonly harness: Harness;
 	readonly instance: NetInstance;
 	readonly net: Net;
+	/** See `KeptNotes.restore`. */
+	readonly restoreNotes: () => Promise<void>;
 	/** Looks whether a commit paused the instance, and fails the host then. */
 	readonly lookAfterCommit: () => void;
 	/** Enqueues one save, and fails the host when the instance is paused after it. */
@@ -233,12 +294,14 @@ type StartParts = {
 };
 
 /**
- * The start sequence of a host whose watch runs already. It runs the parked tasks again, gives the net its first
- * token, shows the instance to the observer, grants the starts of this run, enqueues the first save and lets the
- * tasks run. The order matters, as the comments say. A step that throws leaves the rest undone.
+ * The start sequence of a host whose watch runs already. It restores the notes, runs the parked tasks again, gives
+ * the net its first token, shows the instance to the observer, grants the starts of this run, enqueues the first
+ * save and lets the tasks run. The order matters, as the comments say. A step that throws leaves the rest undone.
  */
 async function start(options: HostOptions, log: Log, parts: StartParts): Promise<void> {
-	const { harness, instance, net, lookAfterCommit, enqueueSave, fileChanged } = parts;
+	const { harness, instance, net, restoreNotes, lookAfterCommit, enqueueSave, fileChanged } = parts;
+	// First, so that the lines of this start are stored in their order, after those of the runs before.
+	await restoreNotes();
 	await retryParked(harness, log);
 	await instance.enqueue({ requestId: "start", tokens: initialMarking }, context);
 	await options.observe?.({
@@ -274,7 +337,13 @@ export async function openHost(options: HostOptions): Promise<Host> {
 		await options.storage.close(context);
 		throw error;
 	}
-	const { harness, instance, net } = await openHarness(options, log);
+	const { harness, root, instance, net } = await openHarness(options, log);
+	const notes = keepNotes(harness, root, options.notes);
+	// A close waits for the notes that are queued when it comes: the last lines before it are stored.
+	const closeHarness = async (): Promise<void> => {
+		await notes.written();
+		await harness.close(context);
+	};
 	let endWatch = (): void => undefined;
 	// Ends the watch and the save reporter, which is made below: no change of the file is a save after this.
 	// Both stay ended, so the close and a Harness that failed share it.
@@ -288,7 +357,7 @@ export async function openHost(options: HostOptions): Promise<Host> {
 			ending = { kind: "closing" };
 		}
 		await stopReporting();
-		await harness.close(context);
+		await closeHarness();
 	};
 	const ended = harness.closed.then(async (end): Promise<SessionEnd> => {
 		await stopReporting();
@@ -344,9 +413,10 @@ export async function openHost(options: HostOptions): Promise<Host> {
 		endWatch = options.watch(dirname(options.file), onChangeOf(options.file, fileChanged), (error) => {
 			fail("watch", error);
 		});
-		await start(options, log, { harness, instance, net, lookAfterCommit, enqueueSave, fileChanged });
+		const { restore: restoreNotes } = notes;
+		await start(options, log, { harness, instance, net, restoreNotes, lookAfterCommit, enqueueSave, fileChanged });
 	} catch (error) {
-		await harness.close(context);
+		await closeHarness();
 		await ended;
 		throw error;
 	}

@@ -46,7 +46,8 @@ export type Events = {
 	readonly close: () => void;
 };
 
-function viewOf(messages: readonly LiveMessage[]): LiveView | "resync" | null {
+/** What a display holds after these messages, which it applies one after another, over all its connections. */
+export function viewOf(messages: readonly LiveMessage[]): LiveView | "resync" | null {
 	return messages.reduce<LiveView | "resync" | null>(
 		(view, message) => (view === "resync" ? view : applyLive(view, message)),
 		null,
