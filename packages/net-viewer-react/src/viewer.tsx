@@ -42,7 +42,10 @@ const statusPrefixes: Readonly<Record<ViewFrame["kind"], string>> = {
 const noFrame: ViewFrame = { kind: "initial", label: "No frames", at: null, binding: {}, marking: {}, enabled: [] };
 const noNotes: readonly ViewNote[] = [];
 
-function chipOf(feed: Feed, following: boolean, behind: number): { readonly kind: string; readonly label: string } {
+/** The source chip of the header. `kind` is its `data-kind`, which `style.css` selects, and `label` is its text. */
+type Chip = { readonly kind: "recorded" | "live" | "behind" | "offline"; readonly label: string };
+
+function chipOf(feed: Feed, following: boolean, behind: number): Chip {
 	if (feed === undefined) return { kind: "recorded", label: "RECORDED" };
 	if (feed === "offline") return { kind: "offline", label: "OFFLINE" };
 	return following ? { kind: "live", label: "LIVE" } : { kind: "behind", label: `BEHIND ${String(behind)}` };
@@ -54,7 +57,7 @@ function Header({
 	children,
 }: {
 	readonly title: string;
-	readonly chip: ReturnType<typeof chipOf>;
+	readonly chip: Chip;
 	readonly children: ReactNode;
 }): ReactElement {
 	return (
@@ -207,6 +210,7 @@ export function Viewer({
 	readonly layout: NetLayout;
 	readonly timer: PlayTimer;
 	readonly toolbar?: ReactNode;
+	// `Feed`, spelled out: the API report prints the type of a prop, and `Feed` is not a public name.
 	readonly live?: "live" | "offline" | undefined;
 	readonly notes?: readonly ViewNote[] | undefined;
 	readonly clock?: ClockText | undefined;
