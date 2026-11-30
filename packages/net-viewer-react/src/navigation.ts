@@ -36,7 +36,7 @@ export type Navigation = {
 };
 
 /** The index of the last frame, and 0 without a frame. */
-function lastOf(frames: readonly ViewFrame[]): number {
+export function lastOf(frames: readonly ViewFrame[]): number {
 	return Math.max(0, frames.length - 1);
 }
 

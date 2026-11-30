@@ -9,7 +9,7 @@ import type { KeyAction } from "./keys.ts";
 import { useKeys } from "./keys.ts";
 import { NoteLog } from "./log.tsx";
 import type { Navigation, PlayTimer } from "./navigation.ts";
-import { useNavigation } from "./navigation.ts";
+import { lastOf, useNavigation } from "./navigation.ts";
 import { NodeInspector } from "./node-inspector.tsx";
 import { StepInspector } from "./step-inspector.tsx";
 import { ThemeToggle, useTheme } from "./theme.tsx";
@@ -134,7 +134,7 @@ function Rail({
 				frame={props.frame}
 				before={markingBefore(recording.frames, cursor)}
 				cursor={cursor}
-				last={Math.max(0, recording.frames.length - 1)}
+				last={lastOf(recording.frames)}
 				clock={props.clock}
 				onSelectNamed={(kind, name) => {
 					// A frame names a place or a transition; the selection is the id of its node.
