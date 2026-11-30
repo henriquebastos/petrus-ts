@@ -210,7 +210,7 @@ function ArcMarkers(): ReactElement {
 	);
 }
 
-/** A read-only canvas. Selection changes the inspector, not the net. */
+/** A read-only canvas. Selection changes the node inspector, not the net. */
 export function NetCanvas({
 	recording,
 	frame,

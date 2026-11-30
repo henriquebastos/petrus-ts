@@ -1,7 +1,7 @@
 # 1 React display components
 
-`NetCanvas`, `Inspector`, and `Viewer` consume the display types from `../net-view-model/src/index.ts`.
-The canvas needs topology, layout, a frame, and selection callbacks. The inspector needs the selected node and frame.
+`NetCanvas`, `NodeInspector`, and `Viewer` consume the display types from `../net-view-model/src/index.ts`.
+The canvas needs topology, layout, a frame, and selection callbacks. The node inspector needs the selected node and frame.
 `Viewer` composes them into one page: a header with a source chip, the canvas at the left, a rail at the right,
 then a tape of ticks, a transport row, and a status line. Its optional toolbar slot lets the host add controls.
 

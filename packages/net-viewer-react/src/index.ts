@@ -1,5 +1,5 @@
 export { NetCanvas } from "./graph.tsx";
-export { Inspector } from "./inspector.tsx";
+export { NodeInspector } from "./node-inspector.tsx";
 export { Viewer } from "./viewer.tsx";
 export type { ClockText } from "./clock-text.ts";
 export type { NodePositions } from "./graph.tsx";

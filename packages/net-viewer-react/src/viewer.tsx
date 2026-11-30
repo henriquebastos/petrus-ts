@@ -5,12 +5,12 @@ import type { ClockText } from "./clock-text.ts";
 import { tickText } from "./clock-text.ts";
 import { NetCanvas } from "./graph.tsx";
 import { markingBefore, RunHistory } from "./history.tsx";
-import { Inspector } from "./inspector.tsx";
 import type { KeyAction } from "./keys.ts";
 import { useKeys } from "./keys.ts";
 import { NoteLog } from "./log.tsx";
 import type { Navigation, PlayTimer } from "./navigation.ts";
 import { useNavigation } from "./navigation.ts";
+import { NodeInspector } from "./node-inspector.tsx";
 import { StepInspector } from "./step-inspector.tsx";
 import { ThemeToggle, useTheme } from "./theme.tsx";
 import { Tape, Transport } from "./transport.tsx";
@@ -112,7 +112,12 @@ function TabPanel({ tab, ...props }: RailProps & { readonly tab: RailTab }): Rea
 		);
 	if (tab === "log") return <NoteLog notes={props.notes} cursor={props.cursor} clock={props.clock} />;
 	return (
-		<Inspector recording={props.recording} frame={props.frame} selected={props.selected} onSelect={props.onSelect} />
+		<NodeInspector
+			recording={props.recording}
+			frame={props.frame}
+			selected={props.selected}
+			onSelect={props.onSelect}
+		/>
 	);
 }
 

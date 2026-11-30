@@ -6,7 +6,7 @@ import { viewTokens } from "@petrus/net-view-model";
  * The selected node at the frame of the cursor: every token of a place, duplicates included, or the enabled bindings of
  * a transition.
  */
-export function Inspector({
+export function NodeInspector({
 	recording,
 	frame,
 	selected,

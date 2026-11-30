@@ -16,14 +16,6 @@ import type { ViewNote } from '@petrus/net-view-model';
 export type ClockText = (at: number) => string;
 
 // @public
-export function Inspector(input: {
-    readonly recording: Recording;
-    readonly frame: ViewFrame;
-    readonly selected: string;
-    readonly onSelect: (id: string) => void;
-}): ReactElement;
-
-// @public
 export function NetCanvas(input: {
     readonly recording: NetGraph;
     readonly frame: ViewFrame;
@@ -32,6 +24,14 @@ export function NetCanvas(input: {
     readonly fired: string | null;
     readonly selected: string;
     readonly theme: ViewerTheme;
+    readonly onSelect: (id: string) => void;
+}): ReactElement;
+
+// @public
+export function NodeInspector(input: {
+    readonly recording: Recording;
+    readonly frame: ViewFrame;
+    readonly selected: string;
     readonly onSelect: (id: string) => void;
 }): ReactElement;
 
