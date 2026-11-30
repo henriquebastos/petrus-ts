@@ -77,10 +77,11 @@ function lengthOf(route: readonly { x: number; y: number }[]): number {
 
 const names = ["saves", "read", "read:busy", "read:message", "messages", "answer", "answer:busy", "answer:unanswered"];
 
-test("the length of an arc inscription does not move a node, and each inscription sits halfway along its arc", async () => {
+test("the length of an arc inscription does not move a node, and a short inscription sits halfway along its arc", async () => {
 	const short = await layoutNet(cycle(names, "x"));
 	const long = await layoutNet(cycle(names, "an inscription that is far longer than any name of a node"));
-	expect(long).toStrictEqual(short);
+	expect(long.positions).toStrictEqual(short.positions);
+	expect(long.routes).toStrictEqual(short.routes);
 	expect(Object.keys(short.labels).sort()).toStrictEqual(Object.keys(short.routes).sort());
 	const bent = Object.values(short.routes).filter((route) => route.length > 2);
 	expect(bent.length).toBeGreaterThan(0);
@@ -88,6 +89,66 @@ test("the length of an arc inscription does not move a node, and each inscriptio
 		const label = short.labels[id] ?? { x: Number.NaN, y: Number.NaN };
 		expect(lengthBefore(route, label)).toBeCloseTo(lengthOf(route) / 2, 6);
 	}
+});
+
+type Box = { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+
+/** What the display draws of each node: a shape 50 units high, and under it a name of 13 units. */
+function drawnNodes(graph: NetGraph, positions: Readonly<Record<string, { x: number; y: number }>>): readonly Box[] {
+	return graph.nodes.flatMap(({ id, name, kind }) => {
+		const { x, y } = positions[id] ?? { x: Number.NaN, y: Number.NaN };
+		const width = kind === "place" ? 50 : 20;
+		const half = (name.length * 6.5) / 2;
+		return [
+			{ left: x, top: y, right: x + width, bottom: y + 50 },
+			{ left: x + width / 2 - half, top: y + 54, right: x + width / 2 + half, bottom: y + 70 },
+		];
+	});
+}
+
+/** An inscription in the display: 12-unit monospace text and 2 units of its box at each side, centred on the point. */
+function drawnText(text: string, { x, y }: { x: number; y: number }): Box {
+	const half = (text.length * 7.2) / 2 + 2;
+	return { left: x - half, top: y - 7, right: x + half, bottom: y + 7 };
+}
+
+function covered(a: Box, b: Box): boolean {
+	return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+}
+
+function ends(
+	route: readonly { x: number; y: number }[],
+): readonly [{ x: number; y: number }, { x: number; y: number }] {
+	const origin = { x: Number.NaN, y: Number.NaN };
+	return [route[0] ?? origin, route.at(-1) ?? origin];
+}
+
+test("an inscription longer than its arc sits beside the arc, clear of every node's shape and name", async () => {
+	const graph = cycle(names, "reply");
+	const { positions, routes, labels } = await layoutNet(graph);
+	const nodes = drawnNodes(graph, positions);
+	const places = Object.entries(routes).map(([id, route]) => {
+		const label = labels[id] ?? { x: Number.NaN, y: Number.NaN };
+		const text = drawnText("reply", label);
+		const [start, end] = ends(route);
+		return {
+			fits: lengthOf(route) >= text.right - text.left,
+			onArc: lengthBefore(route, label) !== undefined,
+			hidden: nodes.filter((node) => covered(node, text)).length,
+			// From the middle between the arc's ends: beside the arc, not somewhere else on the canvas.
+			away: Math.hypot(label.x - (start.x + end.x) / 2, label.y - (start.y + end.y) / 2),
+		};
+	});
+	const short = places.filter(({ fits }) => !fits);
+	expect(short.length).toBeGreaterThan(0);
+	expect(places.length).toBeGreaterThan(short.length);
+	expect(places.map(({ hidden }) => hidden)).toStrictEqual(places.map(() => 0));
+	expect(short.map(({ onArc }) => onArc)).toStrictEqual(short.map(() => false));
+	expect(places.filter(({ fits }) => fits).map(({ onArc }) => onArc)).toStrictEqual(
+		places.filter(({ fits }) => fits).map(() => true),
+	);
+	expect(short.every(({ away }) => away <= 60)).toBe(true);
+	expect(await layoutNet(graph)).toStrictEqual({ positions, routes, labels });
 });
 
 test("a chain of nodes with long names takes at most 150 units for each layer", async () => {
