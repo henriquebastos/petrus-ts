@@ -33,15 +33,16 @@ once and calls `report`. A difference appears when the net's code changed betwee
 The next read that agrees emits a whole `recording`. The follower never throws into the host.
 After `stop`, a read that still runs emits nothing and reports nothing, also when it rejects.
 It uses no timer and no clock. It keeps every frame in memory, with no bound, and each read costs what the
-host's `read` costs.
+host's `read` costs. One read may add any number of entries, as the first read of a long log does.
 
 Tests: `test/follow.test.ts`
 "a wake reads nothing itself: the read runs after it has returned, one at a time, and wakes during a read give one more read",
 "a read whose log is as long as the one already seen emits nothing, and a longer log emits only its new frames",
 "a replayed marking that differs from the committed one emits failed once, reports it, and emits no frames; the next read that agrees emits a whole recording"
 "a throw of the host's emit or report does not end the following",
-"stop ends the subscription, and a read that runs then emits nothing"
-and "a read that rejects after stop emits no failure and reports nothing".
+"stop ends the subscription, and a read that runs then emits nothing",
+"a read that rejects after stop emits no failure and reports nothing"
+and "one read of a log of 130,000 entries emits a frame for each, and no failure".
 `../../examples/classics/test/follow.test.ts`
 "a display that connects at any commit of a real run ends with the replay of the committed log and the committed marking"
 runs it on a real Harness.

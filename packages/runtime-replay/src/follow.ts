@@ -126,7 +126,9 @@ export function followLog(options: FollowOptions): Follower {
 			next = replayed.marking;
 			return replayed.frame;
 		});
-		frames.push(...added);
+		// One push for each frame: a call that takes them all as arguments throws a `RangeError` when one read
+		// adds more than about a hundred thousand.
+		for (const frame of added) frames.push(frame);
 		marking = next;
 		replayedEntries = state.log.length;
 		return added;

@@ -353,6 +353,24 @@ describe("followLog", () => {
 		expect(host.reported).toStrictEqual([]);
 	});
 
+	test("one read of a log of 130,000 entries emits a frame for each, and no failure", async () => {
+		// More entries than a function call takes arguments. An ingress with no token is the cheapest entry to replay.
+		const entries = Array.from(
+			{ length: 130_000 },
+			(_, index): LogEntry => ({ kind: "ingress", requestId: `request ${String(index)}`, tokens: {}, at: 0 }),
+		);
+		const host = fakeHost({ marking: {}, log: entries });
+		await flush();
+		expect(host.reported).toStrictEqual([]);
+		expect(
+			host.emitted.map((message) =>
+				message.type === "frames" ? [message.type, message.from, message.frames.length] : [message.type],
+			),
+		).toStrictEqual([["frames", 1, 130_000]]);
+		const last = host.follower.snapshot();
+		expect(last.type === "recording" ? last.recording.frames.length : last.type).toBe(130_001);
+	});
+
 	test("a read that rejects after stop emits no failure and reports nothing", async () => {
 		const host = fakeHost();
 		await flush();
