@@ -44,6 +44,7 @@ const liveMessage = Type.Union([
 	Type.Object({ type: Type.Literal("recording"), instance: Type.String(), recording }),
 	Type.Object({ type: Type.Literal("frames"), from: count, frames: Type.Array(frame), committedMarking: marking }),
 	Type.Object({ type: Type.Literal("note"), seq: count, note }),
+	Type.Object({ type: Type.Literal("starting") }),
 	Type.Object({ type: Type.Literal("failed"), message: Type.String() }),
 ]);
 

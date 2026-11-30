@@ -28,6 +28,8 @@ export type LiveMessage = {
     readonly seq: number;
     readonly note: ViewNote;
 } | {
+    readonly type: "starting";
+} | {
     readonly type: "failed";
     readonly message: string;
 };
@@ -37,7 +39,14 @@ export type LiveView = {
     readonly instance: string | null;
     readonly recording: Recording | null;
     readonly notes: readonly ViewNote[];
-    readonly failed: string | null;
+    readonly status: {
+        readonly type: "following";
+    } | {
+        readonly type: "starting";
+    } | {
+        readonly type: "failed";
+        readonly message: string;
+    };
 };
 
 // @public

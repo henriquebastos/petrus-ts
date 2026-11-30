@@ -122,8 +122,8 @@ test("frames that do not follow the frames it holds make it open the feed again,
 test("a failure of the feed replaces the net with its message, and the next snapshot shows the net again", async () => {
 	const source = fakeSource();
 	render(app(source.open));
-	source.send({ type: "failed", message: "The host has not opened its net instance yet." });
-	expect(screen.getByRole("alert").textContent).toBe("The host has not opened its net instance yet.");
+	source.send({ type: "failed", message: "the storage is away" });
+	expect(screen.getByRole("alert").textContent).toBe("the storage is away");
 	source.send(snapshotOf(1));
 	expect(await screen.findByRole("heading", { name: "chat.md" })).toBeDefined();
 	source.send({ type: "failed", message: "Replay differs from the committed marking" });
@@ -132,6 +132,25 @@ test("a failure of the feed replaces the net with its message, and the next snap
 	source.send(snapshotOf(2));
 	expect(position()).toBe("2 / 2");
 	expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a host that is starting is a wait and no failure, and a starting after a restart keeps the net and the reader's place", async () => {
+	const source = fakeSource();
+	render(app(source.open));
+	source.send({ type: "starting" });
+	expect(screen.getByRole("heading", { name: "The host is starting…" })).toBeDefined();
+	expect(screen.queryByRole("alert")).toBeNull();
+	expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
+	source.send(snapshotOf(3));
+	await screen.findByRole("heading", { name: "chat.md" });
+	fireEvent.click(screen.getByRole("button", { name: "Previous event" }));
+	expect(position()).toBe("2 / 3");
+	// The host started again: its new feed has no net instance yet, and then the recording of the same one.
+	source.send({ type: "starting" });
+	expect(position()).toBe("2 / 3");
+	expect(screen.queryByRole("alert")).toBeNull();
+	source.send(snapshotOf(4));
+	expect(position()).toBe("2 / 4");
 });
 
 test("a text that is no live message is shown as a failure, not as a net", () => {

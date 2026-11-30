@@ -104,7 +104,7 @@ test.prop([fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 3 })], { nu
 			expect(connections.length).toBeGreaterThan(orders * 4);
 			for (const { snapshot, emittedBefore } of connections) {
 				const view = viewOf([snapshot, ...emitted.slice(emittedBefore)]);
-				expect(view.failed).toBeNull();
+				expect(view.status).toStrictEqual({ type: "following" });
 				expect(view.recording?.frames).toStrictEqual(whole);
 				expect(view.recording?.committedMarking).toStrictEqual(state.marking);
 			}

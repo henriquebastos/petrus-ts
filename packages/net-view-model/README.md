@@ -21,8 +21,9 @@ It contains no React objects. A host can supply saved layout data or call a layo
 
 `LiveMessage` is what a host sends to a display that follows a running net instance. A `recording` is a whole
 snapshot and always replaces what the display has. `frames` continues it: `from` is the number of frames the
-display must have. A `note` is one line of the host's log, numbered by `seq` from 0 in each feed. `failed` says
-why the host cannot give a true picture. `readLiveMessage` validates the shape of an untrusted message.
+display must have. A `note` is one line of the host's log, numbered by `seq` from 0 in each feed. `starting`
+says that the host has not opened its net instance yet. `failed` says why the host cannot give a true picture: it could not
+check its replay, or a read failed. `readLiveMessage` validates the shape of an untrusted message.
 
 `applyLive` is the pure reducer of a display. It gives the next `LiveView`, or `resync` when a message does not
 follow what the view holds: the display then opens the feed again, and its first snapshot replaces the view.
@@ -30,8 +31,12 @@ A feed sends its notes again after each snapshot. A note the view holds at its `
 note at that `seq` comes from a new feed of the same instance, and the log goes on from there.
 The host supplies `instance`. It names one net instance over restarts of its host.
 A snapshot keeps the notes of its instance and those that came before any snapshot, and drops those of another.
+A `starting` and a `failed` keep the recording and the notes of the view and set its `status`, which is
+`following` otherwise. The view then takes no `frames`, until a `recording` replaces what it holds.
 
 Tests: `test/live.test.ts` "a snapshot and the frames after it, in any pieces, give the recording of one snapshot",
+"a starting keeps the recording and the notes and ends a failure, and the recording after it gives the view of that recording alone",
+"frames before a snapshot, and frames after a failure, are a resync",
 "frames from another position than the number of frames held are a resync, and frames from that number are not",
 "notes sent again after a snapshot of the same instance do not repeat",
 "another note at a seq that is held starts the log again from there, as after a restart of the host" and

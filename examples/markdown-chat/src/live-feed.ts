@@ -8,7 +8,8 @@ import type { Clock } from "@petrus/runtime";
 export type LiveFeed = {
 	/**
 	 * What a display gets when it connects: the snapshot, then every note so far in `seq` order. The snapshot is
-	 * one message: the recording so far, or `failed` when there is none that the host could check.
+	 * one message: the recording so far, `starting` until the host has its net instance, or `failed` when there
+	 * is no recording that the host could check.
 	 */
 	readonly opening: () => readonly LiveMessage[];
 	/** Calls the listener with each message that comes after; the function it returns ends this. */
@@ -35,14 +36,12 @@ function frameCountAfter(message: LiveMessage): number | undefined {
 }
 
 /**
- * A feed with no follower yet: a display that connects now learns that the host is starting. It learns it from a
- * `failed` message, because the live messages have none for a host that is starting, and `failed` says what is
- * true of it: the host cannot give a picture of its net instance yet. A display shows the reason as it shows any
- * failure. The notes are kept for the life of the feed, so a display that connects late still gets every line
- * that this run of the host printed.
+ * A feed with no follower yet: its snapshot is `starting`, so a display that connects now learns that the host
+ * has not opened its net instance yet. The notes are kept for the life of the feed, so a display that connects late still
+ * gets every line that this run of the host printed.
  */
 export function createLiveFeed(clock: Clock): LiveFeed {
-	let snapshot = (): LiveMessage => ({ type: "failed", message: "The host has not opened its net instance yet." });
+	let snapshot = (): LiveMessage => ({ type: "starting" });
 	let frameCount = 0;
 	const notes: LiveMessage[] = [];
 	const listeners = new Set<(message: LiveMessage) => void>();

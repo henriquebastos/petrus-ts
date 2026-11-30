@@ -412,7 +412,7 @@ describe("runCommand", () => {
 		await until(() => address() !== undefined, "the line of the view");
 		const url = address()?.slice("view ".length) ?? "";
 		const events = await openEvents(`${url}events`);
-		const nothing: LiveView = { instance: null, recording: null, notes: [], failed: null };
+		const nothing: LiveView = { instance: null, recording: null, notes: [], status: { type: "following" } };
 		const view = (): LiveView => {
 			const held = events.view();
 			return held === null || held === "resync" ? nothing : held;
@@ -437,7 +437,7 @@ describe("runCommand", () => {
 		// The read after the block ends the turn.
 		await until(() => display.labels().at(-1) === "read:nothing", "the frames of the turn");
 		const view = display.view();
-		expect(view.failed).toBeNull();
+		expect(view.status).toStrictEqual({ type: "following" });
 		expect(view.instance?.startsWith(`${statePath(file)}@`)).toBe(true);
 		expect(view.recording?.title).toBe("chat.md");
 		// A save can come at any time; the token of the cycle orders the rest. The index of a result varies with the saves.

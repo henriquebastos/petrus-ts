@@ -21,9 +21,13 @@ type Connection = "connecting" | "live" | "offline";
  * What the page holds before the first message. `applyLive` starts from the same value when it gets `null`, but
  * the view model does not export it, and the page reads `view.recording` before any message.
  */
-const nothing: LiveView = { instance: null, recording: null, notes: [], failed: null };
+const nothing: LiveView = { instance: null, recording: null, notes: [], status: { type: "following" } };
 
-/** The view after the text of one message. A text that is no valid message is a failure of the feed. */
+/**
+ * The view after the text of one message. A text that is no valid message is the page's own failure, and no
+ * message of the host: the page holds it in the view as it holds a `failed` of the host, so that it is shown and
+ * ended in the same way.
+ */
 function viewAfter(view: LiveView, data: string): LiveView | "resync" {
 	try {
 		return applyLive(view, readLiveMessage(JSON.parse(data)));
@@ -34,8 +38,8 @@ function viewAfter(view: LiveView, data: string): LiveView | "resync" {
 
 /**
  * Follows the feed. A message that does not follow what the view holds makes it open the feed again. A feed
- * starts with its snapshot: a `recording`, which replaces what the view holds, or `failed`, which keeps the
- * view and shows the reason in its place.
+ * starts with its snapshot: a `recording`, which replaces what the view holds, or `starting` or `failed`, which
+ * keep it. A `failed` shows its reason in the place of the net; a `starting` leaves the net that the view has.
  *
  * Two things open a connection again. The browser does it by itself after a lost one: `error` then says
  * `offline`, and the first message of the new connection says `live` again, with no new source. `reconnect`
@@ -140,34 +144,37 @@ function Reconnect({
 
 const waitHeadings = {
 	connecting: "Connecting to the host…",
+	starting: "The host is starting…",
 	layingOut: "Laying out the net…",
 	offline: "The host does not answer",
 } as const;
 
 /**
- * What the page waits for when it shows no problem. A feed starts with a snapshot, which is a recording or a
- * failure, so a page with a live feed and no problem has a recording, and waits only for its layout.
+ * What the page waits for when it shows no problem. A feed starts with a snapshot, which is a recording, a
+ * `starting` or a failure. So a page with a live feed and no problem waits for the host's net instance when it
+ * has no recording, and only for the layout when it has one.
  */
-const waitOf: Readonly<Record<Connection, keyof typeof waitHeadings>> = {
-	connecting: "connecting",
-	live: "layingOut",
-	offline: "offline",
-};
+function waitOf(connection: Connection, hasRecording: boolean): keyof typeof waitHeadings {
+	if (connection !== "live") return connection;
+	return hasRecording ? "layingOut" : "starting";
+}
 
 /** What the page shows while it has no net to show, or must not show one: what it waits for, or the problem. */
 function WaitOrProblemScreen({
 	connection,
+	hasRecording,
 	problem,
 	reconnect,
 }: {
 	readonly connection: Connection;
+	readonly hasRecording: boolean;
 	readonly problem: string | null;
 	readonly reconnect: () => void;
 }): ReactElement {
 	return (
 		<main className="load-screen">
 			<p className="eyebrow">PETRUS / MARKDOWN CHAT</p>
-			<h1>{problem === null ? waitHeadings[waitOf[connection]] : "Cannot show this net"}</h1>
+			<h1>{problem === null ? waitHeadings[waitOf(connection, hasRecording)] : "Cannot show this net"}</h1>
 			{problem !== null && <p role="alert">{problem}</p>}
 			{connection === "offline" && <Reconnect reconnect={reconnect} inHeader={false} />}
 		</main>
@@ -197,7 +204,8 @@ function HeaderTools({
 
 /**
  * Shows the net of the running host and follows its commits. It shows only what the feed could check: a failure
- * of the feed replaces the net with its message. The page changes nothing in the host.
+ * of the feed replaces the net with its message. A host that is starting is no failure: the page waits, and
+ * keeps the net that it has. The page changes nothing in the host.
  */
 export function App({
 	open,
@@ -212,9 +220,16 @@ export function App({
 }): ReactElement {
 	const { view, connection, reconnect } = useFeed(open);
 	const { identity, layout, problem: layoutProblem } = useLayout(view.instance, view.recording);
-	const problem = view.failed ?? layoutProblem;
+	const problem = view.status.type === "failed" ? view.status.message : layoutProblem;
 	if (view.recording === null || layout === null || problem !== null) {
-		return <WaitOrProblemScreen connection={connection} problem={problem} reconnect={reconnect} />;
+		return (
+			<WaitOrProblemScreen
+				connection={connection}
+				hasRecording={view.recording !== null}
+				problem={problem}
+				reconnect={reconnect}
+			/>
+		);
 	}
 	return (
 		<Viewer

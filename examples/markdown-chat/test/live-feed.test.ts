@@ -7,9 +7,7 @@ describe("createLiveFeed", () => {
 	test("a display that connects before the host has its net instance learns that the host is starting, and gets the snapshot when the follower comes", () => {
 		const feed = createLiveFeed({ now: () => 7 });
 		const got: LiveMessage[] = [];
-		expect(feed.opening()).toStrictEqual([
-			{ type: "failed", message: "The host has not opened its net instance yet." },
-		]);
+		expect(feed.opening()).toStrictEqual([{ type: "starting" }]);
 		feed.listen((message) => got.push(message));
 		feed.setSnapshot(() => snapshotOf(2));
 		expect(got).toStrictEqual([snapshotOf(2)]);

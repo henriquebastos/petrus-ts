@@ -8,9 +8,12 @@ import type { Recording, ViewFrame, ViewMarking, ViewNote } from "./model.ts";
  *   of frames the display must have.
  * - `note`: one line that the host prints as it works, which is no entry of the instance's log. `seq` counts
  *   from 0 in each feed.
- * - `failed`: the host cannot give a true picture, and says why. No unverified frame comes with it.
+ * - `starting`: the host has not opened its net instance yet, so it has no recording to give. Nothing is wrong.
+ * - `failed`: the host cannot give a true picture: it could not check its replay of the log, or a read of the
+ *   committed state failed. `message` says which. No unverified frame comes with it.
  *
- * A feed starts with its snapshot, which is one message: a `recording`, or `failed` when the host has none.
+ * A feed starts with its snapshot, which is one message: a `recording`, or `starting` or `failed` when the host
+ * has none.
  */
 export type LiveMessage =
 	| { readonly type: "recording"; readonly instance: string; readonly recording: Recording }
@@ -21,23 +24,29 @@ export type LiveMessage =
 			readonly committedMarking: ViewMarking;
 	  }
 	| { readonly type: "note"; readonly seq: number; readonly note: ViewNote }
+	| { readonly type: "starting" }
 	| { readonly type: "failed"; readonly message: string };
 
 /**
  * What a page holds of the net instance that it follows. The view outlives a connection: after a reconnect, and
  * after a restart of the host, the messages apply to what it holds. `recording` is null until the first
- * `recording` message. `failed` is the
- * reason of the last `failed` message, until a `recording` message ends it; the recording that was held when
- * it failed stays, and grows no more.
+ * `recording` message.
+ *
+ * `status` is `following` until a `starting` or a `failed` message. It is then what the host said last of the
+ * two, with the `message` of a failure, until a `recording` message ends it. Meanwhile the view waits for that
+ * recording: the one that it held stays, with its notes, and grows no more.
  */
 export type LiveView = {
 	readonly instance: string | null;
 	readonly recording: Recording | null;
 	readonly notes: readonly ViewNote[];
-	readonly failed: string | null;
+	readonly status:
+		| { readonly type: "following" }
+		| { readonly type: "starting" }
+		| { readonly type: "failed"; readonly message: string };
 };
 
-const nothing: LiveView = { instance: null, recording: null, notes: [], failed: null };
+const nothing: LiveView = { instance: null, recording: null, notes: [], status: { type: "following" } };
 
 function sameNote(first: ViewNote | undefined, second: ViewNote): boolean {
 	return (
@@ -49,12 +58,12 @@ function sameNote(first: ViewNote | undefined, second: ViewNote): boolean {
 }
 
 /**
- * The frames go after the ones the view has. A view with no recording, a failed view, or another number of frames
- * than `from` cannot take them: the display missed a message.
+ * The frames go after the ones the view has. A view with no recording, a view that waits for a recording after a
+ * `starting` or a `failed`, or another number of frames than `from` cannot take them: the display missed a message.
  */
 function withFrames(view: LiveView, update: Extract<LiveMessage, { type: "frames" }>): LiveView | "resync" {
 	const held = view.recording;
-	if (held === null || view.failed !== null || update.from !== held.frames.length) return "resync";
+	if (held === null || view.status.type !== "following" || update.from !== held.frames.length) return "resync";
 	return {
 		...view,
 		recording: { ...held, frames: [...held.frames, ...update.frames], committedMarking: update.committedMarking },
@@ -75,17 +84,20 @@ function withNote(view: LiveView, { seq, note: line }: Extract<LiveMessage, { ty
 }
 
 /**
- * A `recording` message replaces the recording and ends a failure. It drops the notes of another instance. It
- * keeps the notes of its own instance, which the next note of a new feed may still drop (see `withNote`), and
- * the notes that came before any recording: a feed can send lines of its host before the host has its net
- * instance.
+ * A `recording` message replaces the recording and ends a `starting` or a `failed`. It drops the notes of another
+ * instance. It keeps the notes of its own instance, which the next note of a new feed may still drop (see
+ * `withNote`), and the notes that came before any recording: a feed can send lines of its host before the host
+ * has its net instance.
  */
 function withRecording(view: LiveView, { instance, recording }: Extract<LiveMessage, { type: "recording" }>): LiveView {
 	const own = view.instance === null || view.instance === instance;
-	return { instance, recording, notes: own ? view.notes : [], failed: null };
+	return { instance, recording, notes: own ? view.notes : [], status: { type: "following" } };
 }
 
-function applyTo(held: LiveView, update: LiveMessage): LiveView | "resync" {
+/** The messages that say why the host has no recording to give. Each has the shape of the status that it sets. */
+type StatusMessage = Extract<LiveMessage, { type: "starting" | "failed" }>;
+
+function applyTo(held: LiveView, update: Exclude<LiveMessage, StatusMessage>): LiveView | "resync" {
 	switch (update.type) {
 		case "recording":
 			return withRecording(held, update);
@@ -93,8 +105,6 @@ function applyTo(held: LiveView, update: LiveMessage): LiveView | "resync" {
 			return withFrames(held, update);
 		case "note":
 			return withNote(held, update);
-		case "failed":
-			return { ...held, failed: update.message };
 		default:
 			return update satisfies never;
 	}
@@ -103,10 +113,12 @@ function applyTo(held: LiveView, update: LiveMessage): LiveView | "resync" {
 /**
  * The view after one message, or `resync` when the message does not follow what the view holds: the display then
  * opens the feed again and applies its snapshot. A `recording` replaces the recording of the view; it keeps the
- * notes of its own instance, and those that came before any instance, and drops those of another. A `failed`
- * keeps all that the view holds and adds the reason. The first note of a new feed then replaces the notes of
- * the feed before it.
+ * notes of its own instance, and those that came before any instance, and drops those of another. A `starting`
+ * and a `failed` keep the recording and the notes that the view holds, and set its status. The first note of a
+ * new feed then replaces the notes of the feed before it.
  */
 export function applyLive(view: LiveView | null, update: LiveMessage): LiveView | "resync" {
-	return applyTo(view ?? nothing, update);
+	const held = view ?? nothing;
+	if (update.type === "starting" || update.type === "failed") return { ...held, status: update };
+	return applyTo(held, update);
 }

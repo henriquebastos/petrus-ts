@@ -82,7 +82,8 @@ const run = fc
 		return { messages, whole: recordingOf(frames, last) };
 	});
 
-const nothing: LiveView = { instance: null, recording: null, notes: [], failed: null };
+const following = { type: "following" } as const;
+const nothing: LiveView = { instance: null, recording: null, notes: [], status: following };
 
 function applied(messages: readonly LiveMessage[], from: LiveView = nothing): LiveView {
 	return messages.reduce((view, message) => {
@@ -94,7 +95,12 @@ function applied(messages: readonly LiveMessage[], from: LiveView = nothing): Li
 
 describe("applyLive", () => {
 	test.prop([run])("a snapshot and the frames after it, in any pieces, give the recording of one snapshot", (sent) => {
-		expect(applied(sent.messages)).toStrictEqual({ instance: "i", recording: sent.whole, notes: [], failed: null });
+		expect(applied(sent.messages)).toStrictEqual({
+			instance: "i",
+			recording: sent.whole,
+			notes: [],
+			status: following,
+		});
 	});
 
 	test.prop([run, fc.integer({ min: -3, max: 3 }), fc.array(frame, { maxLength: 2 }), marking])(
@@ -115,22 +121,59 @@ describe("applyLive", () => {
 			{ type: "recording", instance: "i", recording: recordingOf([], {}) },
 			{ type: "failed", message: "Replay differs from the committed marking" },
 		]);
-		expect(failed.failed).toBe("Replay differs from the committed marking");
+		expect(failed.status).toStrictEqual({ type: "failed", message: "Replay differs from the committed marking" });
 		expect(failed.recording).toStrictEqual(recordingOf([], {}));
 		expect(applyLive(failed, frames)).toBe("resync");
 	});
 
 	test("a failure before any snapshot is held with no recording, and the next snapshot clears it", () => {
-		const failed = applied([{ type: "failed", message: "The host is starting" }]);
-		expect(failed).toStrictEqual({ instance: null, recording: null, notes: [], failed: "The host is starting" });
+		const failed = applied([{ type: "failed", message: "the storage is away" }]);
+		expect(failed).toStrictEqual({
+			instance: null,
+			recording: null,
+			notes: [],
+			status: { type: "failed", message: "the storage is away" },
+		});
 		const snapshot: LiveMessage = { type: "recording", instance: "i", recording: recordingOf([], {}) };
 		expect(applied([snapshot], failed)).toStrictEqual({
 			instance: "i",
 			recording: recordingOf([], {}),
 			notes: [],
-			failed: null,
+			status: following,
 		});
 	});
+
+	test("a starting before any snapshot is held with no recording, and frames after a starting are a resync", () => {
+		const frames: LiveMessage = { type: "frames", from: 1, frames: [], committedMarking: {} };
+		const starting = applied([{ type: "starting" }]);
+		expect(starting).toStrictEqual({ instance: null, recording: null, notes: [], status: { type: "starting" } });
+		expect(applyLive(starting, frames)).toBe("resync");
+		const restarted = applied([
+			{ type: "recording", instance: "i", recording: recordingOf([], {}) },
+			{ type: "starting" },
+		]);
+		expect(applyLive(restarted, frames)).toBe("resync");
+	});
+
+	test.prop([
+		run,
+		fc.array(note, { maxLength: 3 }),
+		fc.option(fc.constantFrom("the storage is away"), { nil: undefined }),
+		fc.constantFrom("i", "j"),
+		run,
+	])(
+		"a starting keeps the recording and the notes and ends a failure, and the recording after it gives the view of that recording alone",
+		(sent, notes, failure, instance, later) => {
+			const lines: LiveMessage[] = notes.map((line, seq) => ({ type: "note", seq, note: line }));
+			const failed: LiveMessage[] = failure === undefined ? [] : [{ type: "failed", message: failure }];
+			const held = applied([...sent.messages, ...lines, ...failed]);
+			const starting = applied([{ type: "starting" }], held);
+			expect(starting).toStrictEqual({ ...held, status: { type: "starting" } });
+			const snapshot: LiveMessage = { type: "recording", instance, recording: later.whole };
+			expect(applied([snapshot], starting)).toStrictEqual(applied([snapshot], held));
+			expect(applied([{ type: "starting" }, snapshot])).toStrictEqual(applied([snapshot]));
+		},
+	);
 
 	test.prop([fc.array(note, { maxLength: 5 }), fc.nat({ max: 5 }), run])(
 		"notes sent again after a snapshot of the same instance do not repeat",
@@ -147,12 +190,17 @@ describe("applyLive", () => {
 		const line: ViewNote = { position: 0, at: 2, source: "host", text: "chat" };
 		const later: ViewNote = { position: 1, at: 3, source: "host", text: "block 1 written" };
 		const view = applied([
-			{ type: "failed", message: "The host is starting" },
+			{ type: "starting" },
 			{ type: "note", seq: 0, note: line },
 			{ type: "recording", instance: "i", recording: recordingOf([], {}) },
 			{ type: "note", seq: 1, note: later },
 		]);
-		expect(view).toStrictEqual({ instance: "i", recording: recordingOf([], {}), notes: [line, later], failed: null });
+		expect(view).toStrictEqual({
+			instance: "i",
+			recording: recordingOf([], {}),
+			notes: [line, later],
+			status: following,
+		});
 	});
 
 	test("a snapshot of another instance drops the notes", () => {
@@ -191,7 +239,7 @@ describe("applyLive", () => {
 			instance: null,
 			recording: null,
 			notes: [line],
-			failed: null,
+			status: following,
 		});
 	});
 });
@@ -216,6 +264,7 @@ describe("readLiveMessage", () => {
 			plain,
 		),
 		fc.record({ type: fc.constant<"note">("note"), seq: fc.nat({ max: 3 }), note }, plain),
+		fc.record({ type: fc.constant<"starting">("starting") }, plain),
 		fc.record({ type: fc.constant<"failed">("failed"), message: fc.string() }, plain),
 	);
 
