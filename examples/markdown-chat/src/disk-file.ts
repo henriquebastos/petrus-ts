@@ -19,6 +19,22 @@ async function unlessMissing<T>(call: Promise<T>): Promise<T | undefined> {
 }
 
 /**
+ * Decodes with no replacement: bytes that are not UTF-8 throw. A text with U+FFFD in their place would go back to
+ * the file at the next write, over what the user wrote. The byte order mark stays in the text, so a write puts it
+ * back.
+ */
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** The text of the bytes of the file. It throws, and names the file, when they are not valid UTF-8. */
+function decoded(path: string, bytes: Uint8Array): string {
+	try {
+		return utf8.decode(bytes);
+	} catch (error) {
+		throw new Error(`${path} is not valid UTF-8; save it as UTF-8 to go on`, { cause: error });
+	}
+}
+
+/**
  * The temporary file of a write, in the directory of the file, so that the rename stays on one file system. Its
  * name is fixed: a write of a new process writes over the leftover of a dead one.
  */
@@ -56,9 +72,15 @@ async function prepare(temporary: string, path: string, text: string): Promise<v
  * A write goes to a temporary file that is renamed over the file, so an editor never reads half a file. The
  * temporary file is ready before the version is checked, so only one read and the rename lie between the check
  * and the new file. A save by the user in that window is still lost, and nothing closes it.
+ *
+ * A file that is not valid UTF-8 has no text: a read throws, and so does a write, at its check of the version. So
+ * no write replaces bytes that could not be decoded.
  */
 export function diskFile(path: string): ChatFile<string> {
-	const text = async (): Promise<string> => (await unlessMissing(readFile(path, "utf8"))) ?? "";
+	const text = async (): Promise<string> => {
+		const bytes = await unlessMissing(readFile(path));
+		return bytes === undefined ? "" : decoded(path, bytes);
+	};
 	return {
 		read: async () => {
 			const read = await text();

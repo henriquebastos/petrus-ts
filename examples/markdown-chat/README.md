@@ -1,6 +1,6 @@
 # Example: Markdown chat
 
-A chat with an assistant in one Markdown file. You write at the end of the file and save; the host puts the
+A chat with an assistant in one Markdown file. You write at the end and save; the host puts the
 answer below. A fixed Petri net coordinates the cycle, and Pi Durable keeps the conversation, so you can stop
 and continue.
 
@@ -10,8 +10,8 @@ node examples/markdown-chat/src/main.ts notes/chat.md [--model <provider>/<id>] 
 ```
 
 The host creates a missing file and waits while it is empty. The default model is
-`openai/gpt-6-luna`, with no tools and no system prompt. `--settle-ms` (default 2000) is the quiet time after a
-change before the host reads the file. The state is a hidden SQLite file next to the chat file, ending in
+`openai/gpt-6-luna`, with no tools or system prompt. `--settle-ms` (default 2000) is the quiet time after a
+change before the host reads the file. The state is a hidden SQLite file beside the chat file, ending in
 `.petrus.sqlite`. The terminal shows each block written, each message not answered and each report, equal ones
 in a row once.
 
@@ -42,19 +42,19 @@ Only `src/document.ts` knows the format. The host writes the markers.
 
 ## 2 The net
 
-`src/net.ts`. Places: `saves` (a token for each save), `idle` (the one token of the cycle), `messages` and
-`replies`. Each handler transition runs a native Durable task, which retries its work two seconds after a
-failure ([handlers.md](../../packages/runtime/docs/handlers.md)):
+`src/net.ts`. Places: `saves` (a token per save), `idle` (the cycle's one token), `messages` and
+`replies`. Each handler transition runs a native Durable task, which retries failed work after two
+seconds ([handlers.md](../../packages/runtime/docs/handlers.md)):
 
 - `read` takes a save and the cycle's token, and reads the file. Variant `message` puts the message and its
   block number on `messages`; `nothing` gives the token back.
 - `answer` takes a message and asks the assistant. Variants `answered` and `unanswered` both put a reply on
-  `replies`; for `unanswered` it is a note with the reason.
+  `replies`; for `unanswered` a note with the reason.
 - `publish` takes a reply and writes its block. Variant `published` gives the token back and puts a save on
   `saves`: the next cycle reads what you wrote meanwhile.
 
 At every commit `idle + read:busy + messages + answer:busy + replies + publish:busy = 1`: one cycle runs at a
-time, so reads and writes of the file never overlap. Test: `test/net.test.ts` "each paragraph is answered once and stays in the file, under any writes during answers and a stop at any commit".
+time, so the file's reads and writes never overlap. Test: `test/net.test.ts` "each paragraph is answered once and stays in the file, under any writes during answers and a stop at any commit".
 
 ## 3 The parts
 
@@ -68,7 +68,7 @@ time, so reads and writes of the file never overlap. Test: `test/net.test.ts` "e
 - `src/save-reporter.ts`: a change restarts the quiet time; its end enqueues one save, and one more after an
   enqueue that still ran.
 - `src/directory-watch.ts` watches the directory: a rename ends a watch on the file.
-- `src/host.ts` connects the parts, and `src/command.ts` gives the exit code.
+- `src/host.ts` connects the parts; `src/command.ts` gives the exit code.
   - `createRuntime` has no initial marking, so each start enqueues the cycle's token under the request id
     `start`; the runtime adds it once. Test: `test/host.test.ts` "a second start over the same storage adds no
     second token of the cycle".
@@ -86,7 +86,7 @@ loses a message or answers one twice:
 - A killed process. Test: `test/main.test.ts` "a kill during an answer leaves one block and the message once in the transcript".
 - Durable parks a task cut off five times running; a start runs it again (`Harness.retryTask`). Test: `test/main.test.ts` "after five kills during one answer the sixth start runs the parked tasks again".
 - A new start continues the conversation. Test: `test/host.test.ts` "a new host over the same directory continues the conversation".
-- A save between the read and the write of `publish` refuses the write; `publish` reads again. Test:
+- A save between `publish`'s read and write refuses the write; `publish` reads again. Test:
   `test/net.test.ts` "a save by the user between the read and the write of publish survives, and the block is
   there".
 - A model failure puts a note in the block and the detail on the terminal. Test:
@@ -119,22 +119,24 @@ Tests: `test/command.test.ts` "--view serves the app and feeds the running net a
 ## 6 Limits
 
 - One process may own a state; nothing prevents a second.
+- A file that is not valid UTF-8 is reported and never written. Test: `test/host.test.ts` "a file that is not
+  valid UTF-8 is reported and not written, and is answered once saved as UTF-8".
 - A save between a write's version check and its rename is lost; no lock closes the window.
-- Reload the file in the editor after each block (Vim: `:set autoread`, then `:checktime`). An old buffer
+- Reload the file after each block (Vim: `:set autoread`, then `:checktime`). An old buffer
   written over a block asks its message again; Vim warns before such a write. Test: `test/vim.test.ts` "a Vim
   that loads the file again after each block has a chat of two turns".
-- The quiet time is the only sign that you finished: an editor that saves by itself sends what you typed
-  before a long pause. The read after a publish does not wait.
+- Only the quiet time shows that you finished: an autosaving editor sends what you typed before a long
+  pause. The read after a publish does not wait.
 - A block pasted below a typed question becomes the last block: no answer comes.
-- A block written by hand with the number of a running answer drops that answer; the message is asked again
+- A hand-written block with a running answer's number drops that answer; the message is asked again
   under the next number.
 - An answer's backslash before a marker line is not reversible: a line that had one looks the same.
 - Durable retries a model error that can pass, waiting seconds; then comes the note.
 - A block number has at most 15 digits; a file with the last one gets no answer until that block is removed.
-- The close waits for the request to the model.
+- The close waits for the model request.
 - A block written just before a kill is not on the terminal.
-- A chat file that is a symbolic link becomes a regular file at the first write; its target keeps its text.
+- A symbolic link as chat file becomes a regular file at the first write; its target keeps its text.
 - Each write replaces the file: macOS loses its creation time and extended attributes.
 - The state grows with every save, also an empty one: the runtime keeps the log (section 1e of
   [spec.md](../../packages/runtime/docs/spec.md)).
-- A state from before the native-task runtime is refused: remove the state file.
+- A state from before the native-task runtime is refused: remove its file.

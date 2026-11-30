@@ -226,6 +226,25 @@ describe("openHost", () => {
 		]);
 	});
 
+	test("a file that is not valid UTF-8 is reported and not written, and is answered once saved as UTF-8", async () => {
+		// "Qu\u00e9?" as Latin-1: the byte E9 with 3F after it is no character of UTF-8.
+		const latin1 = Buffer.from([0x51, 0x75, 0xe9, 0x3f, 0x0a]);
+		writeFileSync(file, latin1);
+		const model = fauxModel();
+		const { host, logs, armed } = await hostOver(await openNodeSqliteStorage(state), model);
+		await until(() => logs.length > 1, "a line about the file");
+		expect(logs[1]).toBe(`report task_error: ${file} is not valid UTF-8; save it as UTF-8 to go on`);
+		expect(readFileSync(file)).toStrictEqual(latin1);
+		expect(model.requests()).toStrictEqual([]);
+		await armed();
+		writeFileSync(file, "Qu\u00e9?\n");
+		await until(() => logs.includes("block 1 written"), "block 1");
+		expect(readFileSync(file, "utf8")).toBe(lines("Qu\u00e9?", "", ...block(1, answerTo("Qu\u00e9?")), "", ""));
+		await closed(host);
+		// The task of `read` ran again every few milliseconds: the same report in a row is one line.
+		expect(logs.slice(1)).toStrictEqual([logs[1], "block 1 written", "closed"]);
+	});
+
 	test("passes a change of the file's own name, or of no name, to the save reporter, and no other change of the directory", async () => {
 		const timers = createTimers();
 		const changes: ((name: string | null) => void)[] = [];

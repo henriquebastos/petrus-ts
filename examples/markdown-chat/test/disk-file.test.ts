@@ -26,6 +26,17 @@ describe("diskFile", () => {
 		expect((await diskFile(path).read()).text).toBe("First?\n");
 	});
 
+	test("refuses to read a file that is not valid UTF-8, and names it", async () => {
+		// "Qu\u00e9?" as Latin-1: the byte E9 with 3F after it is no character of UTF-8.
+		writeFileSync(path, Buffer.from([0x51, 0x75, 0xe9, 0x3f, 0x0a]));
+		await expect(diskFile(path).read()).rejects.toThrow(`${path} is not valid UTF-8; save it as UTF-8 to go on`);
+	});
+
+	test("keeps a byte order mark in the text, so a write puts it back", async () => {
+		writeFileSync(path, "\uFEFFFirst?\n");
+		expect((await diskFile(path).read()).text).toBe("\uFEFFFirst?\n");
+	});
+
 	test("writes the text when the file holds what the read saw, and leaves no temporary file", async () => {
 		writeFileSync(path, "First?\n");
 		const file = diskFile(path);
@@ -43,6 +54,16 @@ describe("diskFile", () => {
 		expect(await file.write("First?\n\nOne.\n", version)).toBe("changed");
 		expect(readFileSync(path, "utf8")).toBe("First? And more.\n");
 		expect(readdirSync(directory)).toStrictEqual(["chat.md"]);
+	});
+
+	test("throws and writes nothing when the file is no longer valid UTF-8 at the write", async () => {
+		writeFileSync(path, "First?\n");
+		const file = diskFile(path);
+		const { version } = await file.read();
+		const latin1 = Buffer.from([0x51, 0x75, 0xe9, 0x3f, 0x0a]);
+		writeFileSync(path, latin1);
+		await expect(file.write("First?\n\nOne.\n", version)).rejects.toThrow("is not valid UTF-8");
+		expect(readFileSync(path)).toStrictEqual(latin1);
 	});
 
 	test("writes when the user saved the same text again since the read", async () => {
