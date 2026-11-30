@@ -17,7 +17,7 @@ export type ClockText = (at: number) => string;
 
 // @public
 export function NetCanvas(input: {
-    readonly recording: NetGraph;
+    readonly graph: NetGraph;
     readonly frame: ViewFrame;
     readonly layout: NetLayout;
     readonly pulse: number;

@@ -254,7 +254,7 @@ export function Viewer({
 			<div className="workspace">
 				<section className="canvas" aria-label="Net canvas">
 					<NetCanvas
-						recording={recording}
+						graph={recording}
 						layout={layout}
 						frame={frame}
 						pulse={navigation.pulse}

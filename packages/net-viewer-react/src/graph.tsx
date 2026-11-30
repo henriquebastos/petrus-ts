@@ -212,7 +212,7 @@ function ArcMarkers(): ReactElement {
 
 /** A read-only canvas. Selection changes the node inspector, not the net. */
 export function NetCanvas({
-	recording,
+	graph,
 	frame,
 	layout,
 	pulse,
@@ -221,7 +221,7 @@ export function NetCanvas({
 	theme,
 	onSelect,
 }: {
-	readonly recording: NetGraph;
+	readonly graph: NetGraph;
 	readonly frame: ViewFrame;
 	readonly layout: NetLayout;
 	/** Rises on each forward step. 0 shows no travel. */
@@ -238,7 +238,7 @@ export function NetCanvas({
 	// the routes and the handles of the arcs below, are read from the layout at each render, so the corner that
 	// the state holds is read by nobody.
 	const [measuredNodes, , onNodesChange] = useNodesState<DisplayNode>(
-		recording.nodes.map((node) => ({
+		graph.nodes.map((node) => ({
 			id: node.id,
 			type: "petri",
 			position: cornerOf(positions, node.id),
@@ -256,7 +256,7 @@ export function NetCanvas({
 	);
 	// An arc knows its ends by id, so the fired transition goes to the arcs as an id: that of the one node with a pulse.
 	const firedId = nodes.find(({ data }) => data.kind === "transition" && data.firedPulse > 0)?.id ?? null;
-	const edges: Edge[] = recording.arcs.map((arc) => {
+	const edges: Edge[] = graph.arcs.map((arc) => {
 		const tone = arcTone(arc, selected, enabledIds);
 		return {
 			...arc,
