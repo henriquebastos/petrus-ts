@@ -149,6 +149,40 @@ function inscriptionPoint(text: string, { at, along }: RoutePoint, obstacles: re
 	return beside.find((centre) => clear(centre, clearance)) ?? at;
 }
 
+/** A graph for ELK with its nodes and its arcs: ELK's own type leaves both optional. */
+type ElkGraph = ElkNode & { readonly children: ElkNode[]; readonly edges: ElkExtendedEdge[] };
+
+/**
+ * The net as ELK takes it, with the options of the layout: every node with the size of its shape and the room
+ * for its name, and every arc.
+ */
+function elkGraphOf(graph: NetGraph): ElkGraph {
+	return {
+		id: "net",
+		layoutOptions: {
+			"elk.algorithm": "layered",
+			"elk.direction": "RIGHT",
+			// Straight segments at any angle: right angles add two bends to every arc between nodes at two heights.
+			"elk.edgeRouting": "POLYLINE",
+			// Between two nodes of one layer.
+			"elk.spacing.nodeNode": "60",
+			// Between two layers: the room of an arc between two neighbours. An inscription of five characters is wider.
+			"elk.layered.spacing.nodeNodeBetweenLayers": "36",
+			"elk.nodeLabels.placement": "OUTSIDE V_BOTTOM H_CENTER",
+			// A fixed seed: the same graph gets the same layout.
+			"elk.randomSeed": "1",
+		},
+		children: graph.nodes.map(({ id, name, kind }) => ({
+			id,
+			width: shape.width[kind],
+			height: shape.height,
+			labels: [{ text: name, width: name.length * nameCharacter, height: nameRoomHeight }],
+		})),
+		// The arcs go to ELK without their inscriptions: each one that ELK places takes room between two layers.
+		edges: graph.arcs.map(({ id, source, target }) => ({ id, sources: [source], targets: [target] })),
+	};
+}
+
 /**
  * The nodes of a graph as ELK returns them. ELK's types leave `children` and each field of a node optional; a
  * graph that ELK has laid out has them all, so the defaults here are for the types.
@@ -174,6 +208,26 @@ export function routeOf(edge: ElkExtendedEdge): Route {
 }
 
 /**
+ * The centre of the inscription of each arc, by the id of the arc: what `inscriptionPoint` gives for the halfway
+ * point of its route, with the shape and the name of every node as obstacles.
+ */
+function inscriptionPoints(
+	graph: NetGraph,
+	nodes: readonly LaidOutNode[],
+	routes: Readonly<Record<string, Route>>,
+): Readonly<Record<string, Point>> {
+	const names = new Map(graph.nodes.map(({ id, name }) => [id, name]));
+	const obstacles = nodes.flatMap((node) => obstaclesOf(node, names.get(node.id) ?? ""));
+	const inscriptions = new Map(graph.arcs.map(({ id, label }) => [id, label]));
+	return Object.fromEntries(
+		Object.entries(routes).map(([id, route]) => [
+			id,
+			inscriptionPoint(inscriptions.get(id) ?? "", halfwayPoint(route), obstacles),
+		]),
+	);
+}
+
+/**
  * Lays a net out from left to right. ELK's layered algorithm places every node and routes every arc, whatever
  * the graph: branches, cycles, parallel arcs, components that are not connected. This package then places each
  * arc's inscription on or beside its route. In the result `positions` are top-left corners of the shapes and
@@ -183,45 +237,12 @@ export async function layoutNet(graph: NetGraph): Promise<NetLayout> {
 	// The bundle is CommonJS, so its default import is the whole of `module.exports` and TypeScript types it as
 	// the module: the constructor is its `default`. The bundle sets that property on the class it exports.
 	const elk = new ELK.default();
-	const laidOut = await elk.layout({
-		id: "net",
-		layoutOptions: {
-			"elk.algorithm": "layered",
-			"elk.direction": "RIGHT",
-			// Straight segments at any angle: right angles add two bends to every arc between nodes at two heights.
-			"elk.edgeRouting": "POLYLINE",
-			// Between two nodes of one layer.
-			"elk.spacing.nodeNode": "60",
-			// Between two layers: the room of an arc between two neighbours. An inscription of five characters is wider.
-			"elk.layered.spacing.nodeNodeBetweenLayers": "36",
-			"elk.nodeLabels.placement": "OUTSIDE V_BOTTOM H_CENTER",
-			// A fixed seed: the same graph gets the same layout.
-			"elk.randomSeed": "1",
-		},
-		children: graph.nodes.map(({ id, name, kind }) => ({
-			id,
-			width: shape.width[kind],
-			height: shape.height,
-			labels: [{ text: name, width: name.length * nameCharacter, height: nameRoomHeight }],
-		})),
-		// The arcs go to ELK without their inscriptions: each one that ELK places takes room between two layers.
-		edges: graph.arcs.map(
-			({ id, source, target }): ElkExtendedEdge => ({ id, sources: [source], targets: [target] }),
-		),
-	});
-	const routeOfEachArc = laidOut.edges.map((edge) => [edge.id, routeOf(edge)] as const);
-	const names = new Map(graph.nodes.map(({ id, name }) => [id, name]));
+	const laidOut = await elk.layout(elkGraphOf(graph));
 	const nodes = laidOutNodes(laidOut.children);
-	const obstacles = nodes.flatMap((node) => obstaclesOf(node, names.get(node.id) ?? ""));
-	const inscriptions = new Map(graph.arcs.map(({ id, label }) => [id, label]));
+	const routes = Object.fromEntries(laidOut.edges.map((edge) => [edge.id, routeOf(edge)]));
 	return {
-		labels: Object.fromEntries(
-			routeOfEachArc.map(([id, route]) => [
-				id,
-				inscriptionPoint(inscriptions.get(id) ?? "", halfwayPoint(route), obstacles),
-			]),
-		),
+		labels: inscriptionPoints(graph, nodes, routes),
 		positions: Object.fromEntries(nodes.map(({ id, x, y }) => [id, { x, y }])),
-		routes: Object.fromEntries(routeOfEachArc),
+		routes,
 	};
 }
