@@ -18,12 +18,23 @@ import { Tape, Transport } from "./transport.tsx";
 type Feed = "live" | "offline" | undefined;
 type RailTab = "history" | "log" | "node";
 
+// One thing has several words on the page, and this is how the code reads them. A "frame" is the data: the
+// marking after one entry of the runtime's log, at an index of `recording.frames`. The page shows the frame at
+// index n as "step" n (`Step n / last`, `s3`), on the transport and the tape as "event" n, and in the footer
+// and the node tab as a "position". In the code, a "step" is also a move of the cursor by one frame (`stepForward`,
+// `StepButton`). It is never a step of the net: a frame does not say which occurrences happened together.
+
 const tabs: readonly (readonly [RailTab, string])[] = [
 	["history", "Run history"],
 	["log", "Log"],
 	["node", "Node"],
 ];
-const verbs: Readonly<Record<ViewFrame["kind"], string>> = { initial: "", ingress: "ingress ", occurrence: "fired " };
+/** What the status line writes before the label of a frame. */
+const statusPrefixes: Readonly<Record<ViewFrame["kind"], string>> = {
+	initial: "",
+	ingress: "ingress ",
+	occurrence: "fired ",
+};
 /** Shown for a recording without frames, which `readRecording` of the view model rejects but a host may still pass. */
 const noFrame: ViewFrame = { kind: "initial", label: "No frames", at: null, binding: {}, marking: {}, enabled: [] };
 const noNotes: readonly ViewNote[] = [];
@@ -114,7 +125,7 @@ function Rail({
 				cursor={cursor}
 				last={Math.max(0, recording.frames.length - 1)}
 				clock={props.clock}
-				onFocus={(kind, name) => {
+				onSelectNamed={(kind, name) => {
 					// A frame names a place or a transition; the selection is the id of its node.
 					const node = recording.nodes.find((candidate) => candidate.kind === kind && candidate.name === name);
 					if (node) props.onSelect(node.id);
@@ -150,7 +161,7 @@ function keyActions(
 	};
 }
 
-/** The notes and the clock of the rail. A host that passes no notes gets no line, and one that passes no clock gets logical ticks. */
+/** The notes and the clock of the rail. A host that passes no notes gets an empty log, which says so, and one that passes no clock gets logical ticks. */
 function notesAndClock(
 	notes: readonly ViewNote[] | undefined,
 	clock: ClockText | undefined,
@@ -158,15 +169,17 @@ function notesAndClock(
 	return { notes: notes ?? noNotes, clock: clock ?? tickText };
 }
 
-/** The name of the transition of the last occurrence among the frames that a forward step brought, if any. */
+/** The name of the transition of the last occurrence among the frames that a forward step brought, if any: the label of an occurrence is that name. */
 function firedSince(frames: readonly ViewFrame[], { pulse, since, cursor }: Navigation): string | null {
 	if (pulse === 0) return null;
 	return frames.slice(since, cursor + 1).findLast(({ kind }) => kind === "occurrence")?.label ?? null;
 }
 
 /**
- * Navigates frames without changing any execution state. With `live`, `recording.frames` may grow between
- * renders: the reader follows the last frame until they move back. The host mounts a new viewer, by `key`,
+ * Navigates frames without changing any execution state. `recording` carries the frames in every case. Without
+ * `live` they are a finished recording. With `live` they are those of a running net instance, and the prop says
+ * whether its feed is connected, `"live"`, or lost, `"offline"`: `recording.frames` may then grow between
+ * renders, and the reader follows the last frame until they move back. The host mounts a new viewer, by `key`,
  * when the instance or the topology changes. `clock` writes the `at` of a frame or a note; without it the reading
  * is a logical tick, `t<at>`. A host whose clock counts milliseconds passes one that gives a time of day, and
  * keeps it the same function between renders.
@@ -193,6 +206,7 @@ export function Viewer({
 	const canFollow = live !== undefined;
 	const navigation = useNavigation(Math.max(0, frames.length - 1), canFollow, timer);
 	const { cursor, last, following, go } = navigation;
+	// The id of the selected node; the empty string while none is selected.
 	const [selected, setSelected] = useState("");
 	const [tab, setTab] = useState<RailTab>("history");
 	const [theme, nextTheme] = useTheme();
@@ -247,7 +261,7 @@ export function Viewer({
 			<Transport navigation={navigation} goLive={goLive} />
 			<footer className="statusbar">
 				<span role="status">
-					{verbs[frame.kind]}
+					{statusPrefixes[frame.kind]}
 					{frame.label}
 				</span>
 				<span className="statusbar-note">

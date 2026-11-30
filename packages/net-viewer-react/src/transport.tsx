@@ -101,7 +101,10 @@ export function Transport({
 	);
 }
 
-/** One tick per frame at even spacing, and a mark over the tick of the cursor. Without a frame there is no tick, so no mark. */
+/**
+ * One tick per frame at even spacing, and a mark over the tick of the cursor. Without a frame there is no tick,
+ * so no mark. A tick here is the button of one frame on the tape, not a tick of a clock or of the play timer.
+ */
 export function Tape({
 	frames,
 	cursor,

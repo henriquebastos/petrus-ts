@@ -10,8 +10,10 @@ type NodeData = {
 	readonly name: string;
 	readonly kind: ViewNode["kind"];
 	readonly detail: string;
-	readonly tokens: number;
-	readonly bindings: number;
+	/** The number of tokens of a place at the frame, and 0 for a transition. */
+	readonly tokenCount: number;
+	/** The number of enabled bindings of a transition at the frame, and 0 for a place. */
+	readonly bindingCount: number;
 	/** The frame at the cursor is an occurrence of this transition. */
 	readonly occurring: boolean;
 	/** The pulse of the forward step in which this transition fired, and 0 for every other node. */
@@ -29,7 +31,7 @@ export type NodePositions = NetLayout["positions"];
  * without a route; an arc with a route follows the route.
  */
 const sides = [Position.Top, Position.Right, Position.Bottom, Position.Left] as const;
-/** A place shows one dot per token up to this number, and the number itself above it. */
+/** A place shows one dot per token up to this number of tokens, and the count as a number beyond it. */
 const dotLimit = 4;
 /** A small margin, so a wide net is not drawn smaller than it must be; a small net stops near its natural size. */
 const fitOptions = { padding: 0.08, maxZoom: 1.2 } as const;
@@ -43,14 +45,14 @@ function counted(count: number, noun: string): string {
 	return `${String(count)} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-function PlaceShape({ tokens }: { readonly tokens: number }): ReactElement {
+function PlaceShape({ tokenCount }: { readonly tokenCount: number }): ReactElement {
 	return (
-		<div className="shape" role="img" aria-label={counted(tokens, "token")}>
-			{tokens > dotLimit ? (
-				<span className="token-count">{tokens}</span>
+		<div className="shape" role="img" aria-label={counted(tokenCount, "token")}>
+			{tokenCount > dotLimit ? (
+				<span className="token-count">{tokenCount}</span>
 			) : (
 				<span className="token-dots">
-					{Array.from({ length: tokens }, (_, index) => (
+					{Array.from({ length: tokenCount }, (_, index) => (
 						<i key={index} className="token-dot" />
 					))}
 				</span>
@@ -64,9 +66,9 @@ function Bar({ fired }: { readonly fired: boolean }): ReactElement {
 	return <div className="shape" data-flash={fired} />;
 }
 
-function tipState({ kind, tokens, bindings }: NodeData): string {
-	if (kind === "place") return counted(tokens, "token");
-	return bindings > 0 ? counted(bindings, "enabled binding") : "not enabled";
+function tipState({ kind, tokenCount, bindingCount }: NodeData): string {
+	if (kind === "place") return counted(tokenCount, "token");
+	return bindingCount > 0 ? counted(bindingCount, "enabled binding") : "not enabled";
 }
 
 function NodeTip({ data }: { readonly data: NodeData }): ReactElement {
@@ -89,14 +91,14 @@ function PetriNode({ data, selected }: NodeProps<DisplayNode>): ReactElement {
 			className={`petri-node ${data.kind}`}
 			data-selected={selected}
 			data-active={data.occurring}
-			data-enabled={data.bindings > 0}
-			data-tokens={data.tokens}
+			data-enabled={data.bindingCount > 0}
+			data-tokens={data.tokenCount}
 		>
 			{sides.map((side) => (
 				<Handle key={`in-${side}`} id={`in-${side}`} type="target" position={side} isConnectable={false} />
 			))}
 			{data.kind === "place" ? (
-				<PlaceShape tokens={data.tokens} />
+				<PlaceShape tokenCount={data.tokenCount} />
 			) : (
 				<Bar key={data.firedPulse} fired={data.firedPulse > 0} />
 			)}
@@ -139,14 +141,15 @@ function arcHandles(
 }
 
 /**
- * The node's display state at one frame. A frame speaks of places and transitions by name, so the node is found
- * by `node.name`. Only the transition that fired in the last forward step gets the pulse.
+ * The node's display state at one frame. A frame speaks of places and transitions by name, so the marking, the
+ * enabled bindings and the occurrence are read by `node.name`: the label of an occurrence is the name of its
+ * transition. Only the transition that fired in the last forward step gets the pulse.
  */
 function nodeState(node: NodeData, frame: ViewFrame, firedName: string | null, pulse: number): NodeData {
-	if (node.kind === "place") return { ...node, tokens: viewTokens(frame.marking, node.name).length };
+	if (node.kind === "place") return { ...node, tokenCount: viewTokens(frame.marking, node.name).length };
 	return {
 		...node,
-		bindings: frame.enabled.filter(({ transition }) => transition === node.name).length,
+		bindingCount: frame.enabled.filter(({ transition }) => transition === node.name).length,
 		occurring: frame.kind === "occurrence" && node.name === frame.label,
 		firedPulse: node.name === firedName ? pulse : 0,
 	};
@@ -219,8 +222,8 @@ export function NetCanvas({
 				name: node.name,
 				kind: node.kind,
 				detail: node.detail,
-				tokens: 0,
-				bindings: 0,
+				tokenCount: 0,
+				bindingCount: 0,
 				occurring: false,
 				firedPulse: 0,
 			},
@@ -231,8 +234,8 @@ export function NetCanvas({
 		selected: selected === node.id,
 		data: nodeState(node.data, frame, firedName, pulse),
 	}));
-	const enabledIds = new Set(nodes.filter(({ data }) => data.bindings > 0).map(({ id }) => id));
-	// An arc knows its ends by id, so the fired transition goes to the arcs as an id.
+	const enabledIds = new Set(nodes.filter(({ data }) => data.bindingCount > 0).map(({ id }) => id));
+	// An arc knows its ends by id, so the fired transition goes to the arcs as an id: that of the one node with a pulse.
 	const firedId = nodes.find(({ data }) => data.firedPulse > 0)?.id ?? null;
 	const edges: Edge[] = recording.arcs.map((arc) => {
 		const tone = arcTone(arc, selected, enabledIds);

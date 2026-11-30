@@ -3,7 +3,11 @@ import type { ViewFrame, ViewMarking } from "@petrus/net-view-model";
 import { markingChange } from "@petrus/net-view-model";
 import type { ClockText } from "./history.tsx";
 
-type Focus = (kind: "place" | "transition", name: string) => void;
+/**
+ * Selects the node of a place or a transition that a frame names. A frame knows names and the selection is the
+ * id of a node, so the viewer looks the node up.
+ */
+type SelectNamed = (kind: "place" | "transition", name: string) => void;
 
 const labelCaptions: Readonly<Record<ViewFrame["kind"], string>> = {
 	initial: "Label",
@@ -15,8 +19,8 @@ const labelCaptions: Readonly<Record<ViewFrame["kind"], string>> = {
 const lineLimit = 44;
 
 /**
- * A short value on one line. A long value is folded to the start of that line, and the reader opens it to see
- * all of it, so a step with long tokens still shows whole.
+ * A short value on one line. A long value is folded: the stylesheet cuts its one line where the rail ends, and
+ * the reader opens it to see all of it, so a step with long tokens still shows whole.
  */
 function JsonValue({ value, label }: { readonly value: unknown; readonly label?: string | undefined }): ReactElement {
 	const line = JSON.stringify(value);
@@ -36,14 +40,14 @@ function JsonValue({ value, label }: { readonly value: unknown; readonly label?:
 }
 
 /** A name that selects its node, so the reader can go from a step to the tokens behind it. */
-function FocusName({
+function SelectableName({
 	kind,
 	name,
-	onFocus,
+	onSelectNamed,
 }: {
 	readonly kind: "place" | "transition";
 	readonly name: string;
-	readonly onFocus: Focus;
+	readonly onSelectNamed: SelectNamed;
 }): ReactElement {
 	return (
 		<button
@@ -52,7 +56,7 @@ function FocusName({
 			data-kind={kind}
 			title={`Select the ${kind} ${name}`}
 			onClick={() => {
-				onFocus(kind, name);
+				onSelectNamed(kind, name);
 			}}
 		>
 			{name}
@@ -63,15 +67,16 @@ function FocusName({
 function ChangeSide({
 	side,
 	sign,
-	marking,
-	onFocus,
+	tokensByPlace,
+	onSelectNamed,
 }: {
 	readonly side: "Removed" | "Added";
 	readonly sign: string;
-	readonly marking: ViewMarking;
-	readonly onFocus: Focus;
+	/** One side of a marking change: the tokens that left each place, or those that arrived. */
+	readonly tokensByPlace: ViewMarking;
+	readonly onSelectNamed: SelectNamed;
 }): ReactElement | null {
-	const places = Object.entries(marking);
+	const places = Object.entries(tokensByPlace);
 	if (places.length === 0) return null;
 	return (
 		<div className="change-side" role="group" aria-label={`${side} tokens`} data-side={side.toLowerCase()}>
@@ -79,7 +84,7 @@ function ChangeSide({
 			{places.map(([place, tokens]) => (
 				<div key={place} className="change-place">
 					<div className="change-row">
-						<FocusName kind="place" name={place} onFocus={onFocus} />
+						<SelectableName kind="place" name={place} onSelectNamed={onSelectNamed} />
 						<span className="change-delta">
 							{sign}
 							{tokens.length}
@@ -98,11 +103,11 @@ function ChangeSide({
 function MarkingChangeSection({
 	before,
 	after,
-	onFocus,
+	onSelectNamed,
 }: {
 	readonly before: ViewMarking;
 	readonly after: ViewMarking;
-	readonly onFocus: Focus;
+	readonly onSelectNamed: SelectNamed;
 }): ReactElement {
 	const { removed, added } = markingChange(before, after);
 	const unchanged = Object.keys(removed).length + Object.keys(added).length === 0;
@@ -112,8 +117,8 @@ function MarkingChangeSection({
 				Marking change: removed / added (derived)
 			</h3>
 			{unchanged && <p className="empty">No token changed place.</p>}
-			<ChangeSide side="Removed" sign="−" marking={removed} onFocus={onFocus} />
-			<ChangeSide side="Added" sign="+" marking={added} onFocus={onFocus} />
+			<ChangeSide side="Removed" sign="−" tokensByPlace={removed} onSelectNamed={onSelectNamed} />
+			<ChangeSide side="Added" sign="+" tokensByPlace={added} onSelectNamed={onSelectNamed} />
 		</section>
 	);
 }
@@ -121,10 +126,10 @@ function MarkingChangeSection({
 /** One pill per enabled transition, with the number of its enabled bindings when there is more than one. */
 function EnabledSection({
 	enabled,
-	onFocus,
+	onSelectNamed,
 }: {
 	readonly enabled: ViewFrame["enabled"];
-	readonly onFocus: Focus;
+	readonly onSelectNamed: SelectNamed;
 }): ReactElement {
 	const counts = new Map<string, number>();
 	for (const { transition } of enabled) counts.set(transition, (counts.get(transition) ?? 0) + 1);
@@ -137,7 +142,7 @@ function EnabledSection({
 			<div className="pills">
 				{[...counts].map(([transition, count]) => (
 					<span key={transition} className="pill">
-						<FocusName kind="transition" name={transition} onFocus={onFocus} />
+						<SelectableName kind="transition" name={transition} onSelectNamed={onSelectNamed} />
 						{count > 1 && <span className="pill-count">×{count}</span>}
 					</span>
 				))}
@@ -159,11 +164,11 @@ function BindingSection({ binding }: { readonly binding: ViewFrame["binding"] })
 function Facts({
 	frame,
 	clock,
-	onFocus,
+	onSelectNamed,
 }: {
 	readonly frame: ViewFrame;
 	readonly clock: ClockText;
-	readonly onFocus: Focus;
+	readonly onSelectNamed: SelectNamed;
 }): ReactElement {
 	return (
 		<dl className="step-facts">
@@ -174,7 +179,7 @@ function Facts({
 			<dt>{labelCaptions[frame.kind]}</dt>
 			<dd>
 				{frame.kind === "occurrence" ? (
-					<FocusName kind="transition" name={frame.label} onFocus={onFocus} />
+					<SelectableName kind="transition" name={frame.label} onSelectNamed={onSelectNamed} />
 				) : (
 					<strong>{frame.label}</strong>
 				)}
@@ -192,24 +197,24 @@ export function StepInspector({
 	cursor,
 	last,
 	clock,
-	onFocus,
+	onSelectNamed,
 }: {
 	readonly frame: ViewFrame;
 	readonly before: ViewMarking;
 	readonly cursor: number;
 	readonly last: number;
 	readonly clock: ClockText;
-	readonly onFocus: Focus;
+	readonly onSelectNamed: SelectNamed;
 }): ReactElement {
 	return (
 		<section className="step-inspector" aria-label="Step inspector">
 			<header className="step-header">
 				Step {cursor} / {last}
 			</header>
-			<Facts frame={frame} clock={clock} onFocus={onFocus} />
+			<Facts frame={frame} clock={clock} onSelectNamed={onSelectNamed} />
 			<BindingSection binding={frame.binding} />
-			<MarkingChangeSection before={before} after={frame.marking} onFocus={onFocus} />
-			<EnabledSection enabled={frame.enabled} onFocus={onFocus} />
+			<MarkingChangeSection before={before} after={frame.marking} onSelectNamed={onSelectNamed} />
+			<EnabledSection enabled={frame.enabled} onSelectNamed={onSelectNamed} />
 		</section>
 	);
 }

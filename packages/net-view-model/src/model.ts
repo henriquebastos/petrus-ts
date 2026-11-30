@@ -29,8 +29,10 @@ export type NetGraph = { readonly nodes: readonly ViewNode[]; readonly arcs: rea
 export type Point = { readonly x: number; readonly y: number };
 
 /**
- * Layout data is independent of topology and execution. `positions` is keyed by the id of a node; `routes` and
- * `labels` are keyed by the id of an arc. A route holds the points of its arc from the source to the target.
+ * Layout data is independent of topology and execution. `positions` is keyed by the id of a node and holds the
+ * top-left corner of its shape. `routes` and `labels` are keyed by the id of an arc: a route holds the points of
+ * the arc from its source to its target, and a label is the centre of the arc's inscription. The routes of
+ * the `@petrus/net-layout` package start and end on the outlines of the two shapes.
  */
 export type NetLayout = {
 	readonly positions: Readonly<Record<string, Point>>;
@@ -46,14 +48,18 @@ export type NetLayout = {
 export type ViewMarking = Readonly<Record<string, readonly unknown[]>>;
 
 /**
- * One frame: the marking after one entry of the log, or the initial marking. Enablement is supplied by Petrus,
+ * One frame: the marking after one entry of the log, or the initial marking. "The log" in this file is the
+ * runtime's log of a net instance, whose entries are of two kinds: an `ingress`, the tokens that one request
+ * put on places from outside the net, and an `occurrence` of a transition. Enablement is supplied by Petrus,
  * not inferred by a renderer; `enabled[].transition` is the name of a transition.
  */
 export type ViewFrame = {
 	readonly kind: "initial" | "ingress" | "occurrence";
 	/** By kind: a caption for the initial marking, the request id of the ingress, or the name of the transition that occurred. */
 	readonly label: string;
+	/** The time of the entry on the host's clock; null for the initial marking, which no entry made. */
 	readonly at: number | null;
+	/** The binding of an occurrence; empty for the other kinds. */
 	readonly binding: Readonly<Record<string, unknown>>;
 	readonly marking: ViewMarking;
 	readonly enabled: readonly {
@@ -77,7 +83,11 @@ export type Recording = NetGraph & {
 	readonly committedMarking: ViewMarking;
 };
 
-/** One line of the host's log. `position` is the number of frames that existed when the host wrote it. */
+/**
+ * One line of the host's log: free text that the host prints as it works, which is not the runtime's log that
+ * the frames replay. `position` is the number of frames that existed when the host wrote the line, a count and
+ * not an index: the line was written after the frame at index `position - 1`, or before any frame when it is 0.
+ */
 export type ViewNote = {
 	readonly position: number;
 	readonly at: number;

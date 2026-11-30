@@ -15,7 +15,7 @@ type Role = "input" | "output";
 
 /** A lead dot and two fading dots behind it, in milliseconds after the start of their phase. */
 const trailDelays = [0, 36, 54] as const;
-/** Input arcs carry their dots first. Output arcs start when those arrive. */
+/** Input arcs carry their dots first. Output arcs start when those arrive: a dot travels for 300 ms, as `style.css` says. */
 const phaseStart: Readonly<Record<Role, number>> = { input: 0, output: 300 };
 const cornerRadius = 10;
 /** The arrowhead stops short of the node, so it does not touch the shape. */
@@ -70,8 +70,11 @@ function roundedPath(start: Point, second: Point, rest: readonly Point[]): strin
 	return `${walk.path} L ${coordinatesToward(walk.at, walk.before, nodeGap)}`;
 }
 
-/** The path of an arc and a place for its inscription. An arc without a route is a Bezier curve between its handles. */
-function routePath(props: EdgeProps<ReplayArc>): readonly [string, number, number] {
+/**
+ * The path of an arc, and the point of its inscription for a layout that gives none: 14 units under the middle
+ * of the first segment. An arc without a route is a Bezier curve between its handles.
+ */
+function pathAndInscriptionPoint(props: EdgeProps<ReplayArc>): readonly [string, number, number] {
 	const [start, second, ...rest] = props.data.route;
 	if (start === undefined || second === undefined) {
 		const [path, x, y] = getBezierPath(props);
@@ -80,9 +83,12 @@ function routePath(props: EdgeProps<ReplayArc>): readonly [string, number, numbe
 	return [roundedPath(start, second, rest), (start.x + second.x) / 2, (start.y + second.y) / 2 + 14];
 }
 
-/** Token travel shows a forward step to the next frames, never a step back. */
+/**
+ * Draws an arc at every frame: its path, its inscription when the canvas passes one, and the token travel of a
+ * forward step, never of a step back. React Flow calls an arc an edge, and so do the names that it reads.
+ */
 export function ReplayEdge(props: EdgeProps<ReplayArc>): ReactElement {
-	const [path, labelX, labelY] = routePath(props);
+	const [path, labelX, labelY] = pathAndInscriptionPoint(props);
 	const label = props.data.labelPosition ?? { x: labelX, y: labelY };
 	return (
 		<>

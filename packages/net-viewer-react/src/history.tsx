@@ -12,18 +12,19 @@ export type ClockText = (at: number) => string;
 /** A logical clock reading: the clock of a recording counts ticks, not milliseconds. */
 export const tickText: ClockText = (at) => `t${String(at)}`;
 
+/** One side of a marking change as counts: for each place, how many tokens left it or arrived. */
 function Deltas({
-	marking,
+	tokensByPlace,
 	sign,
 	side,
 }: {
-	readonly marking: ViewMarking;
+	readonly tokensByPlace: ViewMarking;
 	readonly sign: string;
 	readonly side: "removed" | "added";
 }): ReactElement {
 	return (
 		<>
-			{Object.entries(marking).map(([place, tokens]) => (
+			{Object.entries(tokensByPlace).map(([place, tokens]) => (
 				<span key={place} className="delta" data-side={side}>
 					{place} {sign}
 					{tokens.length}
@@ -41,8 +42,8 @@ const derivedChange = "Marking change (derived)";
  * repeats the content.
  */
 function changeLabel(kind: ViewFrame["kind"], removed: ViewMarking, added: ViewMarking): string {
-	const deltas = (marking: ViewMarking, sign: string): readonly string[] =>
-		Object.entries(marking).map(([place, tokens]) => `${place} ${sign}${String(tokens.length)}`);
+	const deltas = (tokensByPlace: ViewMarking, sign: string): readonly string[] =>
+		Object.entries(tokensByPlace).map(([place, tokens]) => `${place} ${sign}${String(tokens.length)}`);
 	return `${derivedChange}: ${[kind, ...deltas(removed, "−"), ...deltas(added, "+")].join(", ")}`;
 }
 
@@ -100,8 +101,8 @@ const HistoryCard = memo(function HistoryCard({
 				</span>
 				<span className="card-change" title={derivedChange} aria-label={changeLabel(frame.kind, removed, added)}>
 					<span className="card-kind">{frame.kind}</span>
-					<Deltas marking={removed} sign="−" side="removed" />
-					<Deltas marking={added} sign="+" side="added" />
+					<Deltas tokensByPlace={removed} sign="−" side="removed" />
+					<Deltas tokensByPlace={added} sign="+" side="added" />
 				</span>
 				<EnabledPills enabled={frame.enabled} />
 			</button>
