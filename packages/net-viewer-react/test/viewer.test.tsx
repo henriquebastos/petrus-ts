@@ -117,6 +117,24 @@ test("a recorded viewer starts at the first ingress, does not follow, and offers
 	expect(position()).toBe("2 / 4");
 });
 
+test("a recording opens at its first ingress, wherever it is, and at frame 0 without one", () => {
+	const { frames } = recordingOf(5);
+	// The frames of the fixture by index: 0 is initial, 1 and 4 are ingresses, 2 and 3 are occurrences.
+	const opensAt = (indexes: readonly number[], live?: "live"): string | undefined => {
+		const recording = { ...recordingOf(0), frames: indexes.flatMap((index) => frames[index] ?? []) };
+		render(<Viewer recording={recording} layout={layout} timer={idle} live={live} />);
+		const shown = position();
+		cleanup();
+		return shown;
+	};
+	expect(opensAt([0, 1, 2, 3, 4])).toBe("1 / 4");
+	expect(opensAt([0, 2, 3, 1, 4])).toBe("3 / 4");
+	expect(opensAt([1, 2])).toBe("0 / 1");
+	expect(opensAt([0, 2, 3])).toBe("0 / 2");
+	expect(opensAt([0])).toBe("0 / 0");
+	expect(opensAt([0, 2, 1, 3], "live")).toBe("3 / 3");
+});
+
 test("frames that arrive under a following reader flash the last occurrence that arrived, and a jump does not", () => {
 	const { rerender } = render(viewer(2, "live"));
 	expect(node("transition:produce").querySelector('[data-flash="true"]')).toBeNull();

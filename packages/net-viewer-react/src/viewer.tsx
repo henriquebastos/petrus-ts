@@ -213,7 +213,7 @@ export function Viewer({
 	const { frames } = recording;
 	// An offline feed is still that of a running net instance: its reader keeps following.
 	const canFollow = live !== undefined;
-	const navigation = useNavigation(Math.max(0, frames.length - 1), canFollow, timer);
+	const navigation = useNavigation(frames, canFollow, timer);
 	const { cursor, last, following, go } = navigation;
 	// The id of the selected node; the empty string while none is selected.
 	const [selected, setSelected] = useState("");

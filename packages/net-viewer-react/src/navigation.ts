@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import type { ViewFrame } from "@petrus/net-view-model";
 
 /** Calls `tick` every `milliseconds` until the returned function is called. A host passes the browser's interval. */
 export type PlayTimer = (milliseconds: number, tick: () => void) => () => void;
@@ -34,13 +35,21 @@ export type Navigation = {
 	readonly togglePlay: () => void;
 };
 
+/** The index of the last frame, and 0 without a frame. */
+function lastOf(frames: readonly ViewFrame[]): number {
+	return Math.max(0, frames.length - 1);
+}
+
 /**
- * A reader who may follow starts at the last frame and follows it. A reader of a recording starts at frame 1,
- * the first after the initial marking and so most often the first ingress; nothing checks its kind. Without a
- * frame 1 the start is frame 0.
+ * A reader who may follow starts at the last frame and follows it. A reader of a recording starts at the first
+ * frame whose kind is `ingress`, and at frame 0 when the recording has none.
  */
-function start(last: number, canFollow: boolean): CursorState {
-	return { cursor: canFollow ? last : Math.min(1, last), following: canFollow, playing: false };
+function start(frames: readonly ViewFrame[], canFollow: boolean): CursorState {
+	const firstIngress = Math.max(
+		0,
+		frames.findIndex(({ kind }) => kind === "ingress"),
+	);
+	return { cursor: canFollow ? lastOf(frames) : firstIngress, following: canFollow, playing: false };
 }
 
 /** A reader who reaches the last frame, or asks for one past it, follows the last frame, and a play ends there. */
@@ -108,8 +117,9 @@ function stepForward(state: CursorState): CursorState {
  * instance: only their reader follows the last frame. The stored state of a recording may say `following` too,
  * after it reached the end; `canFollow` masks it.
  */
-export function useNavigation(last: number, canFollow: boolean, timer: PlayTimer): Navigation {
-	const [stored, setStored] = useState(() => start(last, canFollow));
+export function useNavigation(frames: readonly ViewFrame[], canFollow: boolean, timer: PlayTimer): Navigation {
+	const last = lastOf(frames);
+	const [stored, setStored] = useState(() => start(frames, canFollow));
 	const settled = settle(stored, last, canFollow);
 	// Set during render: React renders again at once with the settled state, and `settle` returns a settled
 	// state as it is, so that render sets nothing.
