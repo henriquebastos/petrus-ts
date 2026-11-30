@@ -101,7 +101,7 @@ export function Transport({
 	);
 }
 
-/** One tick per frame at even spacing, and a mark over the tick of the cursor. */
+/** One tick per frame at even spacing, and a mark over the tick of the cursor. Without a frame there is no tick, so no mark. */
 export function Tape({
 	frames,
 	cursor,
@@ -132,9 +132,11 @@ export function Tape({
 						}}
 					/>
 				))}
-				<span className="tape-cursor" style={{ left: left(cursor) }} aria-hidden="true">
-					▼
-				</span>
+				{frames.length > 0 && (
+					<span className="tape-cursor" style={{ left: left(cursor) }} aria-hidden="true">
+						▼
+					</span>
+				)}
 			</div>
 		</nav>
 	);

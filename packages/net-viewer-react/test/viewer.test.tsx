@@ -343,3 +343,15 @@ test("a cursor past the end is shown at the last frame, and a recording without 
 	expect(position()).toBe("0 / 0");
 	expect(sentence()).toBe("No frames");
 });
+
+test("the tape of a recording without frames has no tick, and no mark at a place that is not a number", () => {
+	render(viewer(0));
+	const tape = screen.getByRole("navigation", { name: "Event timeline" });
+	expect(tape.querySelectorAll(".tick")).toHaveLength(0);
+	const places = [...tape.querySelectorAll<HTMLElement>(".tape-cursor")].map((mark) => mark.style.left);
+	expect(places.filter((left) => !/^\d+(\.\d+)?%$/.test(left))).toStrictEqual([]);
+	cleanup();
+	render(viewer(2));
+	const marks = [...document.querySelectorAll<HTMLElement>(".tape-cursor")].map((mark) => mark.style.left);
+	expect(marks).toStrictEqual(["75%"]);
+});
