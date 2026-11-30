@@ -18,6 +18,7 @@ export function replayEntry(net: Net, before: Marking, entry: LogEntry): Replaye
 		frame: {
 			...inspectMarking(net, marking),
 			kind: entry.kind,
+			// By kind: the request id of an ingress, or the name of the transition that occurred.
 			label: entry.kind === "ingress" ? entry.requestId : entry.transition,
 			at: entry.at,
 			binding: entry.kind === "occurrence" ? entry.binding : {},

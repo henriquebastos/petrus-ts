@@ -56,9 +56,11 @@ function withFrames(view: LiveView, update: Extract<LiveMessage, { type: "frames
 }
 
 /**
- * A feed sends its notes again after each snapshot. A note that the view holds at its `seq` changes nothing. Another
- * note at a `seq` that the view holds comes from a new feed of the same instance, after a restart of its host: the
- * log goes on from there with the new feed's lines. A `seq` past the next one means the display missed a note.
+ * A feed sends all its notes again, after the snapshot, to each display that connects. A note that the view holds
+ * at its `seq` changes nothing. Another note at a `seq` that the view holds comes from a new feed of the same
+ * instance, after a restart of its host: the view drops its notes from that `seq` on and takes this one. A feed
+ * counts from 0, so the first note of a new feed drops every note of the feed before it. A `seq` past the next
+ * one means the display missed a note.
  */
 function withNote(view: LiveView, { seq, note: line }: Extract<LiveMessage, { type: "note" }>): LiveView | "resync" {
 	if (seq > view.notes.length) return "resync";
@@ -67,8 +69,9 @@ function withNote(view: LiveView, { seq, note: line }: Extract<LiveMessage, { ty
 }
 
 /**
- * A snapshot replaces the recording and ends a failure. The notes of another instance are not its own. The notes
- * that came before any snapshot are: a feed can send lines of its host before the host has its net instance.
+ * A snapshot replaces the recording and ends a failure. It drops the notes of another instance. It keeps the notes
+ * of its own instance, which the next note of a new feed may still drop (see `withNote`), and the notes that came
+ * before any snapshot: a feed can send lines of its host before the host has its net instance.
  */
 function withRecording(view: LiveView, { instance, recording }: Extract<LiveMessage, { type: "recording" }>): LiveView {
 	const own = view.instance === null || view.instance === instance;
@@ -93,7 +96,8 @@ function applyTo(held: LiveView, update: LiveMessage): LiveView | "resync" {
 /**
  * The view after one message, or `resync` when the message does not follow what the view holds: the display then
  * opens the feed again, and the snapshot that every feed starts with replaces the view. A snapshot keeps the notes
- * of its own instance, and those that came before any instance, and drops those of another.
+ * of its own instance, and those that came before any instance, and drops those of another. The first note of a
+ * new feed then replaces the notes of the feed before it.
  */
 export function applyLive(view: LiveView | null, update: LiveMessage): LiveView | "resync" {
 	return applyTo(view ?? nothing, update);

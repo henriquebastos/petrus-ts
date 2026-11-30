@@ -11,14 +11,14 @@ const node = Type.Object({
 });
 const arc = Type.Object({ id: Type.String(), source: Type.String(), target: Type.String(), label: Type.String() });
 const marking = Type.Record(Type.String(), Type.Array(Type.Unknown()));
-const element = Type.Object({ transition: Type.String(), binding: Type.Record(Type.String(), Type.Unknown()) });
+const enabledBinding = Type.Object({ transition: Type.String(), binding: Type.Record(Type.String(), Type.Unknown()) });
 const frame = Type.Object({
 	kind: Type.Union([Type.Literal("initial"), Type.Literal("ingress"), Type.Literal("occurrence")]),
 	label: Type.String(),
 	at: Type.Union([Type.Number(), Type.Null()]),
 	binding: Type.Record(Type.String(), Type.Unknown()),
 	marking,
-	enabled: Type.Array(element),
+	enabled: Type.Array(enabledBinding),
 });
 
 const recording = Type.Object({
@@ -37,12 +37,13 @@ export function readRecording(value: unknown): Recording {
 	return value;
 }
 
-const position = Type.Integer({ minimum: 0 });
-const note = Type.Object({ position, at: Type.Number(), source: Type.String(), text: Type.String() });
+/** A number of frames or of notes: the `position` of a note, the `from` of new frames, the `seq` of a note. */
+const count = Type.Integer({ minimum: 0 });
+const note = Type.Object({ position: count, at: Type.Number(), source: Type.String(), text: Type.String() });
 const liveMessage = Type.Union([
 	Type.Object({ type: Type.Literal("recording"), instance: Type.String(), recording }),
-	Type.Object({ type: Type.Literal("frames"), from: position, frames: Type.Array(frame), committedMarking: marking }),
-	Type.Object({ type: Type.Literal("note"), seq: position, note }),
+	Type.Object({ type: Type.Literal("frames"), from: count, frames: Type.Array(frame), committedMarking: marking }),
+	Type.Object({ type: Type.Literal("note"), seq: count, note }),
 	Type.Object({ type: Type.Literal("failed"), message: Type.String() }),
 ]);
 
