@@ -403,14 +403,15 @@ describe("openHost", () => {
 		expect(await cycleTokensIn(storage)).toBe(1);
 	});
 
-	test("a host that made the starts of one run ends as failed, and a new start goes on", async () => {
+	test("a host that reached the start limit of one run ends as failed, and a new start goes on", async () => {
 		writeFileSync(file, "First?\n");
 		const storage = new DiskStorage();
 		const model = fauxModel();
 		// One turn takes four starts: read, answer, publish, and the read after the block. The next save, which the
 		// host reports a quiet time after its start, finds no start left.
 		const first = await hostOver(storage, model, { startLimit: 4 });
-		const paused = "the net made the 4 starts of transitions of one start of the host; start the host again to go on";
+		const paused =
+			"the net reached the limit of 4 transition starts for one run of the host; start the host again to go on";
 		expect(await first.host.ended).toStrictEqual({ reason: "failed", error: new Error(paused) });
 		expect(first.logs.slice(1)).toStrictEqual([
 			"block 1 written",
@@ -434,7 +435,8 @@ describe("openHost", () => {
 			watch: () => () => undefined,
 			setTimer: createTimers().setTimer,
 		});
-		const paused = "the net made the 1 starts of transitions of one start of the host; start the host again to go on";
+		const paused =
+			"the net reached the limit of 1 transition starts for one run of the host; start the host again to go on";
 		expect(await host.ended).toStrictEqual({ reason: "failed", error: new Error(paused) });
 		expect(logs.slice(1)).toStrictEqual([`report start limit: ${paused}`, `failed: ${paused}`]);
 		expect(model.requests()).toStrictEqual([]);

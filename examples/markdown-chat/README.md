@@ -92,10 +92,10 @@ loses a message or answers one twice:
 - A model failure puts a note in the block and the detail on the terminal. Test:
   `test/net.test.ts` "a model error gives its error text to the host, and the block holds only the note with the
   reason".
-- Exit code 1: a failed Harness, close or start (one line), a second Ctrl+C, a broken watch, or 10,000 starts
-  of transitions in one run, about 2,000 turns. Tests: `test/host.test.ts` "a watch that
-  breaks is logged and ends the host as failed, with exit code 1", "a host that made the starts of one run
-  ends as failed, and a new start goes on" and "a pause at the end of a transition ends the host".
+- Exit code 1: a failed Harness, close or start (one line), a second Ctrl+C, a broken watch, or 10,000
+  transition starts in one run, about 2,000 turns. Tests: `test/host.test.ts` "a watch that
+  breaks is logged and ends the host as failed, with exit code 1", "a host that reached the start limit of one
+  run ends as failed, and a new start goes on" and "a pause at the end of a transition ends the host".
 - Exit code 2, with one line: a wrong command line, or a path that cannot be the chat file. Test:
   `test/main.test.ts` "a directory as the chat file prints one line and no stack, and exits with 2".
 

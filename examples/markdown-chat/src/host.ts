@@ -258,8 +258,8 @@ export async function openHost(options: HostOptions): Promise<Host> {
 	// starts nothing for them. The host asks after each save that it enqueues, and after each commit (below).
 	const failWhenPaused = async (): Promise<void> => {
 		if ((await instance.budget(context)).paused) {
-			const made = `the net made the ${String(options.startLimit)} starts of transitions of one start of the host`;
-			fail("start limit", new Error(`${made}; start the host again to go on`));
+			const reached = `the net reached the limit of ${String(options.startLimit)} transition starts for one run of the host`;
+			fail("start limit", new Error(`${reached}; start the host again to go on`));
 		}
 	};
 	const enqueueSave = async (requestId: string): Promise<void> => {
