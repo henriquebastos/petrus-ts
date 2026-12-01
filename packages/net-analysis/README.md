@@ -36,8 +36,10 @@ Paths are relative to this package.
 - Every edge is a firing, and the path to every state replays to its marking.
   Test: `test/analysis.test.ts` "every edge is a firing, and the path to every state replays to its marking".
 - Steps reach no marking that the search does not find: a step's elements fire one by one, in firing order
-  (`packages/petri-net/docs/steps.md`). The test's policies reorder elements and pick one twice. So a proof holds for every selection policy. A refutation may need an order
-  that a given policy never chooses. Test: `test/analysis.test.ts`
+  (`packages/petri-net/docs/steps.md`). The test's policies reorder elements and pick one twice. So a policy
+  reaches a subset of the states: a proof of `boundedness`, `deadlockFreedom` or `placeInvariant` holds for every
+  selection policy, and so does a `noDeadTransitions` refutation. A `noDeadTransitions` proof may not, because a
+  policy can always choose another transition. The other refutations may need an order that a policy never chooses. Test: `test/analysis.test.ts`
   "every marking that steps of any policy reach is a state, so step semantics reach nothing more".
 - `boundedness` proves the bounds that the model gives. Its refutation is sound: firing in `petri-net` is monotone,
   because a guard and an arc expression read only the binding and no arc tests for absence. So when a path leads

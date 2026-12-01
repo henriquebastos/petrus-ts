@@ -56,7 +56,7 @@ describe("examples", () => {
 			"  (mutex) holds at most 1",
 			"  (busy) holds at most 1",
 			"  (done) holds at most 2",
-			"f.pnet:13:1: note[PA302]: the net stops only in a final marking",
+			"f.pnet:13:1: note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold",
 			"f.pnet:1:1: note[PA303]: every transition can occur",
 			'f.pnet:14:1: note[PA304]: invariant "one holder" holds in every reachable marking',
 		]);
@@ -119,7 +119,7 @@ describe("examples", () => {
 			"f.pnet:1:11: error[PA303]: transition never is dead: no reachable marking enables it",
 		]);
 		expect(lines(dead).filter((line) => line.includes("PA302"))).toStrictEqual([
-			"f.pnet:4:1: note[PA302]: the net stops only in a final marking",
+			"f.pnet:4:1: note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold",
 		]);
 	});
 
@@ -160,6 +160,10 @@ describe("examples", () => {
 			"    expect (a) == ()",
 			"    expect quiescent",
 		]);
+		const ticking = checkNet("(on) -> [tick] -> (on)\nmarking initial (on) <- ()\n", limits);
+		expect(lines(ticking).filter((line) => line.includes("PA302"))).toStrictEqual([
+			"f.pnet:1:1: note[PA302]: the net never stops: every reachable marking enables a transition",
+		]);
 		const twice = checkNet("(go) -> [t] -> (p)\n[t] -> (p)\nmarking initial (go) <- ()\n", limits);
 		expect(lines(twice).filter((line) => line.startsWith("    "))).toStrictEqual([
 			"    fire [t]",
@@ -196,7 +200,7 @@ describe("examples", () => {
 		].join("\n");
 		expect(lines(checkNet(counter, limits)).filter((line) => !line.startsWith("  "))).toStrictEqual([
 			"f.pnet:1:1: note[PA301]: the net is bounded",
-			"f.pnet:11:1: note[PA302]: the net stops only in a final marking",
+			"f.pnet:11:1: note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold",
 			"f.pnet:8:15: error[PA303]: transition skip is dead: no reachable marking enables it",
 			'f.pnet:12:1: note[PA304]: invariant "one counter" holds in every reachable marking',
 		]);

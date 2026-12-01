@@ -24,7 +24,7 @@ describe("the classical nets as text", () => {
 		expect(report.diagnostics.map(({ severity, code, message }) => `${severity}[${code}]: ${message}`)).toStrictEqual(
 			[
 				"note[PA301]: the net is bounded",
-				"note[PA302]: the net stops only in a final marking",
+				"note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold",
 				"note[PA303]: every transition can occur",
 				'note[PA304]: invariant "one holder" holds in every reachable marking',
 				'note[PA304]: invariant "each process in one stage" holds in every reachable marking',

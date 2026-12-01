@@ -38,7 +38,7 @@ the file, but the summary line says `passed, but a check did not decide; raise -
 | Code | Check | Points at | Counterexample |
 | ---- | ----- | --------- | -------------- |
 | PA301 | the net is bounded | the net line; the unbounded place | `path` to a marking, `repeat` lines that add tokens |
-| PA302 | it stops only in a final marking | the final line, or the net line | a play to the dead marking |
+| PA302 | it stops only in a final marking, or never without a final line | the final line, or the net line | a play to the dead marking |
 | PA303 | no transition is dead | the net line; each dead transition | none: no reachable marking enables it |
 | PA304 | each invariant holds | the invariant line | a play to a marking with another sum |
 
@@ -72,6 +72,10 @@ Paths are relative to this package.
 ## 4 Limits
 
 - The proofs hold for Jensen's semantics: every interleaving of binding elements. A runtime selection policy reaches
-  a subset of those markings, so a proof holds for it, and a refutation may need an order it never chooses.
+  a subset of those markings. So a proof of PA301, PA302 or PA304 holds for it, as these are claims about every
+  reachable marking, and a PA303 refutation holds for it too. A PA303 proof may not: a policy can always choose
+  another transition. A refutation of PA301, PA302 or PA304 may need an order that the policy never chooses.
+- A marking is final when each place of one `final` alternative holds a token; the other places may hold tokens
+  too. This is weaker than van der Aalst's proper completion, and the PA302 note says so.
 - A handler transition is analysed as written in the file: the start, the busy place and the end. The outside work
   that a handler does is not in the net.

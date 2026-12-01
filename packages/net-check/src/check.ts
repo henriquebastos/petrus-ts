@@ -88,7 +88,7 @@ function boundLines(bounds: Readonly<Record<PlaceId, number>>): readonly string[
 
 /**
  * A counterexample as a play: indented lines that an agent can paste into a `.play` file next to the net, and run
- * with `pnpm net-play`. It fires the path and expects the marking it reaches.
+ * with `pnpm net-play`. It fires the path and expects the tokens of each place that holds any.
  */
 function playLines(
 	net: string | undefined,
@@ -104,7 +104,7 @@ function deadlockFinding(space: StateSpace, { finals, sources }: LoweredNet, net
 	const verdict = deadlockFreedom(space, (marking) => isFinal(finals, marking));
 	switch (verdict.status) {
 		case "proved":
-			return finding("PA302", "note", "the net stops only in a final marking", span);
+			return finding("PA302", "note", stopsOnlyWhenFinal(finals), span);
 		case "refuted":
 			return finding("PA302", "error", "the net stops in a marking that is not final", span, [
 				...playLines(net, verdict.path, verdict.marking, true),
@@ -118,6 +118,12 @@ function deadlockFinding(space: StateSpace, { finals, sources }: LoweredNet, net
 				span,
 			);
 	}
+}
+
+function stopsOnlyWhenFinal(finals: LoweredNet["finals"]): string {
+	return finals === undefined
+		? "the net never stops: every reachable marking enables a transition"
+		: "the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold";
 }
 
 function noFinalLine(finals: LoweredNet["finals"]): readonly string[] {
