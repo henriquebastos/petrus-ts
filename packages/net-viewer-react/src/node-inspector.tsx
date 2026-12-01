@@ -43,7 +43,7 @@ export function NodeInspector({
 					boundary.
 				</p>
 				<code>{recording.source}</code>
-				<pre aria-label="Committed final marking">{JSON.stringify(recording.committedMarking, null, 2)}</pre>
+				<pre aria-label="Committed marking">{JSON.stringify(recording.committedMarking, null, 2)}</pre>
 			</details>
 		</aside>
 	);

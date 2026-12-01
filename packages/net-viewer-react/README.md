@@ -34,12 +34,14 @@ A frame that arrives renders its own card, and no earlier card again.
 LOG lists the `notes` prop. A note belongs to the frame after which the host wrote it, `position - 1`;
 it is dimmed when `position > cursor + 1`.
 NODE is the inspector of the selected node: every token value of a place, or the enabled bindings of a transition.
+Its "About this recording" shows the host's committed marking as "Committed marking": on a live run nothing is final.
 
 Tests: `test/viewer.test.tsx`
 "the frame inspector shows an occurrence's binding and its removed and added tokens as JSON per place",
 "the frame inspector folds a long token value to one line that the reader can open",
 "a click on a history card or a tape tick moves the cursor, and the rail keeps the cursor's card in view",
 "a history card says that its marking change is derived, in a title and in its accessible name",
+"the node tab names the host's committed marking without final, which a live run does not have",
 "a frame that arrives renders its own history card, and no card of an earlier frame again" and
 "the LOG tab dims a note written after a later frame than the cursor's, and not one written after the cursor's".
 

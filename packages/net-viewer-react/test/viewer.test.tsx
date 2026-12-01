@@ -395,6 +395,12 @@ test("the page calls an entry of the runtime's log a frame, never a step or an e
 	expect(screen.getByText(/A frame does not identify a concurrent step or commit boundary\./)).toBeDefined();
 });
 
+test("the node tab names the host's committed marking without final, which a live run does not have", () => {
+	render(viewer(3, "live"));
+	fireEvent.click(screen.getByRole("tab", { name: "Node" }));
+	expect(screen.getByLabelText("Committed marking").textContent).toBe("{}");
+});
+
 test("a frame that arrives renders its own history card, and no card of an earlier frame again", () => {
 	// A card writes the time of its frame at each render, so the host's clock counts the renders of the cards.
 	const written: number[] = [];
