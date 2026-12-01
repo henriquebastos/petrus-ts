@@ -10,10 +10,10 @@ export type NoDeadTransition = { readonly status: "proved" };
 export type DeadTransitions = { readonly status: "refuted"; readonly transitions: readonly TransitionId[] };
 
 /**
- * Whether each transition can occur (Jensen and Kristensen: a dead transition is enabled in no reachable marking).
+ * Whether each transition can occur: `proved` means that no transition is dead (Jensen and Kristensen: a dead transition is enabled in no reachable marking).
  * A transition that never occurs in an incomplete search may still occur later, so the result is then unknown.
  */
-export function deadTransitions(space: StateSpace): NoDeadTransition | DeadTransitions | Unknown {
+export function noDeadTransitions(space: StateSpace): NoDeadTransition | DeadTransitions | Unknown {
 	const occurred = new Set(space.successors.flatMap((edges) => edges.map(({ element }) => element.transition)));
 	const dead = space.net.transitions.map(({ id }) => id).filter((id) => !occurred.has(id));
 	if (dead.length === 0) {

@@ -36,9 +36,6 @@ export type DeadTransitions = {
 };
 
 // @public
-export function deadTransitions(space: StateSpace): NoDeadTransition | DeadTransitions | Unknown;
-
-// @public
 export type Edge = {
     readonly from: StateId;
     readonly element: BindingElement;
@@ -76,11 +73,14 @@ export type NoDeadTransition = {
 };
 
 // @public
+export function noDeadTransitions(space: StateSpace): NoDeadTransition | DeadTransitions | Unknown;
+
+// @public
 export function pathTo(space: StateSpace, state: StateId): readonly BindingElement[];
 
 // @public
 export type PlaceInvariant = {
-    readonly weights: ReadonlyMap<PlaceId, number>;
+    readonly weights: Readonly<Record<PlaceId, number>>;
     readonly constant: number | undefined;
 };
 
@@ -118,9 +118,6 @@ export type Unknown = {
     readonly status: "unknown";
     readonly reason: string;
 };
-
-// @public
-export function weightedSum(weights: ReadonlyMap<PlaceId, number>, marking: Marking): number;
 
 // (No @packageDocumentation comment for this package)
 

@@ -5,17 +5,18 @@ import { enabledElements, fire, fireStep, placeId, tokensAt, transitionId } from
 import type { StateSpace, Unbounded } from "../src/index.ts";
 import {
 	boundedness,
-	deadTransitions,
+	noDeadTransitions,
 	deadlockFreedom,
 	exploreStateSpace,
 	markingKey,
 	pathTo,
 	placeInvariant,
-	weightedSum,
 } from "../src/index.ts";
-import type { PtNet } from "./nets.ts";
+import { weightedSum } from "../src/invariant.ts";
+import type { ModelState, PtNet } from "./nets.ts";
 import {
 	countsOf,
+	leastDistance,
 	modelEnables,
 	modelReachable,
 	plainTransition,
@@ -64,10 +65,7 @@ function mutualExclusion(givesLockBack: boolean): Net {
 const initial: Marking = { [waiting.id]: ["p1", "p2"], [mutex.id]: ["lock"] };
 const allFinished = (marking: Marking): boolean => tokensAt(marking, finished.id).length === 2;
 const lockOrInside = {
-	weights: new Map([
-		[mutex.id, 1],
-		[inside.id, 1],
-	]),
+	weights: { [mutex.id]: 1, [inside.id]: 1 },
 	constant: 1,
 };
 const limits = { maxStates: 1000 };
@@ -77,7 +75,7 @@ function element(transition: string, binding: BindingElement["binding"]): Bindin
 }
 
 describe("examples", () => {
-	test("proves the mutual exclusion net bounded, free of deadlock, with every transition live and one lock holder", () => {
+	test("proves the mutual exclusion net bounded, free of deadlock, with no dead transition and one lock holder", () => {
 		const space = exploreStateSpace(mutualExclusion(true), initial, limits);
 		expect(space.complete).toBe(true);
 		expect(space.markings).toHaveLength(8);
@@ -86,7 +84,7 @@ describe("examples", () => {
 			bounds: { waiting: 2, mutex: 1, inside: 1, finished: 2 },
 		});
 		expect(deadlockFreedom(space, allFinished)).toStrictEqual({ status: "proved" });
-		expect(deadTransitions(space)).toStrictEqual({ status: "proved" });
+		expect(noDeadTransitions(space)).toStrictEqual({ status: "proved" });
 		expect(placeInvariant(space, lockOrInside)).toStrictEqual({ status: "proved" });
 	});
 
@@ -131,7 +129,7 @@ describe("examples", () => {
 			marking: unitMarking(seats.map(({ left }) => [left, 1] as const)),
 		});
 		expect(boundedness(space).status).toBe("proved");
-		expect(deadTransitions(space)).toStrictEqual({ status: "proved" });
+		expect(noDeadTransitions(space)).toStrictEqual({ status: "proved" });
 	});
 
 	test("refutes boundedness with a pump that adds a token each time it fires", () => {
@@ -182,11 +180,45 @@ describe("examples", () => {
 		expect(space.successors).toHaveLength(2);
 		expect(boundedness(space)).toStrictEqual({ status: "unknown", reason });
 		expect(deadlockFreedom(space, () => false)).toStrictEqual({ status: "unknown", reason });
-		expect(deadTransitions(space)).toStrictEqual({ status: "unknown", reason });
-		expect(placeInvariant(space, { weights: new Map([[counter.id, 1]]), constant: 1 })).toStrictEqual({
+		expect(noDeadTransitions(space)).toStrictEqual({ status: "unknown", reason });
+		expect(placeInvariant(space, { weights: { [counter.id]: 1 }, constant: 1 })).toStrictEqual({
 			status: "unknown",
 			reason,
 		});
+	});
+
+	test("cannot decide tokens that grow in value: a larger marking that does not hold the tokens of an ancestor is no pump", () => {
+		const number: ColourSet = { name: "Number", contains: (token) => typeof token === "number" };
+		const values: Place = { id: placeId("values"), colourSet: number };
+		const split: Transition<"n"> = {
+			id: transitionId("split"),
+			variables: { n: number },
+			guard: () => true,
+			inputs: [{ place: values, variables: ["n"] }],
+			outputs: [{ place: values, expression: ({ n }) => (typeof n === "number" ? [n + 1, n + 1] : []) }],
+		};
+		const space = exploreStateSpace(
+			{ places: [values], transitions: [split] },
+			{ [values.id]: [0] },
+			{ maxStates: 6 },
+		);
+		expect(space.markings.map((marking) => tokensAt(marking, values.id).length)).toStrictEqual([1, 2, 3, 4, 4, 5]);
+		expect(boundedness(space).status).toBe("unknown");
+	});
+
+	test("refuses a search limit that is not a positive integer and an invariant with a fraction", () => {
+		const net = mutualExclusion(true);
+		for (const maxStates of [0, -1, 1.5, Number.NaN]) {
+			expect(() => exploreStateSpace(net, initial, { maxStates })).toThrow(
+				new RangeError(`maxStates must be a positive integer, not ${String(maxStates)}`),
+			);
+		}
+		const space = exploreStateSpace(net, initial, { maxStates: 1 });
+		expect(space.markings).toHaveLength(1);
+		expect(() =>
+			placeInvariant(space, { weights: { [mutex.id]: 1, [inside.id]: 0.1 }, constant: undefined }),
+		).toThrow(new RangeError("the weights and the constant of a place invariant must be integers: 1, 0.1, 0"));
+		expect(() => placeInvariant(space, { weights: { [mutex.id]: 1 }, constant: 0.5 })).toThrow(RangeError);
 	});
 
 	test("one state stands for markings that differ only in empty places or the order of places, tokens and object keys", () => {
@@ -268,12 +300,12 @@ function expectPump(net: Net, start: Marking, verdict: Unbounded): void {
 	expect(tokensAt(twice, verdict.place).length).toBeGreaterThan(tokensAt(once, verdict.place).length);
 }
 
-function finiteModel(model: PtNet): readonly (readonly number[])[] | undefined {
+function finiteModel(model: PtNet): readonly ModelState[] | undefined {
 	return modelReachable(model, 300);
 }
 
-function vectorSet(vectors: readonly (readonly number[])[]): ReadonlySet<string> {
-	return new Set(vectors.map((vector) => JSON.stringify(vector)));
+function vectorSet(states: readonly ModelState[]): ReadonlySet<string> {
+	return new Set(states.map(({ vector }) => JSON.stringify(vector)));
 }
 
 function explored(space: StateSpace): ReadonlySet<string> {
@@ -320,33 +352,38 @@ describe("properties on place/transition nets, against an independent model", ()
 			}
 			if (verdict.status === "proved") {
 				const bounds = ptPlaces.map((_, index) =>
-					Math.max(...(reachable ?? []).map((vector) => vector[index] ?? 0)),
+					Math.max(...(reachable ?? []).map(({ vector }) => vector[index] ?? 0)),
 				);
 				expect(ptPlaces.map(({ id }) => verdict.bounds[id])).toStrictEqual(bounds);
 			}
 		},
 	);
 
-	test.prop([ptNetArbitrary])("refutes deadlock freedom and live transitions exactly when the model does", (model) => {
-		const { net, initial: start } = toNet(model);
-		const reachable = finiteModel(model);
-		fc.pre(reachable !== undefined);
-		const vectors = reachable;
-		const enables = modelEnables;
-		const space = exploreStateSpace(net, start, { maxStates: 400 });
-		const deadlock = deadlockFreedom(space, () => false);
-		const hasDead = vectors.some((vector) => model.transitions.every(({ pre }) => !enables(vector, pre)));
-		expect(deadlock.status).toBe(hasDead ? "refuted" : "proved");
-		if (deadlock.status === "refuted") {
-			expect(enabledElements(net, replay(net, start, deadlock.path))).toStrictEqual([]);
-		}
-		const dead = model.transitions.flatMap(({ pre }, index) =>
-			vectors.some((vector) => enables(vector, pre)) ? [] : [transitionId(`t${String(index)}`)],
-		);
-		expect(deadTransitions(space)).toStrictEqual(
-			dead.length === 0 ? { status: "proved" } : { status: "refuted", transitions: dead },
-		);
-	});
+	test.prop([ptNetArbitrary])(
+		"refutes deadlock freedom and finds dead transitions exactly when the model does",
+		(model) => {
+			const { net, initial: start } = toNet(model);
+			const reachable = finiteModel(model);
+			fc.pre(reachable !== undefined);
+			const vectors = reachable.map(({ vector }) => vector);
+			const enables = modelEnables;
+			const space = exploreStateSpace(net, start, { maxStates: 400 });
+			const deadlock = deadlockFreedom(space, () => false);
+			const stops = (vector: readonly number[]): boolean =>
+				model.transitions.every(({ pre }) => !enables(vector, pre));
+			expect(deadlock.status).toBe(vectors.some(stops) ? "refuted" : "proved");
+			if (deadlock.status === "refuted") {
+				expect(enabledElements(net, replay(net, start, deadlock.path))).toStrictEqual([]);
+				expect(deadlock.path).toHaveLength(leastDistance(reachable, stops) ?? -1);
+			}
+			const dead = model.transitions.flatMap(({ pre }, index) =>
+				vectors.some((vector) => enables(vector, pre)) ? [] : [transitionId(`t${String(index)}`)],
+			);
+			expect(noDeadTransitions(space)).toStrictEqual(
+				dead.length === 0 ? { status: "proved" } : { status: "refuted", transitions: dead },
+			);
+		},
+	);
 
 	test.prop([ptNetArbitrary, fc.array(fc.integer({ min: -2, max: 2 }), { minLength: 4, maxLength: 4 })])(
 		"proves a place invariant exactly when every reachable marking of the model gives the initial sum",
@@ -354,10 +391,13 @@ describe("properties on place/transition nets, against an independent model", ()
 			const { net, initial: start } = toNet(model);
 			const reachable = finiteModel(model);
 			fc.pre(reachable !== undefined);
-			const weights = new Map<PlaceId, number>(ptPlaces.map(({ id }, index) => [id, weightRow[index] ?? 0]));
+			const weights: Record<PlaceId, number> = Object.fromEntries(
+				ptPlaces.map(({ id }, index) => [id, weightRow[index] ?? 0]),
+			);
 			const sum = (vector: readonly number[]): number =>
 				vector.reduce((total, count, index) => total + count * (weightRow[index] ?? 0), 0);
-			const holds = reachable.every((vector) => sum(vector) === sum(model.initial));
+			const breaks = (vector: readonly number[]): boolean => sum(vector) !== sum(model.initial);
+			const holds = !reachable.some(({ vector }) => breaks(vector));
 			const verdict = placeInvariant(exploreStateSpace(net, start, { maxStates: 400 }), {
 				weights,
 				constant: undefined,
@@ -365,18 +405,20 @@ describe("properties on place/transition nets, against an independent model", ()
 			expect(verdict.status).toBe(holds ? "proved" : "refuted");
 			if (verdict.status === "refuted") {
 				expect(weightedSum(weights, replay(net, start, verdict.path))).toBe(verdict.sum);
+				expect(verdict.path).toHaveLength(leastDistance(reachable, breaks) ?? -1);
 			}
 		},
 	);
 
-	test.prop([ptNetArbitrary, fc.array(fc.boolean(), { minLength: 1, maxLength: 8 }), fc.integer({ min: 1, max: 6 })])(
+	test.prop([ptNetArbitrary, fc.array(fc.nat({ max: 20 }), { maxLength: 8 }), fc.integer({ min: 1, max: 6 })])(
 		"every marking that steps of any policy reach is a state, so step semantics reach nothing more",
-		(model, keep, length) => {
+		(model, picks, length) => {
 			const { net, initial: start } = toNet(model);
 			fc.pre(finiteModel(model) !== undefined);
 			const states = new Set(exploreStateSpace(net, start, { maxStates: 400 }).markings.map(markingKey));
+			// The policy picks elements in any order, and may pick one twice.
 			const policy = (enabled: readonly BindingElement[]): readonly BindingElement[] =>
-				enabled.filter((_, index) => keep[index % keep.length] === true);
+				enabled.length === 0 ? [] : picks.flatMap((pick) => enabled[pick % enabled.length] ?? []);
 			let marking = start;
 			for (let step = 0; step < length; step += 1) {
 				marking = fireStep(net, marking, policy).marking;

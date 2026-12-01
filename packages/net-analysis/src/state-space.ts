@@ -30,7 +30,7 @@ export type StateSpace = {
 	readonly maxStates: number;
 };
 
-/** How far a search may go. A search that would store more than `maxStates` markings stops there. */
+/** How far a search may go: a positive integer. A search that would store more than `maxStates` markings stops there. */
 export type StateSpaceLimits = { readonly maxStates: number };
 
 /**
@@ -53,11 +53,15 @@ type Search = {
 
 /**
  * Explores the markings that `net` reaches from `initial`, breadth first. Steps of many binding elements reach no
- * other markings: a step's elements fire one by one in any order (`packages/petri-net/docs/steps.md`), so the
+ * other markings: a step's elements fire one by one, in firing order (`packages/petri-net/docs/steps.md`), so the
  * interleaving search finds every marking that steps reach. It stops, incomplete, when the next new marking would
  * exceed `limits.maxStates`. Guards and arc expressions must be pure and deterministic, as `petri-net` requires.
+ * A `maxStates` that is not a positive integer is a bug in the caller, so it throws a RangeError.
  */
 export function exploreStateSpace(net: Net, initial: Marking, limits: StateSpaceLimits): StateSpace {
+	if (!Number.isSafeInteger(limits.maxStates) || limits.maxStates < 1) {
+		throw new RangeError(`maxStates must be a positive integer, not ${String(limits.maxStates)}`);
+	}
 	const transitions = new Map(net.transitions.map((transition) => [transition.id, transition]));
 	const search: Search = { markings: [initial], parents: [undefined], successors: [], index: new Map() };
 	search.index.set(markingKey(initial), 0);

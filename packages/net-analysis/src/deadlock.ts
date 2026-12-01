@@ -1,4 +1,5 @@
 import type { BindingElement, Marking } from "@petrus/petri-net";
+import { emptyMarking } from "@petrus/petri-net";
 import type { Unknown } from "./proof.ts";
 import type { StateSpace } from "./state-space.ts";
 import { incompleteReason, pathTo } from "./state-space.ts";
@@ -23,10 +24,10 @@ export function deadlockFreedom(
 	isFinal: (marking: Marking) => boolean,
 ): NoDeadlock | Deadlock | Unknown {
 	const dead = space.successors.findIndex(
-		(edges, state) => edges.length === 0 && !isFinal(space.markings[state] ?? {}),
+		(edges, state) => edges.length === 0 && !isFinal(space.markings[state] ?? emptyMarking),
 	);
 	if (dead >= 0) {
-		return { status: "refuted", path: pathTo(space, dead), marking: space.markings[dead] ?? {} };
+		return { status: "refuted", path: pathTo(space, dead), marking: space.markings[dead] ?? emptyMarking };
 	}
 	return space.complete ? { status: "proved" } : { status: "unknown", reason: incompleteReason(space) };
 }

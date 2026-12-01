@@ -37,7 +37,8 @@ function bounds(space: StateSpace): Readonly<Record<PlaceId, number>> {
 	return Object.fromEntries(
 		space.net.places.map(({ id }) => [
 			id,
-			Math.max(...space.markings.map((marking) => tokensAt(marking, id).length)),
+			// A reduce, because spreading more than about 10^5 arguments into Math.max throws a RangeError.
+			space.markings.reduce((most, marking) => Math.max(most, tokensAt(marking, id).length), 0),
 		]),
 	);
 }

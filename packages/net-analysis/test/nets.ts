@@ -70,18 +70,30 @@ export function countsOf(marking: Marking): readonly number[] {
 	return ptPlaces.map(({ id }) => tokensAt(marking, id).length);
 }
 
-/** The reachable count vectors of a model net, by its own search, or `undefined` past `limit` vectors. */
-export function modelReachable(model: PtNet, limit: number): readonly (readonly number[])[] | undefined {
-	const seen = new Map([[JSON.stringify(model.initial), model.initial]]);
-	for (const vector of seen.values()) {
+/** A reachable count vector of a model net and the least number of firings that reach it. */
+export type ModelState = { readonly vector: readonly number[]; readonly distance: number };
+
+/** The reachable count vectors of a model net, by its own breadth-first search, or `undefined` past `limit`. */
+export function modelReachable(model: PtNet, limit: number): readonly ModelState[] | undefined {
+	const seen = new Map([[JSON.stringify(model.initial), { vector: model.initial, distance: 0 }]]);
+	for (const { vector, distance } of seen.values()) {
 		for (const next of modelSuccessors(model, vector)) {
-			seen.set(JSON.stringify(next), next);
+			const key = JSON.stringify(next);
+			seen.set(key, seen.get(key) ?? { vector: next, distance: distance + 1 });
 		}
 		if (seen.size > limit) {
 			return undefined;
 		}
 	}
 	return [...seen.values()];
+}
+
+/** The least distance of the states that `matches`, or `undefined` when none does. */
+export function leastDistance(
+	states: readonly ModelState[],
+	matches: (vector: readonly number[]) => boolean,
+): number | undefined {
+	return states.find(({ vector }) => matches(vector))?.distance;
 }
 
 /** Whether a transition with `pre` is enabled at `vector`. */

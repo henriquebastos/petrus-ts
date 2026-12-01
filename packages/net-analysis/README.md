@@ -13,18 +13,19 @@ State spaces and proofs of a coloured net of `@petrus/petri-net`. The package is
 - A search is **complete** when it found every reachable marking and expanded every state. It stops, incomplete,
   when the next new marking would exceed `maxStates`.
 - A **check** reads a state space and returns `proved`, `refuted` with a counterexample, or `unknown` with the
-  reason. A counterexample is a list of binding elements from the initial marking, which `fire` replays. It is a
-  shortest one, because the search is breadth first.
+  reason. A counterexample is a list of binding elements from the initial marking, which `fire` replays. The path
+  to a deadlock or to a broken invariant is a shortest one, because the search is breadth first.
 
 | Check | Proved | Refuted |
 | ----- | ------ | ------- |
 | `boundedness` | complete; the bound of each place | a prefix and a pump that adds tokens each time it fires |
 | `deadlockFreedom(space, isFinal)` | complete; every dead marking is final | the path to a dead marking that is not final |
-| `deadTransitions` | every transition occurs | complete; the transitions that never occur |
+| `noDeadTransitions` | every transition occurs | complete; the dead transitions, which never occur |
 | `placeInvariant(space, { weights, constant })` | complete; every marking gives the sum | the path to the first marking with another sum |
 
 A refutation that the search found holds even when the search is incomplete. A proof needs a complete search,
-except that a transition that occurred is live whatever the search did not find.
+except that a transition that occurred is not dead, whatever the search did not find. Weights and constants of
+invariants are integers, so each sum is exact.
 
 ## 2 Invariants
 
@@ -34,8 +35,8 @@ Paths are relative to this package.
   model of count vectors. Test: `test/analysis.test.ts` "finds exactly the reachable markings that the model finds".
 - Every edge is a firing, and the path to every state replays to its marking.
   Test: `test/analysis.test.ts` "every edge is a firing, and the path to every state replays to its marking".
-- Steps reach no marking that the search does not find: a step's elements fire one by one
-  (`packages/petri-net/docs/steps.md`). So a proof holds for every selection policy. A refutation may need an order
+- Steps reach no marking that the search does not find: a step's elements fire one by one, in firing order
+  (`packages/petri-net/docs/steps.md`). The test's policies reorder elements and pick one twice. So a proof holds for every selection policy. A refutation may need an order
   that a given policy never chooses. Test: `test/analysis.test.ts`
   "every marking that steps of any policy reach is a state, so step semantics reach nothing more".
 - `boundedness` proves the bounds that the model gives. Its refutation is sound: firing in `petri-net` is monotone,
@@ -44,11 +45,15 @@ Paths are relative to this package.
   the same tokens (Karp and Miller). M is an ancestor of M' in the search tree.
   Test: `test/analysis.test.ts`
   "proves the model's bounds, and an unbounded verdict pumps: the pump fires again and adds tokens".
-- `deadlockFreedom` and `deadTransitions` refute exactly when the model has a dead marking or a transition that no
-  reachable marking enables. Test: `test/analysis.test.ts`
-  "refutes deadlock freedom and live transitions exactly when the model does".
-- `placeInvariant` proves exactly when every reachable marking gives the initial sum.
+- `boundedness` compares tokens, not only counts: a marking with more tokens that does not hold every token of an
+  ancestor is no pump. Test: `test/analysis.test.ts`
+  "cannot decide tokens that grow in value: a larger marking that does not hold the tokens of an ancestor is no pump".
+- `deadlockFreedom` and `noDeadTransitions` refute exactly when the model has a dead marking or a transition that
+  no reachable marking enables. The path to the deadlock is as short as the model's shortest one.
   Test: `test/analysis.test.ts`
+  "refutes deadlock freedom and finds dead transitions exactly when the model does".
+- `placeInvariant` proves exactly when every reachable marking gives the initial sum. The path to the broken sum is
+  as short as the model's shortest one. Test: `test/analysis.test.ts`
   "proves a place invariant exactly when every reachable marking of the model gives the initial sum".
 - Examples on a mutual exclusion net, two philosophers who deadlock, an unbounded emitter and a counter are in
   `test/analysis.test.ts`, for example "refutes a lock that is never given back with a shortest path to the deadlock
