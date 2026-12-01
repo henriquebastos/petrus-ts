@@ -82,6 +82,7 @@ function term(cursor: LineReader): Term {
 }
 
 function isNumber(value: Term["value"]): boolean {
+	// Stryker disable next-line ConditionalExpression: a variable or an expression has no token, so typeof finds no number
 	return value.kind === "token" && typeof value.token === "number";
 }
 

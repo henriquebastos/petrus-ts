@@ -255,6 +255,7 @@ describe("examples", () => {
 			"colour A = [1]",
 			"marking initial (p) <- 2 ()",
 			'(p) -2 "a"-> [t]',
+			'marking initial (p) <- "a" "b"',
 		].join("\n");
 		expect(parseNet(source).diagnostics.map((diagnostic) => formatDiagnostic("f.pnet", diagnostic))).toStrictEqual([
 			"f.pnet:1:1: error[PT103]: expected a statement (net, colour, place, marking, final, invariant or guard), a place (name) or a transition [name], found `foo`",
@@ -274,6 +275,7 @@ describe("examples", () => {
 			"f.pnet:15:12: error[PT103]: expected a token, which is a JSON string, number, true, false or null, or (), but not an object or an array, found `[`",
 			"f.pnet:16:26: error[PT103]: expected `*` between a count and its token, as in `2 * ()`, or `,` between two terms, found `(`",
 			'f.pnet:17:8: error[PT103]: expected `*` between a count and its token, as in `2 * ()`, or `,` between two terms, found `"a"`',
+			'f.pnet:18:28: error[PT103]: expected the end of the line, found `"b"`',
 		]);
 	});
 
