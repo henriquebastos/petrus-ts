@@ -11,7 +11,7 @@ function stepOf(note: ViewNote): number {
 }
 
 /**
- * The host's log: its lines of text, not the runtime's log that the frames replay. A line belongs to the step
+ * The host's log: its lines of text, not the runtime's log that the frames replay. A line belongs to the frame
  * after which it was written, so it is current when
  * `position <= cursor + 1`. A line written after a later frame is dimmed: at the cursor it had not happened.
  */
@@ -32,7 +32,7 @@ export function NoteLog({
 					<span className="note-meta">
 						<span className="note-source">{note.source}</span>
 						<span className="note-at">
-							{clock(note.at)} · s{stepOf(note)}
+							{clock(note.at)} · f{stepOf(note)}
 						</span>
 					</span>
 					<span className="note-text">{note.text}</span>

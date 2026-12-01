@@ -102,7 +102,7 @@ test("shows the net of the snapshot, follows the frames that come, and lists the
 	expect(document.querySelector('.card[aria-current="step"] .card-time')?.textContent).toBe("at 3");
 	source.send({ type: "note", seq: 0, note: { position: 4, at: 7, source: "host", text: "block 1 written" } });
 	source.send({ type: "note", seq: 0, note: { position: 4, at: 7, source: "host", text: "block 1 written" } });
-	expect(logLines()).toStrictEqual(["hostat 7 · s3block 1 written"]);
+	expect(logLines()).toStrictEqual(["hostat 7 · f3block 1 written"]);
 	expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
 	expect(source.counts()).toStrictEqual({ opened: 1, closed: 0 });
 });
@@ -143,7 +143,7 @@ test("a host that is starting is a wait and no failure, and a starting after a r
 	expect(screen.queryByRole("button", { name: "Reconnect" })).toBeNull();
 	source.send(snapshotOf(3));
 	await screen.findByRole("heading", { name: "chat.md" });
-	fireEvent.click(screen.getByRole("button", { name: "Previous event" }));
+	fireEvent.click(screen.getByRole("button", { name: "Previous frame" }));
 	expect(position()).toBe("2 / 3");
 	// The host started again: its new feed has no net instance yet, and then the recording of the same one.
 	source.send({ type: "starting" });
@@ -207,7 +207,7 @@ test("a snapshot of the same instance keeps the reader's place, and one of anoth
 	source.send(snapshotOf(3));
 	await screen.findByRole("heading", { name: "chat.md" });
 	source.send({ type: "note", seq: 0, note: { position: 4, at: 1, source: "host", text: "block 1 written" } });
-	fireEvent.click(screen.getByRole("button", { name: "Previous event" }));
+	fireEvent.click(screen.getByRole("button", { name: "Previous frame" }));
 	expect([chip(), position()]).toStrictEqual(["BEHIND 1", "2 / 3"]);
 	source.send(snapshotOf(4));
 	expect([chip(), position()]).toStrictEqual(["BEHIND 2", "2 / 4"]);

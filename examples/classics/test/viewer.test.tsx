@@ -79,17 +79,17 @@ test("navigates both history boundaries and preserves duplicate and changed toke
 	expect(screen.queryByRole("list", { name: "Token values" })).toBeNull();
 	fireEvent.change(screen.getByLabelText("Selected node"), { target: { value: "place:orders" } });
 	expect(within(screen.getByRole("list", { name: "Token values" })).getAllByText('"first"')).toHaveLength(2);
-	fireEvent.click(screen.getByRole("button", { name: "Next event" }));
+	fireEvent.click(screen.getByRole("button", { name: "Next frame" }));
 	expect(within(screen.getByRole("list", { name: "Token values" })).getByText(/"next": "second"/)).toBeDefined();
-	expect(screen.getByRole("button", { name: "Next event" })).toHaveProperty("disabled", true);
-	fireEvent.click(screen.getByRole("button", { name: "Previous event" }));
+	expect(screen.getByRole("button", { name: "Next frame" })).toHaveProperty("disabled", true);
+	fireEvent.click(screen.getByRole("button", { name: "Previous frame" }));
 	expect(within(screen.getByRole("list", { name: "Token values" })).queryByText(/"next": "second"/)).toBeNull();
 	fireEvent.click(screen.getByRole("button", { name: "First frame" }));
 	expect(screen.getByText("This place has no tokens.")).toBeDefined();
-	expect(screen.getByRole("button", { name: "Previous event" })).toHaveProperty("disabled", true);
+	expect(screen.getByRole("button", { name: "Previous frame" })).toHaveProperty("disabled", true);
 	fireEvent.click(screen.getByRole("button", { name: "Final frame" }));
 	expect(screen.getByRole("button", { name: "Final frame" })).toHaveProperty("disabled", true);
-	fireEvent.click(screen.getByRole("button", { name: "Go to event 1: initial-orders" }));
+	fireEvent.click(screen.getByRole("button", { name: "Go to frame 1: initial-orders" }));
 	fireEvent.change(screen.getByLabelText("Selected node"), { target: { value: "transition:produce" } });
 	const inspector = within(screen.getByRole("complementary", { name: "Node inspector" }));
 	expect(inspector.getByText("Enabled bindings")).toBeDefined();
@@ -120,7 +120,7 @@ test("loads a validated recording after a failed request and an explicit retry",
 test("rejects an invalid recording rather than showing an empty net", async () => {
 	render(<App request={() => Promise.resolve(Response.json({ frames: [] }))} timer={timer} />);
 	expect((await screen.findByRole("alert")).textContent).toContain("invalid format");
-	expect(screen.queryByRole("navigation", { name: "Event timeline" })).toBeNull();
+	expect(screen.queryByRole("navigation", { name: "Frame timeline" })).toBeNull();
 });
 
 test("an aborted request cannot replace a newer recording with its error", async () => {

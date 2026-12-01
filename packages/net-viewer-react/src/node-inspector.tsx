@@ -39,8 +39,8 @@ export function NodeInspector({
 			<details className="provenance">
 				<summary>About this recording</summary>
 				<p className="muted">
-					The host supplies the marking and enabled bindings. A replay position does not identify a concurrent step
-					or commit boundary.
+					The host supplies the marking and enabled bindings. A frame does not identify a concurrent step or commit
+					boundary.
 				</p>
 				<code>{recording.source}</code>
 				<pre aria-label="Committed final marking">{JSON.stringify(recording.committedMarking, null, 2)}</pre>
@@ -67,9 +67,7 @@ function NodeDetails({
 			) : (
 				<>
 					<h3>Enabled bindings</h3>
-					<p className="muted">
-						Computed by Petrus TS at this replay position. Enabled does not mean selected to fire.
-					</p>
+					<p className="muted">Computed by Petrus TS at this frame. Enabled does not mean selected to fire.</p>
 					<pre className="json">
 						{JSON.stringify(
 							frame.enabled.filter(({ transition }) => transition === node.name).map(({ binding }) => binding),

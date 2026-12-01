@@ -87,7 +87,7 @@ const HistoryCard = memo(function HistoryCard({
 				}}
 			>
 				<span className="card-header">
-					<span className="step-badge">s{index}</span>
+					<span className="step-badge">f{index}</span>
 					<span className="card-label">{frame.label}</span>
 					<span className="card-time">{frame.at === null ? "" : clock(frame.at)}</span>
 				</span>

@@ -47,7 +47,7 @@ The log does not retain Jensen step boundaries. Equal timestamps do not identify
 The clock records logical ticks, not elapsed milliseconds. The browser only reads the recording.
 
 The initial position shows the first ingress. The first-frame button shows the empty instance before that ingress.
-The step inspector derives its marking change from two neighbouring frames, so it is not an occurrence's own record.
+The frame inspector derives its marking change from two neighbouring frames, so it is not an occurrence's own record.
 The final frame contains three used items and two free slots. Reload returns to the first ingress.
 ELK supplies automatic node placement and arc routes through the separate layout package.
 The package accepts other valid Petrus nets. The example selector offers two classical recordings and three PR-review recordings.

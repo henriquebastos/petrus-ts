@@ -437,7 +437,7 @@ code {
 	}
 }
 
-/* Rail: the step at the cursor, then the tabs. */
+/* Rail: the frame at the cursor, then the tabs. */
 .rail {
 	display: flex;
 	flex-direction: column;

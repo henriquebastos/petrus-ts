@@ -56,7 +56,7 @@ test("a live viewer follows the last frame as frames arrive, until the reader st
 	expect(screen.queryByRole("button", { name: "Go live" })).toBeNull();
 	rerender(viewer(4, "live"));
 	expect(position()).toBe("3 / 3");
-	fireEvent.click(screen.getByRole("button", { name: "Previous event" }));
+	fireEvent.click(screen.getByRole("button", { name: "Previous frame" }));
 	expect(position()).toBe("2 / 3");
 	expect(screen.getByText("BEHIND 1")).toBeDefined();
 	rerender(viewer(5, "live"));
@@ -76,8 +76,8 @@ test("Go live and a step to the last frame both follow again", () => {
 	expect(screen.queryByRole("button", { name: "Go live" })).toBeNull();
 	rerender(viewer(4, "live"));
 	expect(position()).toBe("3 / 3");
-	fireEvent.click(screen.getByRole("button", { name: "Previous event" }));
-	fireEvent.click(screen.getByRole("button", { name: "Next event" }));
+	fireEvent.click(screen.getByRole("button", { name: "Previous frame" }));
+	fireEvent.click(screen.getByRole("button", { name: "Next frame" }));
 	rerender(viewer(5, "live"));
 	expect(position()).toBe("4 / 4");
 	expect(screen.getByText("LIVE")).toBeDefined();
@@ -180,7 +180,7 @@ test("the keys step, jump, play and go live, and a focused form control keeps it
 	fireEvent.keyDown(document.body, { key: "]", metaKey: true });
 	press("x");
 	expect(position()).toBe("1 / 4");
-	press(" ", screen.getByRole("button", { name: "Next event" }));
+	press(" ", screen.getByRole("button", { name: "Next frame" }));
 	expect(clock.intervals()).toStrictEqual([]);
 	press(" ");
 	expect(clock.intervals()).toStrictEqual([650]);
@@ -324,7 +324,7 @@ test("play steps forward on the injected timer and stops at the last frame", () 
 	expect(position()).toBe("3 / 3");
 	expect(clock.intervals()).toStrictEqual([]);
 	expect(screen.getByRole("button", { name: "Play" })).toHaveProperty("disabled", true);
-	fireEvent.click(screen.getByRole("button", { name: "Previous event" }));
+	fireEvent.click(screen.getByRole("button", { name: "Previous frame" }));
 	expect(screen.getByRole("button", { name: "Play" })).toHaveProperty("disabled", false);
 	expect(clock.intervals()).toStrictEqual([]);
 });
@@ -333,14 +333,14 @@ test("a click on a history card or a tape tick moves the cursor, and the rail ke
 	render(viewer(5));
 	const cards = within(screen.getByRole("list", { name: "Run history" })).getAllByRole("button");
 	expect(cards.map((card) => card.getAttribute("aria-current"))).toStrictEqual([null, "step", null, null, null]);
-	expect(cards[3]?.textContent).toBe("s3producet2occurrenceorders −1free −1busy +1");
-	expect(cards[1]?.textContent).toBe("s1initial-orderst0ingressorders +5free +2enabledproduce");
+	expect(cards[3]?.textContent).toBe("f3producet2occurrenceorders −1free −1busy +1");
+	expect(cards[1]?.textContent).toBe("f1initial-orderst0ingressorders +5free +2enabledproduce");
 	fireEvent.click(cards[3] ?? document.body);
 	expect(position()).toBe("3 / 4");
 	expect(cards.map((card) => card.getAttribute("aria-current"))).toStrictEqual([null, null, null, "step", null]);
 	expect(scrolled.at(-1)).toBe(cards[3]);
 	expect(node("transition:produce").querySelector('[data-flash="true"]')).toBeNull();
-	fireEvent.click(screen.getByRole("button", { name: "Go to event 0: Empty instance" }));
+	fireEvent.click(screen.getByRole("button", { name: "Go to frame 0: Empty instance" }));
 	expect(position()).toBe("0 / 4");
 	expect(scrolled.at(-1)).toBe(cards[0]);
 	expect(sentence()).toBe("Empty instance");
@@ -361,6 +361,38 @@ test("a history card says that its marking change is derived, in a title and in 
 	]);
 	expect(named(/Marking change \(derived\): ingress, orders \+5, free \+2/)).toStrictEqual([cards[1]]);
 	expect(named(/Marking change \(derived\): initial$/)).toStrictEqual([cards[0]]);
+});
+
+test("the page calls an entry of the runtime's log a frame, never a step or an event", () => {
+	const notes: readonly ViewNote[] = [{ position: 1, at: 0, source: "host", text: "started" }];
+	render(viewer(5, undefined, notes));
+	press("]");
+	const inspector = screen.getByRole("region", { name: "Frame inspector" });
+	expect(inspector.querySelector("header")?.textContent).toBe("Frame 2 / 4");
+	expect(within(inspector).getByRole("region", { name: "Enabled bindings at this frame" })).toBeDefined();
+	expect(within(inspector).getByLabelText("Frame binding")).toBeDefined();
+	const cards = within(screen.getByRole("list", { name: "Run history" })).getAllByRole("button");
+	expect(cards.map((card) => card.querySelector(".card-header")?.firstElementChild?.textContent)).toStrictEqual([
+		"f0",
+		"f1",
+		"f2",
+		"f3",
+		"f4",
+	]);
+	expect(screen.getByRole("button", { name: "Previous frame" }).getAttribute("title")).toBe("Previous frame ([)");
+	expect(screen.getByRole("button", { name: "Next frame" }).getAttribute("title")).toBe("Next frame (])");
+	const tape = screen.getByRole("navigation", { name: "Frame timeline" });
+	expect(tape.querySelector(".tape-lane")?.textContent).toBe("frames");
+	expect(within(tape).getByRole("button", { name: "Go to frame 2: produce" })).toBeDefined();
+	expect(document.querySelector(".statusbar-note")?.textContent).toBe(
+		"5 nodes · 3 arcs · frames are log entries, not elapsed time",
+	);
+	fireEvent.click(screen.getByRole("tab", { name: "Log" }));
+	expect(screen.getByRole("list", { name: "Host log" }).textContent).toBe("hostt0 · f0started");
+	fireEvent.click(screen.getByRole("tab", { name: "Node" }));
+	fireEvent.change(screen.getByRole("combobox"), { target: { value: "transition:produce" } });
+	expect(screen.getByText(/^Computed by Petrus TS at this frame\./)).toBeDefined();
+	expect(screen.getByText(/A frame does not identify a concurrent step or commit boundary\./)).toBeDefined();
 });
 
 test("a frame that arrives renders its own history card, and no card of an earlier frame again", () => {
@@ -384,7 +416,7 @@ test("a frame that arrives renders its own history card, and no card of an earli
 });
 
 test("the LOG tab dims a note written after a later frame than the cursor's, and not one written after the cursor's", () => {
-	// `position` counts the frames that existed, so a line written after frame 1 has position 2 and belongs to step 1.
+	// `position` counts the frames that existed, so a line written after frame 1 has position 2 and belongs to frame 1.
 	const notes: readonly ViewNote[] = [
 		{ position: 0, at: 0, source: "host", text: "started" },
 		{ position: 2, at: 0, source: "host", text: "five orders arrived" },
@@ -400,10 +432,10 @@ test("the LOG tab dims a note written after a later frame than the cursor's, and
 	const later = (): readonly (string | undefined)[] => lines().map((line) => line.split(" ")[0]);
 	expect(position()).toBe("1 / 4");
 	expect(lines()).toStrictEqual([
-		"false hostt0 · s0started",
-		"false hostt0 · s1five orders arrived",
-		"true producet1 · s2started o1",
-		"true hostt3 · s4a late order",
+		"false hostt0 · f0started",
+		"false hostt0 · f1five orders arrived",
+		"true producet1 · f2started o1",
+		"true hostt3 · f4a late order",
 	]);
 	press("]");
 	expect(later()).toStrictEqual(["false", "false", "false", "true"]);
@@ -417,19 +449,19 @@ test("the LOG tab dims a note written after a later frame than the cursor's, and
 	expect(screen.getByText("The host supplied no log lines.")).toBeDefined();
 });
 
-test("the step inspector shows an occurrence's binding and its removed and added tokens as JSON per place", () => {
+test("the frame inspector shows an occurrence's binding and its removed and added tokens as JSON per place", () => {
 	render(viewer(5));
 	press("]");
-	const step = within(screen.getByRole("region", { name: "Step inspector" }));
-	expect(step.getByText("Step 2 / 4")).toBeDefined();
+	const step = within(screen.getByRole("region", { name: "Frame inspector" }));
+	expect(step.getByText("Frame 2 / 4")).toBeDefined();
 	expect(step.getByText("occurrence")).toBeDefined();
-	expect(step.getByLabelText("Event binding").textContent).toBe('{"order":"o1","slot":"slot"}');
+	expect(step.getByLabelText("Frame binding").textContent).toBe('{"order":"o1","slot":"slot"}');
 	expect(step.getByText("Marking change: removed / added (derived)")).toBeDefined();
 	expect(step.getByRole("group", { name: "Removed tokens" }).textContent).toBe('Removedorders−1"o1"free−1"slot"');
 	expect(step.getByRole("group", { name: "Added tokens" }).textContent).toBe(
 		'Addedbusy+1{"slot":"slot","order":"o1"}',
 	);
-	expect(step.getByRole("region", { name: "Enabled bindings at this step" }).textContent).toBe(
+	expect(step.getByRole("region", { name: "Enabled bindings at this frame" }).textContent).toBe(
 		"Enabled bindings 1produce",
 	);
 	fireEvent.click(step.getByRole("button", { name: "busy" }));
@@ -438,8 +470,8 @@ test("the step inspector shows an occurrence's binding and its removed and added
 	fireEvent.click(step.getAllByRole("button", { name: "produce" })[0] ?? document.body);
 	expect(screen.getByRole("heading", { name: "produce" })).toBeDefined();
 	press("[");
-	expect(step.queryByLabelText("Event binding")).toBeNull();
-	expect(step.getByRole("region", { name: "Enabled bindings at this step" }).textContent).toBe(
+	expect(step.queryByLabelText("Frame binding")).toBeNull();
+	expect(step.getByRole("region", { name: "Enabled bindings at this frame" }).textContent).toBe(
 		"Enabled bindings 2produce×2",
 	);
 	press("{");
@@ -448,11 +480,11 @@ test("the step inspector shows an occurrence's binding and its removed and added
 	expect(step.getByText("not started")).toBeDefined();
 });
 
-test("the history cards, the LOG and the step inspector write a time as a logical tick, or as the host's clock says", () => {
+test("the history cards, the LOG and the frame inspector write a time as a logical tick, or as the host's clock says", () => {
 	const notes: readonly ViewNote[] = [{ position: 3, at: 7, source: "host", text: "first item made" }];
 	const times = (): readonly (string | null | undefined)[] => [
 		document.querySelector('.card[aria-current="step"] .card-time')?.textContent,
-		within(screen.getByRole("region", { name: "Step inspector" })).getByText("Time").nextElementSibling?.textContent,
+		within(screen.getByRole("region", { name: "Frame inspector" })).getByText("Time").nextElementSibling?.textContent,
 	];
 	const { unmount } = render(
 		<Viewer
@@ -467,7 +499,7 @@ test("the history cards, the LOG and the step inspector write a time as a logica
 	press("]");
 	expect(times()).toStrictEqual(["t1", "t1"]);
 	fireEvent.click(screen.getByRole("tab", { name: "Log" }));
-	expect(screen.getByRole("list", { name: "Host log" }).textContent).toBe("hostt7 · s2first item made");
+	expect(screen.getByRole("list", { name: "Host log" }).textContent).toBe("hostt7 · f2first item made");
 	unmount();
 	const clock = (at: number): string => `${String(at)} o'clock`;
 	render(
@@ -478,10 +510,10 @@ test("the history cards, the LOG and the step inspector write a time as a logica
 	press("{");
 	expect(times()).toStrictEqual(["", "not started"]);
 	fireEvent.click(screen.getByRole("tab", { name: "Log" }));
-	expect(screen.getByRole("list", { name: "Host log" }).textContent).toBe("host7 o'clock · s2first item made");
+	expect(screen.getByRole("list", { name: "Host log" }).textContent).toBe("host7 o'clock · f2first item made");
 });
 
-test("the step inspector folds a long token value to one line that the reader can open", () => {
+test("the frame inspector folds a long token value to one line that the reader can open", () => {
 	render(viewer(5));
 	press("}");
 	const added = screen.getByRole("group", { name: "Added tokens" });
@@ -495,7 +527,7 @@ test("the step inspector folds a long token value to one line that the reader ca
 	]);
 	press("[");
 	press("[");
-	expect(screen.getByRole("region", { name: "Step inspector" }).querySelectorAll("details")).toHaveLength(0);
+	expect(screen.getByRole("region", { name: "Frame inspector" }).querySelectorAll("details")).toHaveLength(0);
 });
 
 test("the theme toggle moves from the system theme to Mocha, to Latte and back, and a new viewer keeps the choice", () => {
@@ -571,7 +603,7 @@ test("a cursor past the end is shown at the last frame, and a recording without 
 
 test("the tape of a recording without frames has no tick, and no mark at a place that is not a number", () => {
 	render(viewer(0));
-	const tape = screen.getByRole("navigation", { name: "Event timeline" });
+	const tape = screen.getByRole("navigation", { name: "Frame timeline" });
 	expect(tape.querySelectorAll(".tick")).toHaveLength(0);
 	const places = [...tape.querySelectorAll<HTMLElement>(".tape-cursor")].map((mark) => mark.style.left);
 	expect(places.filter((left) => !/^\d+(\.\d+)?%$/.test(left))).toStrictEqual([]);

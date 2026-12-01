@@ -109,7 +109,7 @@ node examples/markdown-chat/src/main.ts notes/chat.md --view 5311
 The host prints `view http://127.0.0.1:5311/`: that page follows the net and the
 terminal's lines. `src/view-server.ts` listens only on 127.0.0.1, answers only GET and refuses a foreign
 `Host` header. Frames are replay positions, not committed snapshots; none sent disagrees with the committed marking.
-An old tab reconnects after a restart. LOG shows every `--view` run's lines, start-up ones at `s0`: each is a
+An old tab reconnects after a restart. LOG shows every `--view` run's lines, start-up ones at `f0`: each is a
 conversation entry outside the model's context, costing a commit; a `--view` start reads the whole
 conversation. Lines from the close on (`closed`) are not stored. Runs are unbounded: each commit copies the whole
 log; host and page keep all frames.

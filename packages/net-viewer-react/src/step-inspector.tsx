@@ -20,7 +20,7 @@ const lineLimit = 44;
 
 /**
  * A short value on one line. A long value is folded: the stylesheet cuts its one line where the rail ends, and
- * the reader opens it to see all of it, so a step with long tokens still shows whole.
+ * the reader opens it to see all of it, so a frame with long tokens still shows whole.
  */
 function JsonValue({ value, label }: { readonly value: unknown; readonly label?: string | undefined }): ReactElement {
 	const line = JSON.stringify(value);
@@ -39,7 +39,7 @@ function JsonValue({ value, label }: { readonly value: unknown; readonly label?:
 	);
 }
 
-/** A name that selects its node, so the reader can go from a step to the tokens behind it. */
+/** A name that selects its node, so the reader can go from a frame to the tokens behind it. */
 function SelectableName({
 	kind,
 	name,
@@ -134,7 +134,7 @@ function EnabledSection({
 	const counts = new Map<string, number>();
 	for (const { transition } of enabled) counts.set(transition, (counts.get(transition) ?? 0) + 1);
 	return (
-		<section className="step-section" aria-label="Enabled bindings at this step">
+		<section className="step-section" aria-label="Enabled bindings at this frame">
 			<h3>
 				Enabled bindings <span className="count">{enabled.length}</span>
 			</h3>
@@ -156,7 +156,7 @@ function BindingSection({ binding }: { readonly binding: ViewFrame["binding"] })
 	return (
 		<section className="step-section">
 			<h3>Binding</h3>
-			<JsonValue value={binding} label="Event binding" />
+			<JsonValue value={binding} label="Frame binding" />
 		</section>
 	);
 }
@@ -207,9 +207,9 @@ export function StepInspector({
 	readonly onSelectNamed: SelectNamed;
 }): ReactElement {
 	return (
-		<section className="step-inspector" aria-label="Step inspector">
+		<section className="step-inspector" aria-label="Frame inspector">
 			<header className="step-header">
-				Step {cursor} / {last}
+				Frame {cursor} / {last}
 			</header>
 			<Facts frame={frame} clock={clock} onSelectNamed={onSelectNamed} />
 			<BindingSection binding={frame.binding} />

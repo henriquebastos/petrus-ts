@@ -30,7 +30,7 @@ function StepButton({
 }
 
 /**
- * First, back, play or pause, forward, last, the step of the cursor out of the last one, and the way back to the last
+ * First, back, play or pause, forward, last, the frame of the cursor out of the last one, and the way back to the last
  * frame of a live run.
  */
 export function Transport({
@@ -55,7 +55,7 @@ export function Transport({
 				}}
 			/>
 			<StepButton
-				label="Previous event"
+				label="Previous frame"
 				hint="["
 				glyph="⏴"
 				disabled={atStart}
@@ -75,7 +75,7 @@ export function Transport({
 				{playing ? "⏸" : "⏯"}
 			</button>
 			<StepButton
-				label="Next event"
+				label="Next frame"
 				hint="]"
 				glyph="⏵"
 				disabled={atEnd}
@@ -119,8 +119,8 @@ export function Tape({
 }): ReactElement {
 	const left = (index: number): string => `${String(((index + 0.5) / frames.length) * 100)}%`;
 	return (
-		<nav className="tape" aria-label="Event timeline" data-dense={frames.length > 40}>
-			<span className="tape-lane">events</span>
+		<nav className="tape" aria-label="Frame timeline" data-dense={frames.length > 40}>
+			<span className="tape-lane">frames</span>
 			<div className="tape-track">
 				{frames.map((frame, index) => (
 					<button
@@ -131,7 +131,7 @@ export function Tape({
 						data-kind={frame.kind}
 						data-tick={index}
 						aria-current={index === cursor ? "step" : undefined}
-						aria-label={`Go to event ${String(index)}: ${frame.label}`}
+						aria-label={`Go to frame ${String(index)}: ${frame.label}`}
 						title={`${String(index)} · ${frame.kind} · ${frame.label}`}
 						onClick={() => {
 							onJump(index);

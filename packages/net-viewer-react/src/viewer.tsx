@@ -19,13 +19,12 @@ import { Tape, Transport } from "./transport.tsx";
 type Feed = "live" | "offline" | undefined;
 type RailTab = "history" | "log" | "node";
 
-// One thing has several words on the page, and this is how the code reads them. A "frame" is the data: the
-// marking after one entry of the runtime's log, at an index of `recording.frames`. The page shows the frame at
-// index n as "step" n (`Step n / last`, `s3`), on the transport and the tape as "event" n, and in the footer
-// and the node tab as a "position". In the code, a "step" is also a move of the cursor: by one frame for
-// `stepForward`, by one frame or to an end for a `StepButton`, and by every frame that arrived at once for the
-// forward step of a reader who follows (see `Navigation`). It is never a step of the net: a frame does not say
-// which occurrences happened together.
+// A "frame" is the marking after one entry of the runtime's log, at an index of `recording.frames`. The page
+// calls it a frame too: `Frame n / last`, `f3`, "Go to frame n". Some names in the code still say step for a
+// frame: `StepInspector`, `stepOf` and the `step-` classes of `style.css`. In the code, a "step" is also a
+// move of the cursor: by one frame for `stepForward`, by one frame or to an end for a `StepButton`, and by every
+// frame that arrived at once for the forward step of a reader who follows (see `Navigation`). It is never a step
+// of the net: a frame does not say which occurrences happened together.
 
 const tabs: readonly (readonly [RailTab, string])[] = [
 	["history", "Run history"],
@@ -121,7 +120,7 @@ function TabPanel({ tab, ...props }: RailProps & { readonly tab: RailTab }): Rea
 	);
 }
 
-/** The step at the cursor above the tabs: the run history, the host's log, and the selected node. */
+/** The frame at the cursor above the tabs: the run history, the host's log, and the selected node. */
 function Rail({
 	tab,
 	onTab,
@@ -288,8 +287,7 @@ export function Viewer({
 					{frame.label}
 				</span>
 				<span className="statusbar-note">
-					{recording.nodes.length} nodes · {recording.arcs.length} arcs · positions are log entries, not elapsed
-					time
+					{recording.nodes.length} nodes · {recording.arcs.length} arcs · frames are log entries, not elapsed time
 				</span>
 			</footer>
 		</main>

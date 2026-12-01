@@ -4,15 +4,18 @@
 The canvas needs topology, layout, a frame, and selection callbacks. The node inspector needs the selected node and frame.
 `Viewer` composes them into one page: a header with a source chip, the canvas at the left, a rail at the right,
 then a tape of ticks, a transport row, and a status line. Its optional toolbar slot lets the host add controls.
+The page calls the marking after one entry of the runtime's log a frame, never a step or an event:
+the rail reads `Frame n / last`, a card or a log line `f3`, a tick "Go to frame 3".
+Test: `test/viewer.test.tsx` "the page calls an entry of the runtime's log a frame, never a step or an event".
 
 The host supplies layout. This package has no ELK, runtime replay, or Durable dependency.
 The host also supplies `timer`, the interval that play uses, so the package never reads a clock.
-Every host passes `clock`, which writes the `at` of a frame or a note in the history cards, the LOG and the step
+Every host passes `clock`, which writes the `at` of a frame or a note in the history cards, the LOG and the frame
 inspector. With `undefined` a time is a logical tick, `t<at>`. A host whose clock counts milliseconds passes one
 that gives a time of day, as `../../examples/markdown-chat/viewer/main.tsx` does, and keeps it the same function
 between renders.
 Test: `test/viewer.test.tsx`
-"the history cards, the LOG and the step inspector write a time as a logical tick, or as the host's clock says".
+"the history cards, the LOG and the frame inspector write a time as a logical tick, or as the host's clock says".
 Mount a new viewer with a different React key when the instance, the recording, or the topology changes.
 A new `layout` of the same topology needs no new mount: the nodes move to its positions.
 Test: `test/viewer.test.tsx` "a new layout under the same key moves the nodes to its positions".
@@ -20,7 +23,7 @@ The example host in `../../examples/classics/viewer/app.tsx` uses the same viewe
 
 ## 1a The rail
 
-The step inspector is at the top: kind, label, time, the binding, the marking change, and the enabled bindings.
+The frame inspector is at the top: kind, label, time, the binding, the marking change, and the enabled bindings.
 "Marking change: removed / added (derived)" is `markingChange` of the frame before and the frame at the cursor.
 It lists token values as JSON per place. It is not the occurrence's own record.
 A value longer than one line of the rail is folded to the start of that line; the reader opens it to see all of it.
@@ -28,13 +31,13 @@ Below are three tabs. RUN HISTORY has one card per frame; a click moves the curs
 A card shows the kind of its frame and the same marking change as counts per place, such as `orders −1`.
 The change has the title "Marking change (derived)", and the card's accessible name says so before the kind and the counts.
 A frame that arrives renders its own card, and no earlier card again.
-LOG lists the `notes` prop. A note belongs to the step after which the host wrote it, `position - 1`;
+LOG lists the `notes` prop. A note belongs to the frame after which the host wrote it, `position - 1`;
 it is dimmed when `position > cursor + 1`.
 NODE is the inspector of the selected node: every token value of a place, or the enabled bindings of a transition.
 
 Tests: `test/viewer.test.tsx`
-"the step inspector shows an occurrence's binding and its removed and added tokens as JSON per place",
-"the step inspector folds a long token value to one line that the reader can open",
+"the frame inspector shows an occurrence's binding and its removed and added tokens as JSON per place",
+"the frame inspector folds a long token value to one line that the reader can open",
 "a click on a history card or a tape tick moves the cursor, and the rail keeps the cursor's card in view",
 "a history card says that its marking change is derived, in a title and in its accessible name",
 "a frame that arrives renders its own history card, and no card of an earlier frame again" and
