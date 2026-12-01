@@ -33,10 +33,15 @@ export type StateSpace = {
 /** How far a search may go. A search that would store more than `maxStates` markings stops there. */
 export type StateSpaceLimits = { readonly maxStates: number };
 
-/** The same text for two markings with the same multiset on each place, whatever the order of places and tokens. */
+/**
+ * The same text for two markings with the same multiset on each place, whatever the order of places and tokens. A
+ * place with no tokens counts as absent, as `fire` leaves it.
+ */
 export function markingKey(marking: Marking): string {
-	const places = Object.entries(marking).map(([place, tokens]) => [place, tokens.map(tokenKey).sort()] as const);
-	return JSON.stringify(places.sort(([one], [other]) => (one < other ? -1 : 1)));
+	const places = Object.entries(marking)
+		.filter(([, tokens]) => tokens.length > 0)
+		.map(([place, tokens]) => JSON.stringify([place, tokens.map(tokenKey).sort()]));
+	return JSON.stringify(places.sort());
 }
 
 type Search = {
@@ -108,6 +113,7 @@ function occur(transitions: ReadonlyMap<TransitionId, Transition>, element: Bind
 	const transition = transitions.get(element.transition);
 	const fired = transition === undefined ? undefined : fire(transition, element.binding, marking);
 	if (fired?.ok !== true) {
+		// Stryker disable next-line StringLiteral: enabledElements lists only elements that fire, so no test reaches this line.
 		throw new Error(`the enabled element of ${element.transition} did not fire`);
 	}
 	return fired.value;

@@ -189,11 +189,12 @@ describe("examples", () => {
 		});
 	});
 
-	test("one state stands for markings that differ only in the order of places, tokens and object keys", () => {
+	test("one state stands for markings that differ only in empty places or the order of places, tokens and object keys", () => {
 		const one: Marking = { [placeId("b")]: [{ x: 1, y: 2 }, 3], [placeId("a")]: [true] };
 		const other: Marking = { [placeId("a")]: [true], [placeId("b")]: [3, { y: 2, x: 1 }] };
 		const fewer: Marking = { [placeId("a")]: [true], [placeId("b")]: [3] };
 		expect(markingKey(one)).toBe(markingKey(other));
+		expect(markingKey({ ...one, [placeId("c")]: [] })).toBe(markingKey(other));
 		expect(markingKey(one)).not.toBe(markingKey(fewer));
 		expect(markingKey({ [placeId("a")]: [1], [placeId("b")]: [2] })).not.toBe(
 			markingKey({ [placeId("a")]: [2], [placeId("b")]: [1] }),
@@ -287,6 +288,7 @@ describe("properties on place/transition nets, against an independent model", ()
 		const space = exploreStateSpace(net, start, { maxStates: 400 });
 		expect(space.complete).toBe(true);
 		expect(explored(space)).toStrictEqual(vectorSet(reachable));
+		expect(space.markings).toHaveLength(reachable.length);
 	});
 
 	test.prop([ptNetArbitrary])(
