@@ -14,6 +14,7 @@ const reportedPackages = [
 	"petri-net",
 	"net-analysis",
 	"net-text",
+	"net-play",
 	"net-check",
 	"runtime",
 	"net-view-model",

@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { checkNet } from "@petrus/net-check";
+import { netPlayCommand } from "@petrus/net-play";
 import { readNet } from "@petrus/net-text";
 import { describe, expect, test } from "vitest";
 import { initialMarking, mutualExclusion } from "../src/mutual-exclusion.ts";
@@ -29,5 +30,11 @@ describe("the classical nets as text", () => {
 				'note[PA304]: invariant "each process in one stage" holds in every reachable marking',
 			],
 		);
+	});
+
+	test("plays the scenario of nets/mutual-exclusion.play on the net it names", () => {
+		const nets = join(import.meta.dirname, "..", "nets");
+		const output = netPlayCommand([join(nets, "mutual-exclusion.play")], (file) => readFileSync(file, "utf8"));
+		expect(output.stdout).toBe(`${join(nets, "mutual-exclusion.play")}: passed (14 steps played)\n`);
 	});
 });

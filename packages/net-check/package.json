@@ -8,6 +8,7 @@
 	},
 	"dependencies": {
 		"@petrus/net-analysis": "workspace:*",
+		"@petrus/net-play": "workspace:*",
 		"@petrus/net-text": "workspace:*",
 		"@petrus/petri-net": "workspace:*"
 	}

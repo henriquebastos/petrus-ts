@@ -71,6 +71,9 @@ and stop.
   span of each place, transition and fact. Otherwise it lists every error, in source order.
 - `readNet(text)` does both. When a line does not parse, it returns only the syntax errors.
 - `printNet(document)` writes a document back as text. It drops comments and spacing.
+- The line reader (`readLines`, `readTerms`, `readPlace`, `readTransition` and the others of `src/reader.ts`)
+  reads lines of the same lexemes with the same PT101 to PT103 errors; `packages/net-play` reads plays with
+  them. `printTerms(terms)` writes terms as a marking does.
 - `formatDiagnostic(file, diagnostic)` gives `file:line:column: severity[code]: message` and the detail lines.
 
 A span holds offsets in UTF-16 code units, and a line and a column from 1. The codes are PT101 (an unclosed

@@ -22,7 +22,8 @@
 		"@petrus/runtime": "workspace:*",
 		"@xyflow/react": "12.12.1",
 		"react": "19.3.1",
-		"react-dom": "19.3.1"
+		"react-dom": "19.3.1",
+		"@petrus/net-play": "workspace:*"
 	},
 	"devDependencies": {
 		"@earendil-works/chord": "1.7.0",

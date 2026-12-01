@@ -7,6 +7,7 @@ const layers = [
 	"petri-net",
 	"net-analysis",
 	"net-text",
+	"net-play",
 	"net-check",
 	"runtime",
 	"net-view-model",
@@ -75,8 +76,9 @@ module.exports = {
 		{
 			name: "net-text-does-not-analyse",
 			severity: "error",
-			comment: "The text format and the proofs are siblings: net-check joins them, so a viewer can read text alone.",
-			from: { path: "^packages/net-text/" },
+			comment:
+				"The text format, the plays and the proofs are siblings: net-check joins them, so a viewer can read text alone.",
+			from: { path: "^packages/(net-text|net-play)/" },
 			to: { path: "^packages/net-analysis/" },
 		},
 		{
@@ -85,7 +87,7 @@ module.exports = {
 			comment:
 				"The net language and its proofs import no Node builtin and no npm package, like petri-net. " +
 				"The one exception is CEL in net-text: it is pure and has no dependencies (packages/net-text/README.md).",
-			from: { path: "^packages/(net-analysis|net-text|net-check)/src/" },
+			from: { path: "^packages/(net-analysis|net-text|net-play|net-check)/src/" },
 			to: {
 				dependencyTypes: ["core", "npm", "npm-dev", "npm-optional", "npm-peer", "npm-no-pkg", "npm-unknown"],
 				pathNot: "^node_modules/[.]pnpm/@marcbachmann[+]cel-js@[^/]+/node_modules/@marcbachmann/cel-js/",

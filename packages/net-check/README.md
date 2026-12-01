@@ -18,13 +18,15 @@ every file passed, 1 when one failed, and 2 for wrong arguments or a file that c
 
 ```text
 bad.pnet:13:1: error[PA302]: the net stops in a marking that is not final
-  path: [stuck] l = "lock"
-  marking after the path:
-    marking initial (waiting) <- "p1", "p2"
+  play:
+    net "bad.pnet"
+    fire [stuck] l = "lock"
+    expect (waiting) == "p1", "p2"
+    expect quiescent
 bad.pnet: failed (errors: 2, warnings: 0, notes: 2)
 ```
 
-`checkNet(text, { maxStates })` gives the `CheckReport`, `formatReport(file, report)` gives its lines, and
+`checkNet(text, { maxStates, netFile })` gives the `CheckReport`, `formatReport(file, report)` gives its lines, and
 `netCheckCommand(args, read)` is the command with a function that reads a file.
 
 ## 2 Findings
@@ -36,13 +38,14 @@ the file, but the summary line says `passed, but a check did not decide; raise -
 | Code | Check | Points at | Counterexample |
 | ---- | ----- | --------- | -------------- |
 | PA301 | the net is bounded | the net line; the unbounded place | `path` to a marking, `repeat` lines that add tokens |
-| PA302 | it stops only in a final marking | the final line, or the net line | `path` to the dead marking, and the marking |
+| PA302 | it stops only in a final marking | the final line, or the net line | a play to the dead marking |
 | PA303 | no transition is dead | the net line; each dead transition | none: no reachable marking enables it |
-| PA304 | each invariant holds | the invariant line | `path` to a marking with another sum, and the marking |
+| PA304 | each invariant holds | the invariant line | a play to a marking with another sum |
 
-A `path` line is a binding element: `[transition] variable = token`. The marking after the path is a list of
-`marking initial` lines, so an agent can paste them into a file as its start. Paths to a deadlock and to a broken invariant are
-shortest ones (`packages/net-analysis/README.md`).
+A `path` line is a binding element: `[transition] variable = token`. A play is the lines of a `.play` file of
+`packages/net-play/README.md`: it fires the path and expects the marking it reaches. An agent pastes it into a file
+next to the net, and `pnpm net-play` replays it. Paths to a deadlock and to a broken invariant are shortest ones
+(`packages/net-analysis/README.md`).
 
 ## 3 Invariants
 
@@ -52,6 +55,8 @@ Paths are relative to this package.
   `test/check.test.ts` "a lock that is never given back gives the shortest path to the deadlock and to the broken
   invariant", "finds the deadlock of the philosophers who each hold one fork, without a final line" and
   "points an unbounded place and a dead transition at their lines".
+- The play of a counterexample passes with net-play. Test: `test/check.test.ts`
+  "the play of a counterexample names the net file and passes with net-play".
 - A file that reads gets one finding for each check and each invariant; a file that does not gets only its text
   errors. Test: `test/check.test.ts`
   "a file that reads gets one finding for each check and each invariant, each at a span of the file".

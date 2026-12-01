@@ -12,6 +12,9 @@ import type { Token } from '@petrus/petri-net';
 import type { TransitionId } from '@petrus/petri-net';
 
 // @public
+export function acceptSymbol(cursor: LineReader, text: string): Lexeme | undefined;
+
+// @public
 export type ChainArc = {
     readonly inscription: readonly Term[];
     readonly span: Span;
@@ -41,13 +44,32 @@ export type Diagnostic = {
 };
 
 // @public
+export function expectSymbol(cursor: LineReader, text: string, what: string): Span;
+
+// @public
 export type Expression = {
     readonly source: string;
     readonly span: Span;
 };
 
 // @public
+export function failExpecting(cursor: LineReader, what: string, found?: Lexeme | undefined): Lexeme;
+
+// @public
 export function formatDiagnostic(file: string, diagnostic: Diagnostic): string;
+
+// @public
+export function hereSpan(cursor: LineReader): Span;
+
+// @public
+export function isAtSymbol(cursor: LineReader, text: string): boolean;
+
+// @public
+export type LineReader = {
+    readonly lexemes: readonly Lexeme[];
+    index: number;
+    failure: Diagnostic | undefined;
+};
 
 // @public
 export type Literal = {
@@ -97,10 +119,46 @@ export type ParsedNet = {
 export function parseNet(source: string): ParsedNet;
 
 // @public
+export function peek(cursor: LineReader, ahead?: number): Lexeme | undefined;
+
+// @public
 export function printNet(document: NetDocument): string;
 
 // @public
+export function printTerms(list: readonly Term[]): string;
+
+// @public
+export function readInteger(cursor: LineReader, what: string): number;
+
+// @public
+export type ReadLines<T> = {
+    readonly values: readonly T[];
+    readonly diagnostics: readonly Diagnostic[];
+};
+
+// @public
+export function readLines<T>(source: string, read: (reader: LineReader) => T): ReadLines<T>;
+
+// @public
+export function readLiteral(cursor: LineReader): Literal;
+
+// @public
 export function readNet(source: string): Result<LoweredNet, readonly Diagnostic[]>;
+
+// @public
+export function readPlace(cursor: LineReader): Name;
+
+// @public
+export function readString(cursor: LineReader): string | undefined;
+
+// @public
+export function readTerms(cursor: LineReader): readonly Term[];
+
+// @public
+export function readTransition(reader: LineReader): Name;
+
+// @public
+export function readWord(cursor: LineReader, what: string): Name;
 
 // @public
 export type Severity = "error" | "warning" | "note";
@@ -112,6 +170,9 @@ export type Span = {
     readonly line: number;
     readonly column: number;
 };
+
+// @public
+export function spanSince(cursor: LineReader, start: Span): Span;
 
 // @public
 export type Statement = {

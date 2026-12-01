@@ -18,6 +18,7 @@ export default mergeConfig(
 				"@petrus/petri-net": source("packages/petri-net/src/index.ts"),
 				"@petrus/net-analysis": source("packages/net-analysis/src/index.ts"),
 				"@petrus/net-text": source("packages/net-text/src/index.ts"),
+				"@petrus/net-play": source("packages/net-play/src/index.ts"),
 			},
 		},
 		// Stryker mutates only packages, so only package tests may kill a mutant; the examples are not the proof.

@@ -17,7 +17,7 @@ const printers: { readonly [K in Kind]: (statement: StatementOf<K>) => string } 
 	colour: ({ name, values }) => `colour ${name.text} = ${values.map(({ token }) => tokenText(token)).join(" | ")}`,
 	place: (statement) => `place ${place(statement.place)}: ${statement.colour.text}`,
 	chain: ({ nodes, arcs }) => chain(nodes, arcs),
-	marking: (statement) => `marking initial ${place(statement.place)} <- ${terms(statement.tokens)}`,
+	marking: (statement) => `marking initial ${place(statement.place)} <- ${printTerms(statement.tokens)}`,
 	final: ({ alternatives }) => `final ${alternatives.map((names) => names.map(place).join(" + ")).join(", ")}`,
 	invariant: ({ name, sum: weighted, constant }) =>
 		`invariant ${JSON.stringify(name)} ${sum(weighted)} = ${String(constant)}`,
@@ -42,14 +42,15 @@ function arc(chainArc: ChainArc | undefined): string {
 	if (chainArc === undefined) {
 		return "";
 	}
-	return chainArc.inscription.length === 0 ? "->" : `-${terms(chainArc.inscription)}->`;
+	return chainArc.inscription.length === 0 ? "->" : `-${printTerms(chainArc.inscription)}->`;
 }
 
 function place(name: Name): string {
 	return `(${name.text})`;
 }
 
-function terms(list: readonly Term[]): string {
+/** Terms as an arc, a marking or a play writes them: `2 * x, "a", `n + 1``. */
+export function printTerms(list: readonly Term[]): string {
 	return list
 		.map(({ count, value }) => {
 			const text = valueText(value);

@@ -8,12 +8,16 @@ import {
 } from "@petrus/net-analysis";
 import type { DeclaredInvariant, Diagnostic, LoweredNet, NetSources, Severity, Span } from "@petrus/net-text";
 import { formatDiagnostic, readNet } from "@petrus/net-text";
-import type { Marking, PlaceId } from "@petrus/petri-net";
+import { counterexamplePlay } from "@petrus/net-play";
+import type { BindingElement, Marking, PlaceId } from "@petrus/petri-net";
 import { tokensAt } from "@petrus/petri-net";
-import { markingLines, pathLines } from "./counterexample.ts";
+import { pathLines } from "./counterexample.ts";
 
-/** How far the state space search may go. */
-export type CheckOptions = { readonly maxStates: number };
+/**
+ * How far the state space search may go, and the file of the net, which the play of a counterexample names in its
+ * `net` line. Without it the play has no `net` line.
+ */
+export type CheckOptions = { readonly maxStates: number; readonly netFile?: string };
 
 /**
  * What a check found: the errors of the text, or else one finding for each proof. `passed` is true when no
@@ -44,9 +48,9 @@ function proofs(lowered: LoweredNet, options: CheckOptions): readonly Diagnostic
 	const space = exploreStateSpace(lowered.net, lowered.initial, { maxStates: options.maxStates });
 	return [
 		boundednessFinding(space, lowered.sources),
-		deadlockFinding(space, lowered),
+		deadlockFinding(space, lowered, options.netFile),
 		...deadTransitionFindings(space, lowered.sources),
-		...lowered.invariants.map((invariant) => invariantFinding(space, invariant)),
+		...lowered.invariants.map((invariant) => invariantFinding(space, invariant, options.netFile)),
 	];
 }
 
@@ -82,7 +86,20 @@ function boundLines(bounds: Readonly<Record<PlaceId, number>>): readonly string[
 	return Object.entries(bounds).map(([place, bound]) => `(${place}) holds at most ${String(bound)}`);
 }
 
-function deadlockFinding(space: StateSpace, { finals, sources }: LoweredNet): Diagnostic {
+/**
+ * A counterexample as a play: indented lines that an agent can paste into a `.play` file next to the net, and run
+ * with `pnpm net-play`. It fires the path and expects the marking it reaches.
+ */
+function playLines(
+	net: string | undefined,
+	path: readonly BindingElement[],
+	marking: Marking,
+	quiescent: boolean,
+): readonly string[] {
+	return ["play:", ...counterexamplePlay({ net, path, marking, quiescent }).map((line) => `  ${line}`)];
+}
+
+function deadlockFinding(space: StateSpace, { finals, sources }: LoweredNet, net: string | undefined): Diagnostic {
 	const span = sources.final ?? sources.net;
 	const verdict = deadlockFreedom(space, (marking) => isFinal(finals, marking));
 	switch (verdict.status) {
@@ -90,8 +107,7 @@ function deadlockFinding(space: StateSpace, { finals, sources }: LoweredNet): Di
 			return finding("PA302", "note", "the net stops only in a final marking", span);
 		case "refuted":
 			return finding("PA302", "error", "the net stops in a marking that is not final", span, [
-				...pathLines("path", verdict.path),
-				...markingLines(verdict.marking),
+				...playLines(net, verdict.path, verdict.marking, true),
 				...noFinalLine(finals),
 			]);
 		case "unknown":
@@ -134,7 +150,7 @@ function deadTransitionFindings(space: StateSpace, sources: NetSources): readonl
 	}
 }
 
-function invariantFinding(space: StateSpace, invariant: DeclaredInvariant): Diagnostic {
+function invariantFinding(space: StateSpace, invariant: DeclaredInvariant, net: string | undefined): Diagnostic {
 	const verdict = placeInvariant(space, invariant);
 	const name = JSON.stringify(invariant.name);
 	switch (verdict.status) {
@@ -146,7 +162,7 @@ function invariantFinding(space: StateSpace, invariant: DeclaredInvariant): Diag
 				"error",
 				`invariant ${name} does not hold: the sum is ${String(verdict.sum)}, not ${String(verdict.expected)}`,
 				invariant.span,
-				[...pathLines("path", verdict.path), ...markingLines(verdict.marking)],
+				playLines(net, verdict.path, verdict.marking, false),
 			);
 		case "unknown":
 			return finding("PA304", "warning", `cannot decide invariant ${name}: ${verdict.reason}`, invariant.span);

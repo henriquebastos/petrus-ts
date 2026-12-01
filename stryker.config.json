@@ -5,6 +5,7 @@
 		"packages/petri-net/src/**/*.ts",
 		"packages/net-analysis/src/**/*.ts",
 		"packages/net-text/src/**/*.ts",
+		"packages/net-play/src/**/*.ts",
 		"packages/net-check/src/**/*.ts",
 		"packages/runtime/src/**/*.ts"
 	],

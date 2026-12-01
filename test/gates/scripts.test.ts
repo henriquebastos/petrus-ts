@@ -16,6 +16,7 @@ const scriptNames = [
 	"lint:docs",
 	"lint:md",
 	"net-check",
+	"net-play",
 	"periodic",
 	"prepare",
 	"scale",

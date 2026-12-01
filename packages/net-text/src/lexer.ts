@@ -16,7 +16,7 @@ export type Lines = { readonly lines: readonly (readonly Lexeme[])[]; readonly d
 // The alternatives are tried in this order at each offset; `bad` takes one code point that nothing else takes, even
 // a line separator, so the sticky search never stops early. A byte order mark is a space.
 const lexemePattern =
-	/(?<space>[ \t\r\uFEFF])|(?<comment>\/\/[^\n]*)|(?<newline>\n)|(?<string>"(?:[^"\\\n]|\\.)*")|(?<open>"[^\n]*)|(?<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?<word>[A-Za-z_][A-Za-z0-9_]*)|(?<symbol>->|<-|[()[\],*+=|:-])|(?<cel>`[^`\n]*`)|(?<openCel>`[^\n]*)|(?<bad>[^])/guy;
+	/(?<space>[ \t\r\uFEFF])|(?<comment>\/\/[^\n]*)|(?<newline>\n)|(?<string>"(?:[^"\\\n]|\\.)*")|(?<open>"[^\n]*)|(?<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?<word>[A-Za-z_][A-Za-z0-9_]*)|(?<symbol>->|<-|==|[()[\],*+=|:-])|(?<cel>`[^`\n]*`)|(?<openCel>`[^\n]*)|(?<bad>[^])/guy;
 
 type Kind = LexemeKind | "space" | "comment" | "newline" | "open" | "openCel" | "bad";
 

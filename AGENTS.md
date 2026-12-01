@@ -9,6 +9,7 @@ Read `README.md` first. Then read the doc for the topic you change, in full:
 | State spaces, proofs: bounds, deadlocks, invariants   | `packages/net-analysis/README.md`                                                            |
 | The `.pnet` text format, its errors and lowering      | `packages/net-text/README.md`                                                                |
 | Checking a `.pnet` file, findings, `pnpm net-check`   | `packages/net-check/README.md`                                                               |
+| Plays: scenarios of a net, `pnpm net-play`            | `packages/net-play/README.md`                                                                |
 | Enqueues, commits, steps, crashes, concurrency        | `packages/runtime/docs/spec.md`                                                              |
 | Handler transitions, operations, handler tasks        | `packages/runtime/docs/handlers.md`                                                          |
 | Delayed results, Durable sleeps                       | `packages/runtime/docs/delays.md`                                                            |

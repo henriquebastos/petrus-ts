@@ -1,9 +1,8 @@
 import { fc, test } from "@fast-check/vitest";
 import { describe, expect } from "vitest";
 import type { CheckReport } from "../src/index.ts";
+import { parsePlay, runPlay } from "@petrus/net-play";
 import { readNet } from "@petrus/net-text";
-import { placeId } from "@petrus/petri-net";
-import { markingLines } from "../src/counterexample.ts";
 import { checkNet, formatReport, netCheckCommand } from "../src/index.ts";
 
 const limits = { maxStates: 1000 };
@@ -73,26 +72,28 @@ describe("examples", () => {
 			"  (busy) holds at most 1",
 			"  (done) holds at most 1",
 			"f.pnet:13:1: error[PA302]: the net stops in a marking that is not final",
-			'  path: [stuck] l = "lock"',
-			"  marking after the path:",
-			'    marking initial (waiting) <- "p1", "p2"',
+			"  play:",
+			'    fire [stuck] l = "lock"',
+			'    expect (waiting) == "p1", "p2"',
+			"    expect quiescent",
 			"f.pnet:1:1: note[PA303]: every transition can occur",
 			'f.pnet:14:1: error[PA304]: invariant "one holder" does not hold: the sum is 0, not 1',
-			'  path: [stuck] l = "lock"',
-			"  marking after the path:",
-			'    marking initial (waiting) <- "p1", "p2"',
+			"  play:",
+			'    fire [stuck] l = "lock"',
+			'    expect (waiting) == "p1", "p2"',
 		]);
 	});
 
 	test("finds the deadlock of the philosophers who each hold one fork, without a final line", () => {
 		const report = checkNet(philosophers, limits);
-		expect(lines(report).slice(-8)).toStrictEqual([
+		expect(lines(report).slice(-9)).toStrictEqual([
 			"f.pnet:1:1: error[PA302]: the net stops in a marking that is not final",
-			"  path: [take_left0]",
-			"  path: [take_left1]",
-			"  marking after the path:",
-			"    marking initial (left0) <- ()",
-			"    marking initial (left1) <- ()",
+			"  play:",
+			"    fire [take_left0]",
+			"    fire [take_left1]",
+			"    expect (left0) == ()",
+			"    expect (left1) == ()",
+			"    expect quiescent",
 			"  the file has no final line, so each dead marking is a deadlock",
 			"f.pnet:1:1: note[PA303]: every transition can occur",
 		]);
@@ -133,34 +134,36 @@ describe("examples", () => {
 
 	test("a final alternative needs a token on each of its places; a path names each variable of a binding", () => {
 		const report = checkNet(mutex("// the lock is never given back"), limits);
-		expect(lines(report).filter((line) => line.startsWith("  path"))).toStrictEqual([
-			'  path: [enter] p = "p1", l = "lock"',
-			'  path: [leave] p = "p1"',
+		expect(lines(report).filter((line) => line.startsWith("    fire"))).toStrictEqual([
+			'    fire [enter] p = "p1", l = "lock"',
+			'    fire [leave] p = "p1"',
 		]);
 		const partial = checkNet(
 			"(on) -> [go] -> (a)\n(b) -> [never]\nmarking initial (on) <- ()\nfinal (a) + (b)\n",
 			limits,
 		);
-		expect(lines(partial).filter((line) => line.includes("PA302") || line.startsWith("    "))).toStrictEqual([
+		expect(lines(partial).filter((line) => line.includes("PA302") || line.startsWith("    expect"))).toStrictEqual([
 			"f.pnet:4:1: error[PA302]: the net stops in a marking that is not final",
-			"    marking initial (a) <- ()",
+			"    expect (a) == ()",
+			"    expect quiescent",
 		]);
 		const twice = checkNet("(go) -> [t] -> (p)\n[t] -> (p)\nmarking initial (go) <- ()\n", limits);
 		expect(lines(twice).filter((line) => line.startsWith("    "))).toStrictEqual([
-			"    marking initial (p) <- 2 * ()",
-		]);
-		const empty = checkNet("(p) -> [t]\nmarking initial (p) <- ()\n", limits);
-		expect(lines(empty).filter((line) => line.includes("marking after"))).toStrictEqual([
-			"  marking after the path: every place is empty",
+			"    fire [t]",
+			"    expect (p) == 2 * ()",
+			"    expect quiescent",
 		]);
 	});
 
-	test("the marking after a path leaves out a place whose list of tokens is empty", () => {
-		expect(markingLines({ [placeId("p")]: [], [placeId("q")]: ["a"] })).toStrictEqual([
-			"marking after the path:",
-			'  marking initial (q) <- "a"',
-		]);
-		expect(markingLines({ [placeId("p")]: [] })).toStrictEqual(["marking after the path: every place is empty"]);
+	test("the play of a counterexample names the net file and passes with net-play", () => {
+		const source = mutex("(mutex) -l-> [stuck]");
+		const report = checkNet(source, { ...limits, netFile: "mutex.pnet" });
+		const deadlock = report.diagnostics.find(({ code }) => code === "PA302");
+		const play = (deadlock?.details ?? []).filter((line) => line.startsWith("  ")).map((line) => line.slice(2));
+		expect(play[0]).toBe('net "mutex.pnet"');
+		const net = readNet(source);
+		const parsed = parsePlay(`${play.join("\n")}\n`);
+		expect(net.ok && runPlay(parsed.document, net.value)).toStrictEqual({ passed: true, played: 3, diagnostics: [] });
 	});
 
 	test("checks a net whose guards and output expressions are CEL, and finds the transition a guard kills", () => {
@@ -207,6 +210,7 @@ describe("the command", () => {
 	const files = new Map([
 		["good.pnet", mutex('[leave] -"lock"-> (mutex)')],
 		["bad.pnet", mutex("(mutex) -l-> [stuck]")],
+		["nets/bad.pnet", mutex("(mutex) -l-> [stuck]")],
 	]);
 	const read = (file: string): string | undefined => files.get(file);
 
@@ -223,6 +227,14 @@ describe("the command", () => {
 		const good = netCheckCommand(["good.pnet"], read);
 		expect({ stderr: good.stderr, exitCode: good.exitCode }).toStrictEqual({ stderr: "", exitCode: 0 });
 		expect(stdout).toBe(good.stdout + netCheckCommand(["bad.pnet"], read).stdout);
+	});
+
+	test("the play of a counterexample names the net as a play next to it does", () => {
+		const { stdout } = netCheckCommand(["nets/bad.pnet"], read);
+		expect(stdout.split("\n").filter((line) => line.includes('net "'))).toStrictEqual([
+			'    net "bad.pnet"',
+			'    net "bad.pnet"',
+		]);
 	});
 
 	test("says in the summary that a check did not decide, though the file passes", () => {

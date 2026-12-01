@@ -12,6 +12,7 @@ export function checkNet(source: string, options: CheckOptions): CheckReport;
 // @public
 export type CheckOptions = {
     readonly maxStates: number;
+    readonly netFile?: string;
 };
 
 // @public

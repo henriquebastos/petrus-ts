@@ -29,14 +29,20 @@ const budgets: Readonly<Record<string, Budget>> = {
 	},
 	// The petri-net root, and the lexer, parser, document, lowering, printer, reader and diagnostics.
 	// CEL and the lowering of expressions add two modules; cel-js is the one npm package (its root counts as a file).
+	// The line reader, which net-play shares, adds one.
 	"packages/net-text/src/index.ts": {
-		maxFiles: 25,
+		maxFiles: 26,
 		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-text)\/)/],
 	},
-	// The roots of petri-net, net-analysis and net-text, the check, the command and the counterexample lines.
+	// The net-text root, and the parser, resolver, runner, printer and command of plays.
+	"packages/net-play/src/index.ts": {
+		maxFiles: 32,
+		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-text|net-play)\/)/],
+	},
+	// The roots of petri-net, net-analysis, net-text and net-play, the check, the command and the counterexample lines.
 	"packages/net-check/src/index.ts": {
-		maxFiles: 35,
-		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-analysis|net-text|net-check)\/)/],
+		maxFiles: 42,
+		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-analysis|net-text|net-play|net-check)\/)/],
 	},
 	// Native coordination replaces operation-run; execution and the pure adapter add two value modules.
 	"packages/runtime/src/index.ts": { maxFiles: 30, forbid: [/^node:/] },

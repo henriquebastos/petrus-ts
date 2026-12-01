@@ -36,7 +36,11 @@ export function netCheckCommand(args: readonly string[], read: ReadFile): Comman
 			exitCode: 2,
 		};
 	}
-	const reports = texts.map(({ file, text }) => ({ file, ...checkNet(text, { maxStates: options.maxStates }) }));
+	const reports = texts.map(({ file, text }) => ({
+		file,
+		// The play of a counterexample names the net as a play next to it does.
+		...checkNet(text, { maxStates: options.maxStates, netFile: file.slice(file.lastIndexOf("/") + 1) }),
+	}));
 	const passed = reports.every((report) => report.passed);
 	return {
 		stdout: options.json ? `${JSON.stringify({ passed, files: reports })}\n` : reports.map(textOf).join(""),

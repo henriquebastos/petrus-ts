@@ -89,6 +89,9 @@ importers:
       '@petrus/net-layout':
         specifier: workspace:*
         version: link:../../packages/net-layout
+      '@petrus/net-play':
+        specifier: workspace:*
+        version: link:../../packages/net-play
       '@petrus/net-text':
         specifier: workspace:*
         version: link:../../packages/net-text
@@ -259,6 +262,9 @@ importers:
       '@petrus/net-analysis':
         specifier: workspace:*
         version: link:../net-analysis
+      '@petrus/net-play':
+        specifier: workspace:*
+        version: link:../net-play
       '@petrus/net-text':
         specifier: workspace:*
         version: link:../net-text
@@ -274,6 +280,15 @@ importers:
       elkjs:
         specifier: 0.12.0
         version: 0.12.0
+
+  packages/net-play:
+    dependencies:
+      '@petrus/net-text':
+        specifier: workspace:*
+        version: link:../net-text
+      '@petrus/petri-net':
+        specifier: workspace:*
+        version: link:../petri-net
 
   packages/net-text:
     dependencies:
