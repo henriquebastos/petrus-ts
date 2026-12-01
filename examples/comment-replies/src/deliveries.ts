@@ -1,32 +1,35 @@
 import type { Batch } from "@petrus/runtime";
-import type { Static } from "typebox";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import type { Static } from "@earendil-works/pi-schema";
+import { compile, int, lit, obj, str, unknown } from "@earendil-works/pi-schema";
 import { comments, free } from "./net.ts";
 
 /**
  * One webhook delivery as the app's HTTP edge receives it: the `X-GitHub-Delivery` header, the `X-GitHub-Event`
  * header, and the JSON body, which is untrusted until a schema accepts it.
  */
-export const Delivery = Type.Object({ id: Type.String(), event: Type.String(), payload: Type.Unknown() });
+export const Delivery = obj({ id: str(), event: str(), payload: unknown() });
 export type Delivery = Static<typeof Delivery>;
 
-const repository = Type.Object({ id: Type.Integer() });
+const repository = obj({ id: int() }, { open: true });
 
-/** The part of a `pull_request` payload that the app reads. GitHub sends more fields; they are ignored. */
-const Opened = Type.Object({
-	action: Type.Literal("opened"),
-	repository,
-	pull_request: Type.Object({ number: Type.Integer() }),
-});
+/** The part of a `pull_request` payload that the app reads. GitHub sends more fields; the open objects let them pass. */
+const Opened = obj(
+	{ action: lit("opened"), repository, pull_request: obj({ number: int() }, { open: true }) },
+	{ open: true },
+);
 
 /** The part of an `issue_comment` payload that the app reads. `issue.pull_request` is there only on a pull request. */
-const Commented = Type.Object({
-	action: Type.Literal("created"),
-	repository,
-	issue: Type.Object({ number: Type.Integer(), pull_request: Type.Object({}) }),
-	comment: Type.Object({ id: Type.Integer(), user: Type.Object({ id: Type.Integer() }) }),
-});
+const Commented = obj(
+	{
+		action: lit("created"),
+		repository,
+		issue: obj({ number: int(), pull_request: obj({}, { open: true }) }, { open: true }),
+		comment: obj({ id: int(), user: obj({ id: int() }, { open: true }) }, { open: true }),
+	},
+	{ open: true },
+);
+const isOpened = compile(Opened).check;
+const isCommented = compile(Commented).check;
 
 export type Translated =
 	| { readonly kind: "batch"; readonly batch: Batch }
@@ -43,12 +46,12 @@ export type Translated =
  */
 export function toBatch(delivery: Delivery): Translated {
 	const { event, payload } = delivery;
-	if (event === "pull_request" && Value.Check(Opened, payload)) {
+	if (event === "pull_request" && isOpened(payload)) {
 		const pull = { repo: payload.repository.id, pr: payload.pull_request.number };
 		const requestId = `pull-request:${String(pull.repo)}/${String(pull.pr)}`;
 		return { kind: "batch", batch: { requestId, tokens: { [free.id]: [pull] } } };
 	}
-	if (event === "issue_comment" && Value.Check(Commented, payload)) {
+	if (event === "issue_comment" && isCommented(payload)) {
 		const { repository: repo, issue, comment } = payload;
 		const token = { repo: repo.id, pr: issue.number, comment: comment.id, author: comment.user.id };
 		return {

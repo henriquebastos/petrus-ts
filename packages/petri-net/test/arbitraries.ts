@@ -1,6 +1,5 @@
 import fc from "fast-check";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { arr, compile, int, obj, union } from "@earendil-works/pi-schema";
 import type {
 	Binding,
 	ColourSet,
@@ -17,29 +16,21 @@ import type {
 } from "../src/index.ts";
 import { definitionOrder, placeId, tokensAt, transitionId } from "../src/index.ts";
 
-const bit = Type.Integer({ minimum: 0, maximum: 1 });
+const bit = int({ minimum: 0, maximum: 1 });
 
 /**
  * Small numbers, records, a nested record and pairs, so equal tokens often meet, and key order (at every depth)
  * and array order get tested.
  */
-const valueSchema = Type.Union([
-	Type.Integer({ minimum: 0, maximum: 2 }),
-	Type.Object(
-		{ n: Type.Object({ b: bit, c: bit }, { additionalProperties: false }) },
-		{ additionalProperties: false },
-	),
-	Type.Array(bit, { minItems: 2, maxItems: 2 }),
-	Type.Object(
-		{ a: Type.Integer({ minimum: 0, maximum: 1 }), b: Type.Integer({ minimum: 0, maximum: 1 }) },
-		{
-			additionalProperties: false,
-		},
-	),
+const valueSchema = union([
+	int({ minimum: 0, maximum: 2 }),
+	obj({ n: obj({ b: bit, c: bit }) }),
+	arr(bit, { minItems: 2, maxItems: 2 }),
+	obj({ a: bit, b: bit }),
 ]);
 
-/** A TypeBox schema as a colour set: the one colour set of every generated place and variable. */
-const valueColourSet: ColourSet = { name: "Value", contains: (token) => Value.Check(valueSchema, token) };
+/** A pi-schema schema as a colour set: the one colour set of every generated place and variable. */
+const valueColourSet: ColourSet = { name: "Value", contains: compile(valueSchema).check };
 
 /**
  * A small pool of places, so generated transitions often share places and interact. Two names are also

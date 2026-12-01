@@ -2,7 +2,7 @@ import { execFile, execFileSync } from "node:child_process";
 import { cpSync, mkdtempSync, readFileSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Static, TSchema } from "typebox";
+import type { Schema, Static } from "@earendil-works/pi-schema";
 import { parseJson } from "../../scripts/json.ts";
 
 export const repoRoot = join(import.meta.dirname, "..", "..");
@@ -81,6 +81,6 @@ export function commitBaseline(root: string): void {
 }
 
 /** Reads a JSON file and checks its shape. Parsed input is untrusted until a schema accepts it. */
-export function readJson<TShape extends TSchema>(path: string, schema: TShape): Static<TShape> {
+export function readJson<TShape extends Schema>(path: string, schema: TShape): Static<TShape> {
 	return parseJson(readFileSync(path, "utf8"), schema);
 }

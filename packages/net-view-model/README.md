@@ -7,7 +7,7 @@ Place IDs and transition IDs have separate prefixes. Parallel arcs keep separate
 `viewTokens` preserves token values and multiplicity, including places with prototype names.
 
 `Recording` contains topology and one or more display frames. A static net needs one initial frame.
-`readRecording` validates the shape of untrusted data with TypeBox. It does not verify execution history.
+`readRecording` validates the shape of untrusted data with pi-schema. It does not verify execution history.
 It refuses a frame whose time or binding is not that of its kind: the initial frame has no time, an ingress and
 an occurrence have one, and only an occurrence has a binding that holds values. `readLiveMessage` refuses the same.
 The host must create topology from a valid net and provide JSON-compatible tokens for serialized recordings.

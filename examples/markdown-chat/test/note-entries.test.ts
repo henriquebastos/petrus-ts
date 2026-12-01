@@ -78,7 +78,7 @@ describe("createNoteWriter and storedNotes", () => {
 		await harness.close(context);
 	});
 
-	test("a stored note whose data does not fit is reported and left out, and the others are read", async () => {
+	test("a stored note whose data does not fit, or has a field that a note does not have, is reported and left out, and the others are read", async () => {
 		const { harness, root } = await openRoot();
 		const writer = createNoteWriter(root, unreported);
 		const kind = "petrus.markdown-chat.note";
@@ -86,6 +86,8 @@ describe("createNoteWriter and storedNotes", () => {
 		await writer.written();
 		const bad = await root.commit((tx) => tx.appendEntry(root.id, { kind, data: { text: "no position" } }), context);
 		const none = await root.commit((tx) => tx.appendEntry(root.id, { kind }), context);
+		const extra = { ...noteOf("extra"), colour: "red" };
+		const unknown = await root.commit((tx) => tx.appendEntry(root.id, { kind, data: extra }), context);
 		writer.write(noteOf("closing", 4));
 		await writer.written();
 		const reported: unknown[] = [];
@@ -96,6 +98,7 @@ describe("createNoteWriter and storedNotes", () => {
 		expect(reported).toStrictEqual([
 			new Error(`Entry ${String(bad.id)} of the kind ${kind} holds no note`),
 			new Error(`Entry ${String(none.id)} of the kind ${kind} holds no note`),
+			new Error(`Entry ${String(unknown.id)} of the kind ${kind} holds no note`),
 		]);
 		await harness.close(context);
 	});

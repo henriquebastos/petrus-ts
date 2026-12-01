@@ -1,35 +1,36 @@
 import type { Binding, Marking, Net, Token, Transition } from "@petrus/petri-net";
 import { placeId, transitionId } from "@petrus/petri-net";
 import type { HandlerTransition } from "@petrus/runtime";
-import { Type } from "typebox";
-import type { Static } from "typebox";
-import { Value } from "typebox/value";
+import type { Static } from "@earendil-works/pi-schema";
+import { arr, bool, compile, int, lit, nul, obj, str, union } from "@earendil-works/pi-schema";
+import { parse } from "./parse.ts";
 import { colour, current, initial, net, reports } from "./net.ts";
 
-// The host keeps the demo's Adopt, Select and Review. Its tokens add fields to the demo's tokens; TypeBox objects
-// accept extra fields, so the demo's colour sets still hold them, and the host parses them with these schemas.
-export const Head = Type.Object({ seq: Type.Integer({ minimum: 1 }), sha: Type.String(), base: Type.String() });
-const common = { id: Type.String(), note: Type.String(), since: Type.String() };
+// The host keeps the demo's Adopt, Select and Review. Its tokens add fields to the demo's tokens; the demo's objects
+// are open, so its colour sets still hold them, and the host parses them with these closed schemas.
+const headFields = { seq: int({ minimum: 1 }), sha: str(), base: str() };
+export const Head = obj(headFields);
+const common = { id: str(), note: str(), since: str() };
 /** `since` names the commit whose review first reported the finding. */
-export const HostFinding = Type.Union([
-	Type.Object({
+export const HostFinding = union([
+	obj({
 		...common,
-		kind: Type.Literal("line"),
-		path: Type.String(),
-		startLine: Type.Integer({ minimum: 1 }),
-		line: Type.Integer({ minimum: 1 }),
-		suggestion: Type.String(),
+		kind: lit("line"),
+		path: str(),
+		startLine: int({ minimum: 1 }),
+		line: int({ minimum: 1 }),
+		suggestion: str(),
 	}),
-	Type.Object({ ...common, kind: Type.Literal("design") }),
+	obj({ ...common, kind: lit("design") }),
 ]);
-const HostFindings = Type.Array(HostFinding);
-export const HostWork = Type.Object({
+const HostFindings = arr(HostFinding);
+export const HostWork = obj({
 	c: Head,
-	m: Type.Object({ reviewedSeq: Type.Integer({ minimum: 0 }), findings: HostFindings }),
+	m: obj({ reviewedSeq: int({ minimum: 0 }), findings: HostFindings }),
 });
-export const HostReport = Type.Object({ ...Head.properties, findings: HostFindings });
-const Mode = Type.Object({ publish: Type.Boolean() });
-export const Posted = Type.Union([Type.Null(), Type.Object({ id: Type.Integer(), url: Type.String() })]);
+export const HostReport = obj({ ...headFields, findings: HostFindings });
+const Mode = obj({ publish: bool() });
+export const Posted = union([nul(), obj({ id: int(), url: str() })]);
 export type HostFinding = Static<typeof HostFinding>;
 export type HostReport = Static<typeof HostReport>;
 export type Posted = Static<typeof Posted>;
@@ -39,14 +40,14 @@ const outbox = { id: placeId("Outbox"), colourSet: colour("Report {seq, sha, bas
 export const withheld = { id: placeId("Withheld"), colourSet: report };
 export const published = {
 	id: placeId("Published"),
-	colourSet: colour(
-		"Published {seq, sha, review}",
-		Type.Object({ seq: Type.Integer(), sha: Type.String(), review: Posted }),
-	),
+	colourSet: colour("Published {seq, sha, review}", obj({ seq: int(), sha: str(), review: Posted })),
 };
 export const mode = { id: placeId("Mode"), colourSet: colour("Mode {publish}", Mode) };
 
-const seqOf = (token: unknown): number => Value.Parse(Type.Object({ seq: Type.Integer() }), token).seq;
+/** A report holds more than its `seq`, which is all that the guard reads. */
+const seqPart = compile(obj({ seq: int() }, { open: true }));
+const seqOf = (token: unknown): number => parse(seqPart, token).seq;
+const hostReportOf = compile(HostReport);
 
 /**
  * Classify and Withhold are the publication cutoff, as Select is the selection cutoff. Each reserves Current with the
@@ -86,7 +87,7 @@ export const publish: HandlerTransition<"o" | "m"> = {
 				{
 					place: published,
 					expression: ({ o }: Binding<"o" | "m">, review: Token): readonly Token[] => {
-						const { seq, sha } = Value.Parse(HostReport, o);
+						const { seq, sha } = parse(hostReportOf, o);
 						return [{ seq, sha, review }];
 					},
 				},

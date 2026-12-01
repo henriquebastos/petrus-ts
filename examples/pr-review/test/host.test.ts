@@ -9,7 +9,7 @@ import type { Storage } from "@earendil-works/pi-durable";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { GitHubFailure } from "../src/github.ts";
 import type { GitHub, ReviewPayload } from "../src/github.ts";
-import { published, withheld } from "../src/host-net.ts";
+import { hostNet, published, withheld } from "../src/host-net.ts";
 import { current, memories } from "../src/net.ts";
 import { observe, openHost, watch } from "../src/host.ts";
 import type { Host } from "../src/host.ts";
@@ -156,6 +156,17 @@ const head = (sha: string): { readonly open: true; readonly head: string; readon
 	open: true,
 	head: sha,
 	base,
+});
+
+test("the host's colour sets hold no token with a field that they do not name", () => {
+	const report = { seq: 1, sha: "a", base: "b", findings: [{ id: "f", note: "n", since: "a", kind: "design" }] };
+	const outbox = hostNet.places.find(({ id }) => id === "Outbox");
+	expect(outbox?.colourSet.contains(report)).toBe(true);
+	expect(outbox?.colourSet.contains({ ...report, extra: 1 })).toBe(false);
+	expect(published.colourSet.contains({ seq: 1, sha: "a", review: null })).toBe(true);
+	expect(published.colourSet.contains({ seq: 1, sha: "a", review: { id: 9, url: "u", state: "COMMENTED" } })).toBe(
+		false,
+	);
 });
 
 test("a fresh report posts one COMMENT review on its commit, with suggestions inline and design findings in the body", async () => {

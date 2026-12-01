@@ -3,9 +3,9 @@ import type { Binding, ColourSet, Marking, Net, Place, Token, Transition } from 
 import { placeId, transitionId } from "@petrus/petri-net";
 import type { Execution, ExecutionInput, HandlerResult, HandlerTransition } from "@petrus/runtime";
 import { execution } from "@petrus/runtime";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { compile, int, obj, str, tuple } from "@earendil-works/pi-schema";
 import { abortNative, completeNative } from "./native-outcome.ts";
+import { parse } from "./parse.ts";
 
 /**
  * A sender sends numbered packets to a receiver over a network that can lose packets and acknowledgements, and
@@ -168,7 +168,8 @@ export function initialMarking(data: readonly string[]): Marking {
 /** The network outside the net. `transmit` is true when it delivers. */
 export type Network = { readonly transmit: (message: Token, operationId: string) => Promise<boolean> };
 
-const packetBinding = Type.Object({ packet: Type.Tuple([Type.Integer(), Type.String()]) });
+const packetBinding = compile(obj({ packet: tuple([int(), str()]) }));
+const ackBinding = compile(obj({ ack: int() }));
 type TimerState = { readonly phase: "wait" } | { readonly phase: "elapsed"; readonly packet: Token };
 
 /** The handlers of the net: the network's two transmissions, and a timer that waits `waitMs` after each send. */
@@ -180,7 +181,7 @@ export function simpleProtocolHandlers(network: Network, waitMs: number): readon
 		initial: () => ({ phase: "wait" }),
 		phases: {
 			wait: async ({ input }, runtime, context) => {
-				const { packet } = Value.Parse(packetBinding, input.binding);
+				const { packet } = parse(packetBinding, input.binding);
 				await runtime.sleepUntil(input.startedAt + waitMs, { phase: "elapsed", packet }, context);
 			},
 			elapsed: async ({ state }, runtime, context) => {
@@ -190,8 +191,8 @@ export function simpleProtocolHandlers(network: Network, waitMs: number): readon
 		abort: abortNative,
 	});
 	return [
-		transmission(transmitPacket, (binding) => Value.Parse(packetBinding, binding).packet, network),
-		transmission(transmitAck, (binding) => Value.Parse(Type.Object({ ack: Type.Integer() }), binding).ack, network),
+		transmission(transmitPacket, (binding) => parse(packetBinding, binding).packet, network),
+		transmission(transmitAck, (binding) => parse(ackBinding, binding).ack, network),
 		execution(wait, timeout),
 	];
 }

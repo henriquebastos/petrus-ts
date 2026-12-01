@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
-import { Type } from "typebox";
-import type { Static, TSchema } from "typebox";
-import { Value } from "typebox/value";
+import type { Schema, Static } from "@earendil-works/pi-schema";
+import { arr, compile, int, nul, obj, opt, str, union } from "@earendil-works/pi-schema";
 import type { ChangedFile } from "./diff.ts";
 import type { Posted } from "./host-net.ts";
+import { parse } from "./parse.ts";
 
 /** What `gh` printed: its standard output on success, its error message and HTTP status, when any, on failure. */
 export type GhResult =
@@ -84,28 +84,35 @@ export function parsePullUrl(url: string): PullRef {
 	return { owner: match[1], repo: match[2], number: Number(match[3]) };
 }
 
-const PullResponse = Type.Object({
-	state: Type.String(),
-	head: Type.Object({ sha: Type.String() }),
-	base: Type.Object({ sha: Type.String() }),
-});
-const CompareResponse = Type.Object({
-	files: Type.Array(
-		Type.Object({ filename: Type.String(), status: Type.String(), patch: Type.Optional(Type.String()) }),
-	),
-});
-const ReviewPages = Type.Array(
-	Type.Array(
-		Type.Object({
-			id: Type.Integer(),
-			html_url: Type.String(),
-			body: Type.Union([Type.String(), Type.Null()]),
-			user: Type.Union([Type.Object({ login: Type.String() }), Type.Null()]),
-		}),
+const PullResponse = obj(
+	{
+		state: str(),
+		head: obj({ sha: str() }, { open: true }),
+		base: obj({ sha: str() }, { open: true }),
+	},
+	{ open: true },
+);
+const CompareResponse = obj(
+	{
+		files: arr(obj({ filename: str(), status: str(), patch: opt(str()) }, { open: true })),
+	},
+	{ open: true },
+);
+const ReviewPages = arr(
+	arr(
+		obj(
+			{
+				id: int(),
+				html_url: str(),
+				body: union([str(), nul()]),
+				user: union([obj({ login: str() }, { open: true }), nul()]),
+			},
+			{ open: true },
+		),
 	),
 );
-const Created = Type.Object({ id: Type.Integer(), html_url: Type.String() });
-const User = Type.Object({ login: Type.String() });
+const Created = obj({ id: int(), html_url: str() }, { open: true });
+const User = obj({ login: str() }, { open: true });
 
 /** The GitHub reads and the one write that the host makes, all through `gh api`. */
 export type GitHub = {
@@ -118,7 +125,7 @@ export type GitHub = {
 };
 
 /** Calls `gh api` with `input` as the JSON body, and parses the response with `schema`. */
-export async function ghApi<T extends TSchema>(
+export async function ghApi<T extends Schema>(
 	gh: Gh,
 	schema: T,
 	args: readonly string[],
@@ -127,13 +134,13 @@ export async function ghApi<T extends TSchema>(
 	const body = input === undefined ? [] : ["--input", "-"];
 	const result = await gh(["api", ...args, ...body], input === undefined ? undefined : JSON.stringify(input));
 	if (!result.ok) throw new GitHubFailure(result);
-	return Value.Parse(schema, JSON.parse(result.stdout || "null"));
+	return parse(compile(schema), JSON.parse(result.stdout || "null"));
 }
 
 export function gitHub(gh: Gh, ref: PullRef): GitHub {
 	const repo = `repos/${ref.owner}/${ref.repo}`;
 	const pullPath = `${repo}/pulls/${String(ref.number)}`;
-	const api = <T extends TSchema>(schema: T, args: readonly string[], input?: unknown): Promise<Static<T>> =>
+	const api = <T extends Schema>(schema: T, args: readonly string[], input?: unknown): Promise<Static<T>> =>
 		ghApi(gh, schema, args, input);
 	return {
 		login: async () => (await api(User, ["user"])).login,
@@ -142,7 +149,14 @@ export function gitHub(gh: Gh, ref: PullRef): GitHub {
 			return { open: state === "open", head: head.sha, base: base.sha };
 		},
 		// The three-dot compare of two commit ids is immutable, and it is the diff that GitHub shows for the pull request.
-		compare: async (base, head) => (await api(CompareResponse, [`${repo}/compare/${base}...${head}`])).files,
+		compare: async (base, head) =>
+			(await api(CompareResponse, [`${repo}/compare/${base}...${head}`])).files.map(
+				({ filename, status, patch }) => ({
+					filename,
+					status,
+					patch,
+				}),
+			),
 		findReview: async (author, marker) => {
 			const pages = await api(ReviewPages, ["--paginate", "--slurp", `${pullPath}/reviews`]);
 			const found = pages.flat().find(({ body, user }) => user?.login === author && body?.includes(marker) === true);

@@ -1,16 +1,19 @@
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { Type } from "typebox";
+import { arr, map, num, obj, str } from "@earendil-works/pi-schema";
 import { mutationInputsChanged } from "../../scripts/mutation-inputs.ts";
 import { readJson, repoRoot, runTool, sandbox } from "./tools.ts";
 
-const mutant = Type.Object({
-	mutatorName: Type.String(),
-	replacement: Type.String(),
-	status: Type.String(),
-	location: Type.Object({ start: Type.Object({ line: Type.Number() }) }),
-});
-const mutationReport = Type.Object({ files: Type.Record(Type.String(), Type.Object({ mutants: Type.Array(mutant) })) });
+const mutant = obj(
+	{
+		mutatorName: str(),
+		replacement: str(),
+		status: str(),
+		location: obj({ start: obj({ line: num() }, { open: true }) }, { open: true }),
+	},
+	{ open: true },
+);
+const mutationReport = obj({ files: map(obj({ mutants: arr(mutant) }, { open: true })) }, { open: true });
 
 test("Stryker reports the untested boundary Survived, the untested function NoCoverage, kills a petri-net mutant from a runtime test, and fails below the break score of 100", async () => {
 	const root = sandbox({
@@ -41,9 +44,7 @@ test("Stryker reports the untested boundary Survived, the untested function NoCo
 			),
 		)
 		.sort();
-	expect(outcomes).toStrictEqual(
-		readJson(join(repoRoot, "fixtures", "mutation", "expected.json"), Type.Array(Type.String())),
-	);
+	expect(outcomes).toStrictEqual(readJson(join(repoRoot, "fixtures", "mutation", "expected.json"), arr(str())));
 });
 
 test("the pre-push hook skips mutation testing only for commits that change no package, Stryker, Vitest, TypeScript or dependency file", () => {

@@ -16,7 +16,7 @@ after the fix, and the request ids make the repeated deliveries safe.
 
 ## 1 The parts
 
-- `src/net.ts`: the net. Colour sets are TypeBox schemas, made into a `ColourSet` with `Value.Check`. Places:
+- `src/net.ts`: the net. Colour sets are pi-schema schemas, made into a `ColourSet` with `compile(schema).check`. Places:
   `free` (one resource token per pull request), `comments`, `replies`. One transition, `answer`, takes a comment
   and its pull request's resource token, adds a reply and gives the token back.
 - `src/deliveries.ts`: the edge. It checks the untrusted payload against a schema of only the fields it reads and

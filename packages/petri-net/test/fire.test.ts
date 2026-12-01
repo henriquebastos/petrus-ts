@@ -1,14 +1,13 @@
 import { fc, test } from "@fast-check/vitest";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { compile, obj, str } from "@earendil-works/pi-schema";
 import { describe, expect, vi } from "vitest";
 import type { ColourSet, InputArc, Place, Transition } from "../src/index.ts";
 import { enabledBindings, fire, placeId, transitionId } from "../src/index.ts";
 import { canonical, countTokens, firingArbitrary, keyCountingTokens } from "./arbitraries.ts";
 
-const commentSchema = Type.Object({ author: Type.String(), pr: Type.String() });
-const comment: ColourSet = { name: "Comment", contains: (token) => Value.Check(commentSchema, token) };
-const pr: ColourSet = { name: "Pr", contains: (token) => Value.Check(Type.String(), token) };
+const isComment = compile(obj({ author: str(), pr: str() })).check;
+const comment: ColourSet = { name: "Comment", contains: isComment };
+const pr: ColourSet = { name: "Pr", contains: compile(str()).check };
 
 const comments: Place = { id: placeId("comments"), colourSet: comment };
 const resource: Place = { id: placeId("resource"), colourSet: pr };
@@ -18,7 +17,7 @@ const replies: Place = { id: placeId("replies"), colourSet: comment };
 const answer: Transition<"c" | "r"> = {
 	id: transitionId("answer"),
 	variables: { c: comment, r: pr },
-	guard: ({ c, r }) => Value.Check(commentSchema, c) && c.pr === r,
+	guard: ({ c, r }) => isComment(c) && c.pr === r,
 	inputs: [
 		{ place: comments, variables: ["c"] },
 		{ place: resource, variables: ["r"] },
@@ -36,7 +35,7 @@ const answerOwnPr: Transition<"c"> = {
 	guard: () => true,
 	inputs: [
 		{ place: comments, variables: ["c"] },
-		{ place: resource, expression: ({ c }) => (Value.Check(commentSchema, c) ? [c.pr] : []) },
+		{ place: resource, expression: ({ c }) => (isComment(c) ? [c.pr] : []) },
 	],
 	outputs: [{ place: replies, expression: ({ c }) => [c] }],
 };

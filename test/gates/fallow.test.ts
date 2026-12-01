@@ -2,29 +2,38 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { Type } from "typebox";
+import { arr, num, obj, opt, str } from "@earendil-works/pi-schema";
 import { parseJson } from "../../scripts/json.ts";
 import { commitBaseline, plant, repoRoot, runTool, sandbox } from "./tools.ts";
 
-const complexityFinding = Type.Object({
-	path: Type.String(),
-	name: Type.String(),
-	cyclomatic: Type.Number(),
-	crap: Type.Optional(Type.Number()),
-	coverage_source: Type.Optional(Type.String()),
-	exceeded: Type.String(),
-});
-const cloneGroup = Type.Object({
-	line_count: Type.Number(),
-	instances: Type.Array(Type.Object({ file: Type.String() })),
-});
-const auditReport = Type.Object({
-	verdict: Type.String(),
-	complexity: Type.Optional(Type.Object({ findings: Type.Array(complexityFinding) })),
-	duplication: Type.Optional(Type.Object({ clone_groups: Type.Array(cloneGroup) })),
-});
-const healthReport = Type.Object({ findings: Type.Array(complexityFinding) });
-const dupesReport = Type.Object({ clone_groups: Type.Array(cloneGroup) });
+const complexityFinding = obj(
+	{
+		path: str(),
+		name: str(),
+		cyclomatic: num(),
+		crap: opt(num()),
+		coverage_source: opt(str()),
+		exceeded: str(),
+	},
+	{ open: true },
+);
+const cloneGroup = obj(
+	{
+		line_count: num(),
+		instances: arr(obj({ file: str() }, { open: true })),
+	},
+	{ open: true },
+);
+const auditReport = obj(
+	{
+		verdict: str(),
+		complexity: opt(obj({ findings: arr(complexityFinding) }, { open: true })),
+		duplication: opt(obj({ clone_groups: arr(cloneGroup) }, { open: true })),
+	},
+	{ open: true },
+);
+const healthReport = obj({ findings: arr(complexityFinding) }, { open: true });
+const dupesReport = obj({ clone_groups: arr(cloneGroup) }, { open: true });
 
 /** The real config and the real packages, committed, so the planted file is the only change `fallow audit` sees. */
 function committedPackages(): string {
@@ -53,7 +62,18 @@ describe("Fallow audit, the inspect gate for CRAP and duplication on changed cod
 		const report = parseJson(run.stdout, auditReport);
 		expect(run.exitCode).toBe(1);
 		expect(report.verdict).toBe("fail");
-		expect(report.complexity?.findings).toStrictEqual([
+		// Fallow adds fields of its own to a finding, such as its advice. The gate checks these.
+		const findings = report.complexity?.findings.map(
+			({ path, name, cyclomatic, crap, coverage_source: coverageSource, exceeded }) => ({
+				path,
+				name,
+				cyclomatic,
+				crap,
+				coverage_source: coverageSource,
+				exceeded,
+			}),
+		);
+		expect(findings).toStrictEqual([
 			{
 				path: "packages/petri-net/src/retry-delay.ts",
 				name: "retryDelay",

@@ -1,7 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { Api, Model, Models } from "@earendil-works/pi-ai";
-import type { Static, TSchema } from "typebox";
-import { Value } from "typebox/value";
+import type { Schema, Static } from "@earendil-works/pi-schema";
+import { compile } from "@earendil-works/pi-schema";
 
 export type ModelAccess = Pick<Models, "getModel" | "completeSimple">;
 
@@ -15,7 +15,7 @@ export function opusOf(models: ModelAccess): Model<Api> {
 }
 
 /** Asks for JSON and returns it only when the reply finished and matches `schema`. Anything else throws. */
-export async function completeJson<T extends TSchema>(
+export async function completeJson<T extends Schema>(
 	models: ModelAccess,
 	request: { readonly systemPrompt: string; readonly content: string; readonly limits: Limits },
 	schema: T,
@@ -39,6 +39,6 @@ export async function completeJson<T extends TSchema>(
 		.map((block) => block.text)
 		.join("");
 	const parsed: unknown = JSON.parse(text);
-	if (!Value.Check(schema, parsed)) throw new Error("Review findings do not match the schema");
-	return Value.Parse(schema, parsed);
+	if (!compile(schema).check(parsed)) throw new Error("Review findings do not match the schema");
+	return parsed;
 }

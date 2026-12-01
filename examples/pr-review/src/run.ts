@@ -6,10 +6,10 @@ import { createRegistry, defineTask, Harness, MemoryStorage } from "@earendil-wo
 import { definitionOrder } from "@petrus/petri-net";
 import type { ExecutionInput, HandlerResult, NetInstance, Runtime } from "@petrus/runtime";
 import { createRuntime, execution } from "@petrus/runtime";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { compile, obj } from "@earendil-works/pi-schema";
 import { commits, Findings, initial, net, review, Work } from "./net.ts";
 import type { ReviewFindings, ReviewWork } from "./net.ts";
+import { parse } from "./parse.ts";
 
 export const context = BACKGROUND_CONTEXT;
 
@@ -24,6 +24,9 @@ export type Demo = {
 	readonly close: () => Promise<void>;
 };
 
+const reviewBinding = compile(obj({ w: Work }));
+const findingsOf = compile(Findings);
+
 /** Native sleeps make the scripted review finish only when the demo advances its clock. */
 export async function openDemo(reviewer: Reviewer): Promise<Demo> {
 	let time = 0;
@@ -35,8 +38,8 @@ export async function openDemo(reviewer: Reviewer): Promise<Demo> {
 		phases: {
 			wait: ({ input }, rt, ctx) => rt.sleepUntil(input.startedAt + 10, { phase: "review" }, ctx),
 			review: async ({ input }, rt, ctx) => {
-				const { w } = Value.Parse(Type.Object({ w: Work }), input.binding);
-				const value = Value.Parse(Findings, await reviewer(w, ctx));
+				const { w } = parse(reviewBinding, input.binding);
+				const value = parse(findingsOf, await reviewer(w, ctx));
 				return rt.commit(
 					() => ({ status: "terminal", outcome: { status: "completed", result: { variant: "reviewed", value } } }),
 					ctx,

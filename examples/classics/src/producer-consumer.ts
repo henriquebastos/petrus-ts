@@ -3,9 +3,9 @@ import type { ColourSet, Marking, Net, Place, Token } from "@petrus/petri-net";
 import { placeId, transitionId } from "@petrus/petri-net";
 import type { Execution, ExecutionInput, HandlerResult, HandlerTransition } from "@petrus/runtime";
 import { execution } from "@petrus/runtime";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { compile, obj, str } from "@earendil-works/pi-schema";
 import { abortNative, completeNative } from "./native-outcome.ts";
+import { parse } from "./parse.ts";
 
 /**
  * A producer and a consumer that share a buffer with room for `capacity` items. Each free slot is a token on
@@ -71,6 +71,10 @@ export type Workshop = {
 	readonly use: (item: Token, operationId: string) => Promise<void>;
 };
 
+/** The binding of `produce` holds a slot too, which the handler does not read. */
+const produceBinding = compile(obj({ order: str() }, { open: true }));
+const consumeBinding = compile(obj({ item: str() }));
+
 export function producerConsumerHandlers(workshop: Workshop): readonly Execution[] {
 	const producer = defineTask<ExecutionInput, { readonly phase: "make" }, HandlerResult>({
 		name: "classics:produce",
@@ -78,7 +82,7 @@ export function producerConsumerHandlers(workshop: Workshop): readonly Execution
 		initial: () => ({ phase: "make" }),
 		phases: {
 			make: async ({ input }, runtime, context) => {
-				const binding = Value.Parse(Type.Object({ order: Type.String() }), input.binding);
+				const binding = parse(produceBinding, input.binding);
 				const value = await workshop.make(binding.order, input.id);
 				await completeNative(runtime, context, { variant: "made", value });
 			},
@@ -91,7 +95,7 @@ export function producerConsumerHandlers(workshop: Workshop): readonly Execution
 		initial: () => ({ phase: "use" }),
 		phases: {
 			use: async ({ input }, runtime, context) => {
-				const { item: value } = Value.Parse(Type.Object({ item: Type.String() }), input.binding);
+				const { item: value } = parse(consumeBinding, input.binding);
 				await workshop.use(value, input.id);
 				await completeNative(runtime, context, { variant: "done", value });
 			},

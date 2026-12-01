@@ -175,6 +175,33 @@ test("the marker lookup reads every page and counts only the given author's revi
 	});
 });
 
+test("reads GitHub responses that hold fields the host does not read, and keeps only the fields it reads", async () => {
+	const responses: Readonly<Record<string, unknown>> = {
+		user: { login: "octo", id: 1 },
+		"repos/o/r/pulls/7": { state: "open", number: 7, head: { sha: "h", ref: "b" }, base: { sha: "s", ref: "main" } },
+		"repos/o/r/compare/s...h": {
+			status: "ahead",
+			files: [{ filename: "a.ts", status: "modified", patch: "@@", additions: 1 }],
+		},
+		"repos/o/r/pulls/7/reviews": [
+			[{ id: 3, html_url: "u3", body: "<!-- m -->", user: { login: "octo", id: 1 }, state: "COMMENTED" }],
+		],
+	};
+	const gh: Gh = (args) => {
+		const response = args.includes("POST")
+			? { id: 9, html_url: "u9", state: "COMMENTED" }
+			: responses[args.at(-1) ?? ""];
+		return Promise.resolve({ ok: true, stdout: JSON.stringify(response) });
+	};
+	const github = gitHub(gh, { owner: "o", repo: "r", number: 7 });
+	expect(await github.login()).toBe("octo");
+	expect(await github.pull()).toStrictEqual({ open: true, head: "h", base: "s" });
+	expect(await github.compare("s", "h")).toStrictEqual([{ filename: "a.ts", status: "modified", patch: "@@" }]);
+	expect(await github.findReview("octo", "<!-- m -->")).toStrictEqual({ id: 3, url: "u3" });
+	const payload = { commit_id: "c", event: "COMMENT", body: "b", comments: [] } as const;
+	expect(await github.createReview(payload)).toStrictEqual({ id: 9, url: "u9" });
+});
+
 test("the gh process passes standard input through and reports a failed exit with its HTTP status", async () => {
 	const node = ghProcess(process.execPath);
 	expect(await node(["-e", "process.stdin.pipe(process.stdout)"], '{"ok":1}')).toStrictEqual({

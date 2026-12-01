@@ -3,7 +3,7 @@ import type { Token } from "./token.ts";
 
 /**
  * A colour set is a type of tokens: the tokens a place may hold, or the values a variable may take.
- * `contains` is its membership test. A TypeBox schema becomes a colour set with `Value.Check(schema, token)`.
+ * `contains` is its membership test. A pi-schema schema becomes a colour set with `compile(schema).check`.
  * It holds only JSON values: `contains` is false for a non-finite number.
  */
 export type ColourSet = { readonly name: string; readonly contains: (token: Token) => boolean };

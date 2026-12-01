@@ -5,9 +5,9 @@ import type { HarnessOptions, Storage, Task } from "@earendil-works/pi-durable";
 import { definitionOrder } from "@petrus/petri-net";
 import type { Clock, ExecutionInput, HandlerResult, LogEntry, NetInstance, Runtime } from "@petrus/runtime";
 import { createRuntime, execution } from "@petrus/runtime";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { bool, compile, equal, int, obj, str } from "@earendil-works/pi-schema";
 import { readDiff } from "./diff.ts";
+import { parse } from "./parse.ts";
 import { GitHubFailure } from "./github.ts";
 import type { GitHub, Pull } from "./github.ts";
 import { Head, hostInitial, hostNet, HostReport, HostWork, mode, publish } from "./host-net.ts";
@@ -60,10 +60,16 @@ function retrying(
 	});
 }
 
+const reviewBinding = compile(obj({ w: HostWork }));
+const publishBinding = compile(obj({ o: HostReport, m: obj({ publish: bool() }) }));
+const headOf = compile(Head);
+/** The report `r` of Withhold holds findings too, which the log line does not read. */
+const headPart = compile(obj({ seq: int(), sha: str() }, { open: true }));
+
 /** Review reads the immutable diff of the selected commit; Publish posts at most one review per report. */
 function createHostRuntime(deps: HostDeps, nonce: string): Runtime {
 	const reviewTask = retrying("petrus-review:review", deps.log, async (input, context) => {
-		const { c, m } = Value.Parse(Type.Object({ w: HostWork }), input.binding).w;
+		const { c, m } = parse(reviewBinding, input.binding).w;
 		const diff = readDiff(await deps.github.compare(c.base, c.sha), diffBudget);
 		const found = await deps.reviewer({ sha: c.sha, diff: diff.text, previous: m.findings }, context);
 		const value = settleFindings(found, diff, m.findings, c.sha);
@@ -71,10 +77,7 @@ function createHostRuntime(deps: HostDeps, nonce: string): Runtime {
 		return { variant: "reviewed", value };
 	});
 	const publishTask = retrying("petrus-review:publish", deps.log, async (input) => {
-		const { o, m } = Value.Parse(
-			Type.Object({ o: HostReport, m: Type.Object({ publish: Type.Boolean() }) }),
-			input.binding,
-		);
+		const { o, m } = parse(publishBinding, input.binding);
 		const payload = renderReview(o, deps.author);
 		if (!m.publish) {
 			deps.log(`Dry run; would post on head ${String(o.seq)}:\n${JSON.stringify(payload, null, 2)}`);
@@ -139,7 +142,7 @@ async function openPull(
 	const first = (await instance.state(context)).log.find(
 		(entry) => entry.kind === "ingress" && entry.requestId === "initial",
 	);
-	if (first?.kind === "ingress" && !Value.Equal(first.tokens[mode.id], [{ publish: publishing }])) {
+	if (first?.kind === "ingress" && !equal(first.tokens[mode.id], [{ publish: publishing }])) {
 		throw new Error(
 			`This state directory was created ${publishing ? "without" : "with"} --publish. ` +
 				"Run with the same option, or use another --state directory.",
@@ -166,7 +169,7 @@ export async function observe(instance: NetInstance, pull: Pull, context: Contex
 
 function lastHead(log: readonly LogEntry[]): { readonly seq: number; readonly sha: string } | undefined {
 	const entry = log.findLast((candidate) => candidate.kind === "ingress" && candidate.requestId.startsWith("head:"));
-	return entry?.kind === "ingress" ? Value.Parse(Head, entry.tokens[commits.id]?.[0]) : undefined;
+	return entry?.kind === "ingress" ? parse(headOf, entry.tokens[commits.id]?.[0]) : undefined;
 }
 
 export type Watch = {
@@ -215,8 +218,8 @@ async function reportWithheld({ instance, log }: Watch, from: number, context: C
 	const entries = (await instance.state(context)).log;
 	for (const entry of entries.slice(from)) {
 		if (entry.kind !== "occurrence" || entry.transition !== "Withhold") continue;
-		const r = Value.Parse(Head, entry.binding.r);
-		const c = Value.Parse(Head, entry.binding.c);
+		const r = parse(headPart, entry.binding.r);
+		const c = parse(headPart, entry.binding.c);
 		log(`Withheld the review of head ${String(r.seq)} (${short(r.sha)}): head ${String(c.seq)} came first`);
 	}
 	return entries.length;

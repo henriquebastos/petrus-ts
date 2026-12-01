@@ -15,4 +15,5 @@ test("displays an empty net and treats prototype names as token keys", () => {
 	expect(viewTokens({}, "toString")).toStrictEqual([]);
 	expect(viewTokens({ constructor: [1, 1] }, "constructor")).toStrictEqual([1, 1]);
 	expect(() => readRecording({ ...empty, frames: [] })).toThrow("invalid format");
+	expect(() => readRecording({ ...empty, author: "ana" })).toThrow("invalid format");
 });

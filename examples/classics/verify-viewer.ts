@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
-import { Type } from "typebox";
+import { arr, int, lit, map, num, obj, str, unknown } from "@earendil-works/pi-schema";
 import { parseJson } from "../../scripts/json.ts";
 import { readRecording } from "@petrus/net-view-model";
 import type { Recording, ViewFrame, ViewNode } from "@petrus/net-view-model";
@@ -31,18 +31,27 @@ function browser(...args: string[]): string {
 	return execFileSync("agent-browser", ["--session", session, ...args], { encoding: "utf8", timeout: 30_000 });
 }
 
-const observation = Type.Object({
-	success: Type.Literal(true),
-	data: Type.Object({
-		result: Type.Object({
-			nodes: Type.Record(Type.String(), Type.String()),
-			enabled: Type.Array(Type.String()),
-			tokens: Type.Array(Type.Unknown()),
-			edges: Type.Integer(),
-			cursor: Type.String(),
-		}),
-	}),
-});
+const observation = obj(
+	{
+		success: lit(true),
+		data: obj(
+			{
+				result: obj(
+					{
+						nodes: map(str()),
+						enabled: arr(str()),
+						tokens: arr(unknown()),
+						edges: int(),
+						cursor: str(),
+					},
+					{ open: true },
+				),
+			},
+			{ open: true },
+		),
+	},
+	{ open: true },
+);
 
 const inspect = `({
  nodes: Object.fromEntries([...document.querySelectorAll('.react-flow__node')].map(n => [n.dataset.id, n.querySelector('.petri-node').dataset.tokens])),
@@ -67,10 +76,13 @@ function openNodeTab(): void {
 	browser("click", '.tabs [role="tab"]:nth-of-type(3)');
 }
 
-const sizes = Type.Object({
-	success: Type.Literal(true),
-	data: Type.Object({ result: Type.Object({ place: Type.Number(), name: Type.Number() }) }),
-});
+const sizes = obj(
+	{
+		success: lit(true),
+		data: obj({ result: obj({ place: num(), name: num() }, { open: true }) }, { open: true }),
+	},
+	{ open: true },
+);
 
 const measure = `({
  place: document.querySelector('.place .shape').getBoundingClientRect().width,
@@ -155,10 +167,7 @@ try {
 			run,
 			readRecording(JSON.parse(await readFile(new URL(`viewer/public/${file}`, import.meta.url), "utf8"))),
 		);
-		const reports = parseJson(
-			JSON.stringify(run.committedMarking.Reports),
-			Type.Array(Type.Object({ seq: Type.Integer() })),
-		);
+		const reports = parseJson(JSON.stringify(run.committedMarking.Reports), arr(obj({ seq: int() }, { open: true })));
 		assert.deepEqual(
 			reports.map(({ seq }) => seq),
 			scenario === "selection-first" ? [1, 2, 3] : [1, 3],

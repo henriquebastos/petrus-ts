@@ -12,7 +12,7 @@ The package follows Jensen and Kristensen, _Coloured Petri Nets_ (2009), definit
 - A **token** is a JSON value. Two tokens are equal when their JSON values are equal; the order of object keys
   does not count.
 - A **colour set** is a type of tokens. `ColourSet` has a name and a membership test, `contains`.
-  A TypeBox schema becomes one through `Value.Check`, as in `test/fire.test.ts`.
+  A pi-schema schema becomes one through `compile(schema).check`, as in `test/fire.test.ts`.
 - A **place** holds a multiset of tokens of its colour set. A `PlaceId` names it.
 - A **transition** has **variables**, each with a colour set, a **guard**, input arcs and output arcs.
   A `TransitionId` names it.

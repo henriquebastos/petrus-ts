@@ -7,8 +7,8 @@
 		".": "./src/index.ts"
 	},
 	"dependencies": {
-		"@petrus/petri-net": "workspace:*",
-		"typebox": "1.3.27"
+		"@earendil-works/pi-schema": "1.7.0",
+		"@petrus/petri-net": "workspace:*"
 	},
 	"devDependencies": {
 		"@earendil-works/chord": "1.7.0",

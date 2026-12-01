@@ -10,6 +10,7 @@
 		"verify:viewer": "node verify-viewer.ts"
 	},
 	"dependencies": {
+		"@earendil-works/pi-schema": "1.7.0",
 		"@petrus/example-pr-review": "workspace:*",
 		"@petrus/net-view-model": "workspace:*",
 		"@petrus/net-layout": "workspace:*",
@@ -19,8 +20,7 @@
 		"@petrus/runtime": "workspace:*",
 		"@xyflow/react": "12.12.1",
 		"react": "19.3.1",
-		"react-dom": "19.3.1",
-		"typebox": "1.3.27"
+		"react-dom": "19.3.1"
 	},
 	"devDependencies": {
 		"@earendil-works/chord": "1.7.0",

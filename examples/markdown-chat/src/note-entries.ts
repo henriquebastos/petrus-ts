@@ -3,8 +3,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Conversation, Cursor } from "@earendil-works/pi-durable";
 import { defineEntry } from "@earendil-works/pi-durable";
 import type { ViewNote } from "@petrus/net-view-model";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { compile, int, num, obj, str } from "@earendil-works/pi-schema";
 
 /** What the notes need of a Durable conversation: to append an entry in a commit, and to read its entries. */
 export type NoteConversation = Pick<Conversation, "id" | "commit" | "entries">;
@@ -16,12 +15,14 @@ export type NoteConversation = Pick<Conversation, "id" | "commit" | "entries">;
 const NoteEntry = defineEntry<ViewNote>("petrus.markdown-chat.note");
 
 /** The data of a note's entry. An entry of the kind is read from the storage, so its data is checked. */
-const StoredNote = Type.Object({
-	position: Type.Integer({ minimum: 0 }),
-	at: Type.Number(),
-	source: Type.String(),
-	text: Type.String(),
+const StoredNote = obj({
+	position: int({ minimum: 0 }),
+	at: num(),
+	source: str(),
+	text: str(),
 });
+
+const isStoredNote = compile(StoredNote).check;
 
 const context: Context = BACKGROUND_CONTEXT;
 
@@ -43,7 +44,7 @@ export async function storedNotes(
 		const page = await conversation.entries({ order: "ascending" }, pageSize, cursor, context);
 		for (const entry of page.items) {
 			if (entry.kind !== NoteEntry.kind) continue;
-			if (Value.Check(StoredNote, entry.data)) {
+			if (isStoredNote(entry.data)) {
 				notes.push(entry.data);
 			} else {
 				report(new Error(`Entry ${String(entry.id)} of the kind ${entry.kind} holds no note`));

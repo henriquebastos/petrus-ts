@@ -1,4 +1,4 @@
 // Planted defect: petri-net imports an npm package.
-import { Type } from "typebox";
+import { str } from "@earendil-works/pi-schema";
 
-export const schema = Type.String();
+export const schema = str();

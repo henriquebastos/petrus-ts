@@ -3,13 +3,15 @@ import { expect, onTestFinished, test } from "vitest";
 import { readRecording } from "@petrus/net-view-model";
 import { placeId } from "@petrus/petri-net";
 import { replay } from "@petrus/runtime-replay";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { arr, compile, num, obj, str } from "@earendil-works/pi-schema";
 import { current, memories, reports as reportsPlace, Findings, Work } from "../src/net.ts";
 import type { ReviewWork } from "../src/net.ts";
+import { parse } from "../src/parse.ts";
 import { recordReview } from "../src/record.ts";
 import { context, openDemo } from "../src/run.ts";
 import { scriptedReview, snapshots } from "../src/snapshots.ts";
+
+const workOf = compile(Work);
 
 const revision = (seq: number): { readonly seq: number; readonly sha: string } => ({
 	seq,
@@ -28,8 +30,8 @@ test.each([
 	const recording = await recordReview(scenario);
 	expect(readRecording(recording)).toStrictEqual(recording);
 	expect(recording.frames.at(-1)?.marking).toStrictEqual(recording.committedMarking);
-	const reports = Value.Parse(
-		Type.Array(Type.Object({ seq: Type.Number(), sha: Type.String(), findings: Findings })),
+	const reports = parse(
+		compile(arr(obj({ seq: num(), sha: str(), findings: Findings }))),
 		recording.committedMarking.Reports,
 	);
 	expect(reports.map(({ seq }) => seq)).toStrictEqual(expected);
@@ -44,12 +46,12 @@ test.each([
 	expect(recording.committedMarking.Memory).toStrictEqual([{ reviewedSeq: 3, findings: [] }]);
 	const selections = recording.frames
 		.filter(({ label }) => label === "Select")
-		.map(({ binding }) => Value.Parse(Work, binding));
+		.map(({ binding }) => parse(workOf, binding));
 	expect(selections.map(({ c }) => c.seq)).toStrictEqual(expected);
 	expect(selections[1]).toMatchObject({ m: { findings: reports[0]?.findings } });
 	const arrival = recording.frames.findIndex(({ label }) => label === "commit:3");
 	const selectedB = recording.frames.findIndex(
-		({ label, binding }) => label === "Select" && Value.Parse(Work, binding).c.seq === 2,
+		({ label, binding }) => label === "Select" && parse(workOf, binding).c.seq === 2,
 	);
 	const finishedA = recording.frames.findIndex(({ label }) => label === "Review:reviewed");
 	if (scenario === "selection-first") expect(selectedB).toBeLessThan(arrival);

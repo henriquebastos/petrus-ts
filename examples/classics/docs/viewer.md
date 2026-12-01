@@ -31,7 +31,7 @@ The result places receive handler results. Select a node on the canvas or throug
 Place inspection shows every token value, including duplicates. Transition inspection shows enabled bindings
 computed by Petrus TS. Enabled binding elements can compete for the same tokens.
 
-`../../../packages/net-view-model/src/model.ts` defines the display contract. TypeBox validates downloaded recordings before the app displays them.
+`../../../packages/net-view-model/src/model.ts` defines the display contract. pi-schema validates downloaded recordings before the app displays them.
 Node IDs distinguish places from transitions. Arc IDs preserve parallel arcs.
 Guards and arc expressions remain functions in the net. The viewer does not parse or execute their descriptions.
 

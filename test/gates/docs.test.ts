@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { Type } from "typebox";
+import { arr, str } from "@earendil-works/pi-schema";
 import { readJson, repoRoot, runScript, sandbox } from "./tools.ts";
 
 const script = "scripts/check-docs.ts";
@@ -24,7 +24,5 @@ test("the docs check reports each planted docs defect, in root docs and in packa
 	const run = await runScript(script, [], root);
 	expect(run.exitCode).toBe(1);
 	const reported = run.stderr.split("\n").filter((line) => line !== "" && !line.endsWith("docs problem(s)."));
-	expect(reported).toStrictEqual(
-		readJson(join(repoRoot, "fixtures", "docs", "expected.json"), Type.Array(Type.String())),
-	);
+	expect(reported).toStrictEqual(readJson(join(repoRoot, "fixtures", "docs", "expected.json"), arr(str())));
 });

@@ -136,6 +136,33 @@ describe("toBatch", () => {
 		});
 	});
 
+	test("reads only its fields of a payload that holds the other fields GitHub sends", () => {
+		const repository = { id: repo, full_name: "o/r" };
+		const pullRequest = { url: "https://api.github.com/repos/o/r/pulls/7" };
+		const deliveries = [
+			{
+				id: "d1",
+				event: "pull_request",
+				payload: { action: "opened", number: 7, repository, pull_request: { number: 7, title: "Fix" } },
+			},
+			{
+				id: "d2",
+				event: "issue_comment",
+				payload: {
+					action: "created",
+					sender: { id: 91 },
+					repository,
+					issue: { number: 7, title: "Fix", pull_request: pullRequest },
+					comment: { id: 501, body: "Why?", user: { id: 91, login: "ana" } },
+				},
+			},
+		];
+		expect(deliveries.map(toBatch)).toStrictEqual([
+			toBatch(opened("d1", 7)),
+			toBatch(commented("d2", { pr: 7, comment: 501 })),
+		]);
+	});
+
 	test("ignores a comment on an issue, another event, and a payload that does not match", () => {
 		const comment = { id: 503, user: { id: 93 } };
 		const repository = { id: repo };

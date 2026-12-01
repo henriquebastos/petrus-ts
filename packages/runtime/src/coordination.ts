@@ -9,8 +9,7 @@ import type {
 	Tx,
 } from "@earendil-works/pi-durable";
 import { defineDocFamily, defineTask } from "@earendil-works/pi-durable";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { compile, obj, str, unknown } from "@earendil-works/pi-schema";
 import type { Token } from "@petrus/petri-net";
 import { tokenKey } from "@petrus/petri-net";
 import type { Execution, ExecutionInput } from "./execution.ts";
@@ -35,7 +34,7 @@ const launchReceipt: ConversationDocFamilyToken<LaunchReceipt, null> = defineDoc
 	checkpointWhen: () => false,
 });
 
-const resultShape = Type.Object({ variant: Type.String(), value: Type.Unknown() }, { additionalProperties: false });
+const resultShape = compile(obj({ variant: str(), value: unknown() }));
 
 /** The native coordinator and the transaction checks used by host recovery. */
 export type Coordination = {
@@ -202,7 +201,7 @@ function checkedResult(value: JsonValue): HandlerResult {
 		throw new TypeError("native execution returned an invalid result envelope");
 	}
 	const { variant, value: result } = value;
-	if (!Value.Check(resultShape, value) || typeof variant !== "string" || result === undefined) {
+	if (!resultShape.check(value) || typeof variant !== "string" || result === undefined) {
 		throw new TypeError("native execution returned an invalid result envelope");
 	}
 	return { variant, value: result };

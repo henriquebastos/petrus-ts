@@ -1,24 +1,24 @@
 import type { Context } from "@earendil-works/chord/context";
-import { Type } from "typebox";
-import type { Static } from "typebox";
+import type { Static } from "@earendil-works/pi-schema";
+import { arr, int, lit, obj, str, union } from "@earendil-works/pi-schema";
 import type { Diff } from "./diff.ts";
 import { anchors } from "./diff.ts";
 import type { HostFinding } from "./host-net.ts";
 import { completeJson, opusOf } from "./model.ts";
 import type { ModelAccess } from "./model.ts";
 
-const ModelFindings = Type.Array(
-	Type.Union([
-		Type.Object({
-			id: Type.String(),
-			kind: Type.Literal("line"),
-			note: Type.String(),
-			path: Type.String(),
-			startLine: Type.Integer({ minimum: 1 }),
-			line: Type.Integer({ minimum: 1 }),
-			suggestion: Type.String(),
+const ModelFindings = arr(
+	union([
+		obj({
+			id: str(),
+			kind: lit("line"),
+			note: str(),
+			path: str(),
+			startLine: int({ minimum: 1 }),
+			line: int({ minimum: 1 }),
+			suggestion: str(),
 		}),
-		Type.Object({ id: Type.String(), kind: Type.Literal("design"), note: Type.String() }),
+		obj({ id: str(), kind: lit("design"), note: str() }),
 	]),
 );
 type ModelFinding = Static<typeof ModelFindings>[number];

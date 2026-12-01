@@ -7,7 +7,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { Type } from "typebox";
+import { arr, obj, str } from "@earendil-works/pi-schema";
 import { parseJson } from "./json.ts";
 
 type Budget = { readonly maxFiles: number; readonly forbid: readonly RegExp[] };
@@ -35,14 +35,20 @@ const budgets: Readonly<Record<string, Budget>> = {
 	},
 };
 
-const cruiseOutput = Type.Object({
-	modules: Type.Array(
-		Type.Object({
-			source: Type.String(),
-			dependencies: Type.Array(Type.Object({ resolved: Type.String(), dependencyTypes: Type.Array(Type.String()) })),
-		}),
-	),
-});
+const cruiseOutput = obj(
+	{
+		modules: arr(
+			obj(
+				{
+					source: str(),
+					dependencies: arr(obj({ resolved: str(), dependencyTypes: arr(str()) }, { open: true })),
+				},
+				{ open: true },
+			),
+		),
+	},
+	{ open: true },
+);
 
 type Graph = ReadonlyMap<string, readonly string[]>;
 

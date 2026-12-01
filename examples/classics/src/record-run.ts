@@ -6,7 +6,7 @@ import { definitionOrder } from "@petrus/petri-net";
 import type { Marking, Net } from "@petrus/petri-net";
 import type { Clock, Execution } from "@petrus/runtime";
 import { createRuntime } from "@petrus/runtime";
-import { Value } from "typebox/value";
+import { equal } from "@earendil-works/pi-schema";
 import type { Recording } from "@petrus/net-view-model";
 import { projectNet } from "@petrus/net-view-model";
 import { replay } from "@petrus/runtime-replay";
@@ -43,8 +43,7 @@ export async function recordRun(
 		await harness.waitForIdle(context);
 		const state = await instance.state(context);
 		const frames = replay(net, state.log);
-		if (!Value.Equal(frames.at(-1)?.marking, state.marking))
-			throw new Error("Replay differs from the committed marking");
+		if (!equal(frames.at(-1)?.marking, state.marking)) throw new Error("Replay differs from the committed marking");
 		if ((await instance.inFlight(context)).length !== 0)
 			throw new Error("The recording ended with unfinished operations");
 		return {

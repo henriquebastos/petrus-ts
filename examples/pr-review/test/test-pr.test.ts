@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { arr, compile, lit, map, obj, str, tuple, unknown } from "@earendil-works/pi-schema";
 import type { Gh } from "../src/github.ts";
+import { parse } from "../src/parse.ts";
 import { closeTestPr, openTestPr, pushRevision, revisions, samplePath } from "../src/test-pr.ts";
 
 /** The method and repository path of a `gh api` call, such as `POST git/trees`. */
@@ -24,29 +24,38 @@ function fakeRepository(): {
 	const parents = new Map<string, string>();
 	const trees = new Map<string, string>();
 	const pulls: { head: string; state: string }[] = [];
-	const Body = Type.Record(Type.String(), Type.Unknown());
-	const text = (value: unknown): string => Value.Parse(Type.String(), value);
-	const Entries = Type.Array(Type.Object({ path: Type.Literal(samplePath), content: Type.String() }));
-	const moveRef = (name: string, sha: string): unknown => ({ object: { sha: refs.set(name, sha).get(name) } });
+	const Body = map(unknown());
+	const text = (value: unknown): string => parse(compile(str()), value);
+	// A tree entry holds a mode and a type too, which the fake does not read.
+	const Entries = arr(obj({ path: lit(samplePath), content: str() }, { open: true }));
+	// Each response holds a field that the script does not read, as GitHub's responses do.
+	const refOf = (name: string): unknown => ({
+		ref: `refs/heads/${name}`,
+		object: { sha: refs.get(name), type: "commit" },
+	});
+	const moveRef = (name: string, sha: string): unknown => {
+		refs.set(name, sha);
+		return refOf(name);
+	};
 	type Route = (match: RegExpExecArray, body: Readonly<Record<string, unknown>>) => unknown;
 	const routes: (readonly [RegExp, Route])[] = [
-		[/^GET git\/ref\/heads\/(.+)$/, ([, name]) => ({ object: { sha: refs.get(text(name)) } })],
-		[/^GET git\/commits\/(.+)$/, ([, sha]) => ({ tree: { sha: `tree-of-${text(sha)}` } })],
+		[/^GET git\/ref\/heads\/(.+)$/, ([, name]) => refOf(text(name))],
+		[/^GET git\/commits\/(.+)$/, ([, sha]) => ({ sha, tree: { sha: `tree-of-${text(sha)}`, url: "u" } })],
 		[
 			/^POST git\/trees$/,
 			(_, body) => {
 				const sha = `tree-${String(trees.size)}`;
-				trees.set(sha, Value.Parse(Entries, body.tree)[0]?.content ?? "");
-				return { sha };
+				trees.set(sha, parse(compile(Entries), body.tree)[0]?.content ?? "");
+				return { sha, url: "u" };
 			},
 		],
 		[
 			/^POST git\/commits$/,
 			(_, body) => {
 				const sha = `commit-${String(parents.size)}`;
-				parents.set(sha, Value.Parse(Type.Tuple([Type.String()]), body.parents)[0]);
+				parents.set(sha, parse(compile(tuple([str()])), body.parents)[0]);
 				files.set(sha, trees.get(text(body.tree)));
-				return { sha };
+				return { sha, url: "u" };
 			},
 		],
 		[/^POST git\/refs$/, (_, body) => moveRef(text(body.ref).slice("refs/heads/".length), text(body.sha))],
@@ -56,7 +65,11 @@ function fakeRepository(): {
 			/^POST pulls$/,
 			(_, body) => {
 				pulls.push({ head: text(body.head), state: "open" });
-				return { number: pulls.length, html_url: `https://github.com/o/r/pull/${String(pulls.length)}` };
+				return {
+					number: pulls.length,
+					html_url: `https://github.com/o/r/pull/${String(pulls.length)}`,
+					state: "open",
+				};
 			},
 		],
 		[
@@ -64,12 +77,14 @@ function fakeRepository(): {
 			([, method, number], body) => {
 				const pull = pulls[Number(number) - 1];
 				if (pull !== undefined && method === "PATCH") pull.state = text(body.state);
-				return pull === undefined ? undefined : { head: { ref: pull.head, sha: refs.get(pull.head) } };
+				return pull === undefined
+					? undefined
+					: { state: pull.state, head: { ref: pull.head, sha: refs.get(pull.head), label: `o:${pull.head}` } };
 			},
 		],
 	];
 	const gh: Gh = (args, input) => {
-		const body = input === undefined ? {} : Value.Parse(Body, JSON.parse(input));
+		const body = input === undefined ? {} : parse(compile(Body), JSON.parse(input));
 		const call = callOf(args);
 		for (const [pattern, route] of routes) {
 			const match = pattern.exec(call);

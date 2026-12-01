@@ -3,9 +3,9 @@ import type { ColourSet, Marking, Net, Place, Token, Transition } from "@petrus/
 import { placeId, transitionId } from "@petrus/petri-net";
 import type { Execution, ExecutionInput, HandlerResult, HandlerTransition, Signal } from "@petrus/runtime";
 import { execution } from "@petrus/runtime";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { bool, compile, obj, str, tuple } from "@earendil-works/pi-schema";
 import { abortNative, completeNative } from "./native-outcome.ts";
+import { parse } from "./parse.ts";
 
 /** The two fields of a pair token, or none when the token is not a pair. */
 function fields(token: Token): readonly unknown[] {
@@ -150,6 +150,10 @@ export type Shop = {
 	readonly undo: (order: Token, operationId: string) => Promise<void>;
 };
 
+/** The binding of `undo` holds the bill `b` too, which the handler does not read. */
+const undoBinding = compile(obj({ s: tuple([str(), bool()]) }, { open: true }));
+const sideBinding = compile(obj({ c: str() }));
+
 export function orderProcessHandlers(shop: Shop): readonly Execution[] {
 	const undoing = defineTask<ExecutionInput, { readonly phase: "undo" }, HandlerResult>({
 		name: "classics:Undo",
@@ -159,7 +163,7 @@ export function orderProcessHandlers(shop: Shop): readonly Execution[] {
 			undo: async ({ input }, runtime, context) => {
 				const {
 					s: [value],
-				} = Value.Parse(Type.Object({ s: Type.Tuple([Type.String(), Type.Boolean()]) }), input.binding);
+				} = parse(undoBinding, input.binding);
 				await shop.undo(value, input.id);
 				await completeNative(runtime, context, { variant: "undone", value });
 			},
@@ -180,7 +184,7 @@ function sideExecution(transition: HandlerTransition, work: Shop["reserve"], ok:
 		initial: () => ({ phase: "work" }),
 		phases: {
 			work: async ({ input }, runtime, context) => {
-				const { c: value } = Value.Parse(Type.Object({ c: Type.String() }), input.binding);
+				const { c: value } = parse(sideBinding, input.binding);
 				const variant = (await work(value, input.id, runtime.signal)) ? ok : failed;
 				await completeNative(runtime, context, { variant, value });
 			},

@@ -3,6 +3,7 @@ import { createModels } from "@earendil-works/pi-ai";
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { opusReviewer } from "../src/opus.ts";
+import { opusPullReviewer } from "../src/pull-reviewer.ts";
 import { recordReview } from "../src/record.ts";
 import { context } from "../src/run.ts";
 import { snapshots } from "../src/snapshots.ts";
@@ -66,4 +67,18 @@ test.each([
 		completeSimple: () => Promise.resolve(reply(text, stopReason)),
 	});
 	await expect(review({ c: snapshots[0], m: { reviewedSeq: 0, findings: [] } }, context)).rejects.toThrow();
+});
+
+test("the pull reviewer rejects a finding with a field that a finding does not have", async () => {
+	const finding = { id: "missing-check", kind: "design", note: "The tenant is not checked." };
+	const reviewer = (text: string): ReturnType<typeof opusPullReviewer> =>
+		opusPullReviewer({
+			getModel: models.getModel.bind(models),
+			completeSimple: () => Promise.resolve(reply(text)),
+		});
+	const input = { sha: "a", diff: "", previous: [] };
+	expect(await reviewer(JSON.stringify([finding]))(input, context)).toStrictEqual([finding]);
+	await expect(reviewer(JSON.stringify([{ ...finding, severity: "high" }]))(input, context)).rejects.toThrow(
+		"Review findings do not match the schema",
+	);
 });

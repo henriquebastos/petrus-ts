@@ -8,7 +8,7 @@ import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
 import { definitionOrder } from "@petrus/petri-net";
 import { createRuntime } from "@petrus/runtime";
-import { Value } from "typebox/value";
+import { compile } from "@earendil-works/pi-schema";
 import { Delivery } from "./deliveries.ts";
 import { handleDelivery } from "./host.ts";
 import { net } from "./net.ts";
@@ -18,6 +18,7 @@ if (stateDirectory === undefined) {
 	throw new Error("usage: main.ts <state-dir> <delivery.json>...");
 }
 const context = BACKGROUND_CONTEXT;
+const deliveryOf = compile(Delivery);
 // eslint-disable-next-line no-restricted-properties -- the composition root makes the clock that the runtime takes
 const clock = { now: () => Date.now() };
 // This demo permits 10,000 reply starts per stored instance. Reopening does not reset that ceiling.
@@ -38,7 +39,11 @@ const harness = await Harness.open(storage, { models: createModels(), registry, 
 try {
 	const instance = runtime.instance(harness, (await harness.root(context)).id);
 	for (const path of deliveryPaths) {
-		const delivery = Value.Parse(Delivery, JSON.parse(await readFile(path, "utf8")));
+		const parsed = deliveryOf.validate(JSON.parse(await readFile(path, "utf8")));
+		if (!parsed.ok) {
+			throw new TypeError(`${path} holds no delivery: ${JSON.stringify(parsed.errors)}`);
+		}
+		const delivery = parsed.value;
 		const handled = await handleDelivery(instance, delivery, context);
 		await harness.waitForIdle(context);
 		const summary =

@@ -1,26 +1,27 @@
 import type { ColourSet, Net, Place, Transition } from "@petrus/petri-net";
 import { placeId, transitionId } from "@petrus/petri-net";
-import type { Static, TSchema } from "typebox";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import type { Schema, Static } from "@earendil-works/pi-schema";
+import { compile, int, obj } from "@earendil-works/pi-schema";
 
-const id = Type.Integer({ minimum: 1 });
+const id = int({ minimum: 1 });
 
 /**
  * A pull request that is free for an answer: one resource token per pull request. A pull request number is unique
  * only in its repository, so the token holds the repository id too.
  */
-const PullRequest = Type.Object({ repo: id, pr: id }, { additionalProperties: false });
+const PullRequest = obj({ repo: id, pr: id });
 
 /** A comment on a pull request that waits for an answer. It holds only ids, which never change. */
-const Comment = Type.Object({ repo: id, pr: id, comment: id, author: id }, { additionalProperties: false });
+const Comment = obj({ repo: id, pr: id, comment: id, author: id });
 
 /** An answer that the app owes to one comment. */
-const Reply = Type.Object({ repo: id, pr: id, comment: id }, { additionalProperties: false });
+const Reply = obj({ repo: id, pr: id, comment: id });
+const isComment = compile(Comment).check;
+const isPullRequest = compile(PullRequest).check;
 
-/** A TypeBox schema becomes a colour set through `Value.Check`, so petri-net needs no schema library. */
-function colourSet(name: string, schema: TSchema): ColourSet {
-	return { name, contains: (token) => Value.Check(schema, token) };
+/** A pi-schema schema becomes a colour set through `compile(schema).check`, so petri-net needs no schema library. */
+function colourSet(name: string, schema: Schema): ColourSet {
+	return { name, contains: compile(schema).check };
 }
 
 export const free: Place = { id: placeId("free"), colourSet: colourSet("PullRequest", PullRequest) };
@@ -29,7 +30,7 @@ export const replies: Place = { id: placeId("replies"), colourSet: colourSet("Re
 
 /** The reply a comment is owed. The guard has checked the comment, so another value here is a bug in the net. */
 function replyTo(value: unknown): Static<typeof Reply> {
-	if (!Value.Check(Comment, value)) {
+	if (!isComment(value)) {
 		throw new TypeError(`${JSON.stringify(value)} is not a Comment`);
 	}
 	return { repo: value.repo, pr: value.pr, comment: value.comment };
@@ -37,12 +38,7 @@ function replyTo(value: unknown): Static<typeof Reply> {
 
 /** The comment is on the pull request of the resource token. */
 function onPullRequest(comment: unknown, pull: unknown): boolean {
-	return (
-		Value.Check(Comment, comment) &&
-		Value.Check(PullRequest, pull) &&
-		comment.repo === pull.repo &&
-		comment.pr === pull.pr
-	);
+	return isComment(comment) && isPullRequest(pull) && comment.repo === pull.repo && comment.pr === pull.pr;
 }
 
 /**

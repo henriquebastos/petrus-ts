@@ -1,19 +1,25 @@
 import type { ColourSet, Marking, Net, Transition } from "@petrus/petri-net";
 import { placeId, transitionId } from "@petrus/petri-net";
 import type { HandlerTransition } from "@petrus/runtime";
-import { Type } from "typebox";
-import type { Static, TSchema } from "typebox";
-import { Value } from "typebox/value";
+import type { Schema, Static } from "@earendil-works/pi-schema";
+import { arr, compile, int, obj, str } from "@earendil-works/pi-schema";
+import { parse } from "./parse.ts";
 
-const Revision = Type.Object({ seq: Type.Integer({ minimum: 0 }), sha: Type.String() });
-export const Findings = Type.Array(Type.Object({ id: Type.String(), note: Type.String() }));
-const Memory = Type.Object({ reviewedSeq: Type.Integer({ minimum: 0 }), findings: Findings });
-export const Work = Type.Object({ c: Revision, m: Memory });
+// A revision and a finding are open objects: the host's tokens add fields to them (see `host-net.ts`), and the
+// demo's colour sets still hold those tokens. Review copies a revision with its other fields into a report.
+const revisionFields = { seq: int({ minimum: 0 }), sha: str() };
+const Revision = obj(revisionFields, { open: true });
+export const Findings = arr(obj({ id: str(), note: str() }, { open: true }));
+const Memory = obj({ reviewedSeq: int({ minimum: 0 }), findings: Findings });
+export const Work = obj({ c: Revision, m: Memory });
+const revisionOf = compile(Revision);
+const memoryOf = compile(Memory);
+const workOf = compile(Work);
 export type ReviewWork = Readonly<Static<typeof Work>>;
 export type ReviewFindings = Static<typeof Findings>;
 
-export function colour(name: string, schema: TSchema): ColourSet {
-	return { name, contains: (token) => Value.Check(schema, token) };
+export function colour(name: string, schema: Schema): ColourSet {
+	return { name, contains: compile(schema).check };
 }
 
 const revision = colour("Revision {seq, sha}", Revision);
@@ -25,13 +31,13 @@ export const memories = { id: placeId("Memory"), colourSet: memory };
 const workItems = { id: placeId("Work"), colourSet: work };
 export const reports = {
 	id: placeId("Reports"),
-	colourSet: colour("Report {seq, sha, findings}", Type.Object({ ...Revision.properties, findings: Findings })),
+	colourSet: colour("Report {seq, sha, findings}", obj({ ...revisionFields, findings: Findings }, { open: true })),
 };
 
 const adopt: Transition<"c" | "n"> = {
 	id: transitionId("Adopt"),
 	variables: { c: revision, n: revision },
-	guard: ({ c, n }) => Value.Parse(Revision, n).seq === Value.Parse(Revision, c).seq + 1,
+	guard: ({ c, n }) => parse(revisionOf, n).seq === parse(revisionOf, c).seq + 1,
 	inputs: [
 		{ place: commits, variables: ["n"] },
 		{ place: current, variables: ["c"] },
@@ -42,7 +48,7 @@ const adopt: Transition<"c" | "n"> = {
 const select: Transition<"c" | "m"> = {
 	id: transitionId("Select"),
 	variables: { c: revision, m: memory },
-	guard: ({ c, m }) => Value.Parse(Revision, c).seq > Value.Parse(Memory, m).reviewedSeq,
+	guard: ({ c, m }) => parse(revisionOf, c).seq > parse(memoryOf, m).reviewedSeq,
 	inputs: [
 		{ place: current, variables: ["c"] },
 		{ place: memories, variables: ["m"] },
@@ -65,9 +71,9 @@ export const review: HandlerTransition<"w"> = {
 			outputs: [
 				{
 					place: memories,
-					expression: ({ w }, findings) => [{ reviewedSeq: Value.Parse(Work, w).c.seq, findings }],
+					expression: ({ w }, findings) => [{ reviewedSeq: parse(workOf, w).c.seq, findings }],
 				},
-				{ place: reports, expression: ({ w }, findings) => [{ ...Value.Parse(Work, w).c, findings }] },
+				{ place: reports, expression: ({ w }, findings) => [{ ...parse(workOf, w).c, findings }] },
 			],
 		},
 	},

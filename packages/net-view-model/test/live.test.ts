@@ -300,6 +300,10 @@ describe("readLiveMessage", () => {
 		["frames from a negative position", { type: "frames", from: -1, frames: [], committedMarking: {} }],
 		["a note with no text", { type: "note", seq: 0, note: { position: 0, at: 0, source: "host" } }],
 		["a failure with no message", { type: "failed" }],
+		[
+			"a note with a field that a note does not have",
+			{ type: "note", seq: 0, note: { position: 0, at: 0, source: "host", text: "t", colour: "red" } },
+		],
 	])("refuses %s", (_case, value) => {
 		expect(() => readLiveMessage(value)).toThrow("The live message has an invalid format");
 	});

@@ -77,7 +77,7 @@ pnpm --filter @petrus/example-pr-review live /tmp/pr-opus.json
 
 `src/live.ts` records the A-to-C scenario with `src/opus.ts` as the reviewer. Each model request receives the selected
 immutable snapshot and previous findings. The prompt specifies the access rule: only administrators in the same
-tenant may read a document. TypeBox validates the JSON findings before the native task returns its result.
+tenant may read a document. pi-schema validates the JSON findings before the native task returns its result.
 
 The model makes two paid requests, with 4,096 output tokens, a 120-second timeout and no retries. Errors, incomplete output, and invalid findings leave memory held.
 The recorder rejects an unfinished run rather than writing a successful recording.

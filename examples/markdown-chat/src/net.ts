@@ -4,9 +4,9 @@ import type { ColourSet, Marking, Net, Place } from "@petrus/petri-net";
 import { placeId, transitionId } from "@petrus/petri-net";
 import type { Execution, ExecutionInput, HandlerResult, HandlerTransition, Signal } from "@petrus/runtime";
 import { execution } from "@petrus/runtime";
-import type { TSchema } from "typebox";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import type { Schema } from "@earendil-works/pi-schema";
+import { compile, int, obj, str } from "@earendil-works/pi-schema";
+import { parse } from "./parse.ts";
 import type { Reply as DocumentReply } from "./document.ts";
 import { nextReplyNumber, tail, withReply } from "./document.ts";
 
@@ -30,23 +30,22 @@ import { nextReplyNumber, tail, withReply } from "./document.ts";
  * The number of a block of the document: at most 15 digits, as a marker can carry. See `reader` for a file that has the
  * last one.
  */
-const BlockNumber = Type.Integer({ minimum: 1, maximum: 999_999_999_999_999 });
+const BlockNumber = int({ minimum: 1, maximum: 999_999_999_999_999 });
 
 /** A message read from the file, and the number of the block for its reply. */
-const Message = Type.Object({ n: BlockNumber, text: Type.String() }, { additionalProperties: false });
+const Message = obj({ n: BlockNumber, text: str() });
 
 /**
  * A reply to publish, as a token. It is `Reply` of the document with the numbers of a block: `publisher` gives
  * a parsed token to `publishReply` as a `Reply` of the document, so the compiler checks that the two agree.
  */
-const Reply = Type.Object(
-	{ n: BlockNumber, question: Type.String(), answer: Type.String() },
-	{ additionalProperties: false },
-);
+const Reply = obj({ n: BlockNumber, question: str(), answer: str() });
+const messageOf = compile(Message);
+const replyOf = compile(Reply);
 
-/** A TypeBox schema becomes a colour set through `Value.Check`, so petri-net needs no schema library. */
-function colourSet(name: string, schema: TSchema): ColourSet {
-	return { name, contains: (token) => Value.Check(schema, token) };
+/** A pi-schema schema becomes a colour set through `compile(schema).check`, so petri-net needs no schema library. */
+function colourSet(name: string, schema: Schema): ColourSet {
+	return { name, contains: compile(schema).check };
 }
 
 const save: ColourSet = { name: "Save", contains: (token) => token === "save" };
@@ -284,7 +283,7 @@ export function markdownChatExecutions<Version>(
 			: { variant: "message", value: { n: nextReplyNumber(text), text: next } };
 	};
 	const answerer: Work = async (input, signal) => {
-		const { n, text } = Value.Parse(Message, input.binding.message);
+		const { n, text } = parse(messageOf, input.binding.message);
 		// The id of the operation names the message: a second run of this work finds what the first one asked.
 		const end = await assistant.ask(text, input.id, signal);
 		if (end.status === "unanswered") {
@@ -294,7 +293,7 @@ export function markdownChatExecutions<Version>(
 		return { variant: "answered", value: { n, question: text, answer: end.text } };
 	};
 	const publisher: Work = async (input) => {
-		const toPublish = Value.Parse(Reply, input.binding.reply);
+		const toPublish = parse(replyOf, input.binding.reply);
 		if ((await publishReply(file, toPublish)) === "written") {
 			notices.published(toPublish.n);
 		}

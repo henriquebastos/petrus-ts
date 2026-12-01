@@ -3,9 +3,9 @@ import type { ColourSet, Marking, Net, Place, Token } from "@petrus/petri-net";
 import { placeId, transitionId } from "@petrus/petri-net";
 import type { Execution, ExecutionInput, HandlerResult, HandlerTransition } from "@petrus/runtime";
 import { execution } from "@petrus/runtime";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { compile, obj, str } from "@earendil-works/pi-schema";
 import { abortNative, completeNative } from "./native-outcome.ts";
+import { parse } from "./parse.ts";
 
 /**
  * Philosophers round a table with one fork between each two plates. Philosopher k eats with fork k on the left and
@@ -77,6 +77,8 @@ export function initialMarking(size: number, meals: readonly Token[]): Marking {
 /** The table outside the net. The operation id names the meal, so a second run of one operation is the same meal. */
 export type Table = { readonly eat: (philosopher: Token, operationId: string) => Promise<void> };
 
+const eatBinding = compile(obj({ philosopher: str() }));
+
 export function diningPhilosophersHandlers(size: number, table: Table): readonly Execution[] {
 	const meal = defineTask<ExecutionInput, { readonly phase: "eat" }, HandlerResult>({
 		name: "classics:eat",
@@ -84,7 +86,7 @@ export function diningPhilosophersHandlers(size: number, table: Table): readonly
 		initial: () => ({ phase: "eat" }),
 		phases: {
 			eat: async ({ input }, runtime, context) => {
-				const { philosopher: value } = Value.Parse(Type.Object({ philosopher: Type.String() }), input.binding);
+				const { philosopher: value } = parse(eatBinding, input.binding);
 				await table.eat(value, input.id);
 				await completeNative(runtime, context, { variant: "ate", value });
 			},

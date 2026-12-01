@@ -1,4 +1,4 @@
-import { Type } from "typebox";
+import { int, nul, obj, str, unknown } from "@earendil-works/pi-schema";
 import { ghApi } from "./github.ts";
 import type { Gh, PullRef } from "./github.ts";
 
@@ -60,11 +60,11 @@ export const revisions = {
 } as const;
 export type RevisionName = keyof typeof revisions;
 
-const Sha = Type.Object({ sha: Type.String() });
-const Ref = Type.Object({ object: Sha });
-const Commit = Type.Object({ tree: Sha });
-const Pull = Type.Object({ head: Type.Object({ ref: Type.String(), sha: Type.String() }) });
-const Opened = Type.Object({ number: Type.Integer(), html_url: Type.String() });
+const Sha = obj({ sha: str() }, { open: true });
+const Ref = obj({ object: Sha }, { open: true });
+const Commit = obj({ tree: Sha }, { open: true });
+const Pull = obj({ head: obj({ ref: str(), sha: str() }, { open: true }) }, { open: true });
+const Opened = obj({ number: int(), html_url: str() }, { open: true });
 
 /** Creates `branch` from the default branch with revision A and opens a pull request for it. */
 export async function openTestPr(
@@ -97,8 +97,8 @@ export async function pushRevision(gh: Gh, pull: PullRef, name: RevisionName): P
 /** Closes the test pull request and deletes its branch. */
 export async function closeTestPr(gh: Gh, pull: PullRef): Promise<void> {
 	const { path, head } = await testHead(gh, pull);
-	await ghApi(gh, Type.Unknown(), ["--method", "PATCH", `${path}/pulls/${String(pull.number)}`], { state: "closed" });
-	await ghApi(gh, Type.Null(), ["--method", "DELETE", `${path}/git/refs/heads/${head.ref}`]);
+	await ghApi(gh, unknown(), ["--method", "PATCH", `${path}/pulls/${String(pull.number)}`], { state: "closed" });
+	await ghApi(gh, nul(), ["--method", "DELETE", `${path}/git/refs/heads/${head.ref}`]);
 }
 
 async function testHead(
@@ -108,7 +108,7 @@ async function testHead(
 	const path = `repos/${pull.owner}/${pull.repo}`;
 	const { head } = await ghApi(gh, Pull, [`${path}/pulls/${String(pull.number)}`]);
 	if (!head.ref.startsWith(branchPrefix)) throw new Error(`${head.ref} is not a test branch`);
-	return { path, head };
+	return { path, head: { ref: head.ref, sha: head.sha } };
 }
 
 async function commitRevision(gh: Gh, path: string, parent: string, name: RevisionName): Promise<string> {

@@ -1,15 +1,18 @@
 import { existsSync, mkdirSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { Type } from "typebox";
+import { map, obj, opt, str } from "@earendil-works/pi-schema";
 import { readJson, repoRoot, sandbox } from "./tools.ts";
 
-const manifest = Type.Object({
-	name: Type.String(),
-	dependencies: Type.Optional(Type.Record(Type.String(), Type.String())),
-	devDependencies: Type.Optional(Type.Record(Type.String(), Type.String())),
-	peerDependencies: Type.Optional(Type.Record(Type.String(), Type.String())),
-});
+const manifest = obj(
+	{
+		name: str(),
+		dependencies: opt(map(str())),
+		devDependencies: opt(map(str())),
+		peerDependencies: opt(map(str())),
+	},
+	{ open: true },
+);
 
 /** An exact version, a workspace link, or an npm alias of an exact version. */
 const pinned = /^(?:workspace:\*|(?:npm:(?:@[\w.-]+\/)?[\w.-]+@)?\d+\.\d+\.\d+(?:-[\w.]+)?)$/;

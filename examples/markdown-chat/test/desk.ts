@@ -7,8 +7,7 @@ import type { PlaceId } from "@petrus/petri-net";
 import { definitionOrder } from "@petrus/petri-net";
 import type { NetInstance } from "@petrus/runtime";
 import { busyPlaceId, createRuntime } from "@petrus/runtime";
-import { Type } from "typebox";
-import { Value } from "typebox/value";
+import { arr, compile, map, obj, unknown } from "@earendil-works/pi-schema";
 import { durableAssistant } from "../src/durable-assistant.ts";
 import type { ChatFile, Unanswered } from "../src/net.ts";
 import {
@@ -201,7 +200,7 @@ export function isPlantedCrash(error: unknown): boolean {
 const netInstanceKind = "petrus.net-instance";
 
 /** What the history reads of a stored net instance: its marking, a list of tokens for each place. */
-const StoredNetInstance = Type.Object({ marking: Type.Record(Type.String(), Type.Array(Type.Unknown())) });
+const isStoredNetInstance = compile(obj({ marking: map(arr(unknown())) }, { open: true })).check;
 
 /** The markings of the net instances that a commit stored. */
 function markingsIn(publication: CommitPublication): readonly PlaceCounts[] {
@@ -214,7 +213,7 @@ function markingsIn(publication: CommitPublication): readonly PlaceCounts[] {
 
 /** Another shape throws: an empty marking would let an invariant pass without checking anything. */
 function placeCounts(stored: unknown): PlaceCounts {
-	if (!Value.Check(StoredNetInstance, stored)) {
+	if (!isStoredNetInstance(stored)) {
 		throw new TypeError("a stored net instance has no marking");
 	}
 	return Object.fromEntries(Object.entries(stored.marking).map(([place, tokens]) => [place, tokens.length]));
