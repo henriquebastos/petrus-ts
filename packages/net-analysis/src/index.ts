@@ -8,4 +8,4 @@ export type { InvariantBroken, InvariantHolds, PlaceInvariant } from "./invarian
 export { placeInvariant } from "./invariant.ts";
 export type { Unknown } from "./proof.ts";
 export type { Edge, StateId, StateSpace, StateSpaceLimits } from "./state-space.ts";
-export { exploreStateSpace, markingKey, pathTo } from "./state-space.ts";
+export { exploreStateSpace } from "./state-space.ts";

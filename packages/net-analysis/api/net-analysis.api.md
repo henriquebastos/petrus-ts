@@ -60,9 +60,6 @@ export type InvariantHolds = {
 };
 
 // @public
-export function markingKey(marking: Marking): string;
-
-// @public
 export type NoDeadlock = {
     readonly status: "proved";
 };
@@ -74,9 +71,6 @@ export type NoDeadTransition = {
 
 // @public
 export function noDeadTransitions(space: StateSpace): NoDeadTransition | DeadTransitions | Unknown;
-
-// @public
-export function pathTo(space: StateSpace, state: StateId): readonly BindingElement[];
 
 // @public
 export type PlaceInvariant = {

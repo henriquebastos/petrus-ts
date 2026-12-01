@@ -9,7 +9,7 @@ State spaces and proofs of a coloured net of `@petrus/petri-net`. The package is
 - The **state space** is the graph of the markings that the net reaches from its initial marking, one binding
   element at a time. `exploreStateSpace(net, initial, { maxStates })` builds it breadth first, with the pure
   `enabledElements` and `fire`. A **state** is a marking up to the order of places, of tokens on a place and of
-  object keys (`markingKey`). An **edge** is one occurrence of a binding element.
+  object keys. An **edge** is one occurrence of a binding element.
 - A search is **complete** when it found every reachable marking and expanded every state. It stops, incomplete,
   when the next new marking would exceed `maxStates`.
 - A **check** reads a state space and returns `proved`, `refuted` with a counterexample, or `unknown` with the

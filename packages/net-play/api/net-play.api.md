@@ -20,9 +20,6 @@ export type BindingTerm = {
 };
 
 // @public
-export function checkPlay(file: string, text: string, read: ReadPlayFile): PlayReport;
-
-// @public
 export type Condition = {
     readonly kind: "holds";
     readonly place: Name;

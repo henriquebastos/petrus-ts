@@ -57,7 +57,7 @@ function played(
  * Parses a play, reads its net and plays it. PL201 is a play without a `net` line, or a net file that cannot be
  * read or has errors; its details are the errors of the net.
  */
-export function checkPlay(file: string, text: string, read: ReadPlayFile): PlayReport {
+function checkPlay(file: string, text: string, read: ReadPlayFile): PlayReport {
 	const { document, diagnostics } = parsePlay(text);
 	if (diagnostics.length > 0) {
 		return { passed: false, played: 0, diagnostics };

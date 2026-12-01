@@ -3,16 +3,9 @@ import { describe, expect } from "vitest";
 import type { BindingElement, ColourSet, Marking, Net, Place, PlaceId, Transition } from "@petrus/petri-net";
 import { enabledElements, fire, fireStep, placeId, tokensAt, transitionId } from "@petrus/petri-net";
 import type { StateSpace, Unbounded } from "../src/index.ts";
-import {
-	boundedness,
-	noDeadTransitions,
-	deadlockFreedom,
-	exploreStateSpace,
-	markingKey,
-	pathTo,
-	placeInvariant,
-} from "../src/index.ts";
+import { boundedness, noDeadTransitions, deadlockFreedom, exploreStateSpace, placeInvariant } from "../src/index.ts";
 import { weightedSum } from "../src/invariant.ts";
+import { markingKey, pathTo } from "../src/state-space.ts";
 import type { ModelState, PtNet } from "./nets.ts";
 import {
 	countsOf,

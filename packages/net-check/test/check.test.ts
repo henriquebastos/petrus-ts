@@ -283,6 +283,7 @@ describe("the command", () => {
 			["--max-states", "5", "--max-states", "6", "good.pnet"],
 			["--max-states", "05", "good.pnet"],
 			["--max-states", "5x", "good.pnet"],
+			["--max-states", "9007199254740992", "good.pnet"],
 			["good.pnet", "--max-states"],
 		]) {
 			expect(netCheckCommand(args, read)).toStrictEqual(usage);

@@ -13,7 +13,7 @@ pnpm net-check [--json] [--max-states N] FILE...
 The command prints one compiler line for each finding, the detail lines below it, and a summary line for each file.
 The usage and the files it cannot read go to standard error.
 `--json` prints one object, `{ passed, files: [{ file, passed, diagnostics }] }`, with the spans of
-`packages/net-text/README.md`. `--max-states` limits each search (default 10,000 states). The exit code is 0 when
+`packages/net-text/README.md`. `--max-states` limits each search (default 10,000 states; at most 9,007,199,254,740,991). The exit code is 0 when
 every file passed, 1 when one failed, and 2 for wrong arguments or a file that cannot be read.
 
 ```text

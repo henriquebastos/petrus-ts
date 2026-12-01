@@ -78,7 +78,11 @@ function parseArguments(args: readonly string[]): Options | undefined {
 
 function isValid(args: readonly string[], files: readonly string[], limit: string | undefined): boolean {
 	const once = args.filter((arg) => arg === "--max-states").length <= 1;
-	return files.length > 0 && once && args.every(isKnown) && limit !== undefined && /^[1-9]\d*$/.test(limit);
+	return files.length > 0 && once && args.every(isKnown) && isLimit(limit);
+}
+
+function isLimit(limit: string | undefined): boolean {
+	return limit !== undefined && /^[1-9]\d*$/.test(limit) && Number.isSafeInteger(Number(limit));
 }
 
 function isKnown(arg: string): boolean {

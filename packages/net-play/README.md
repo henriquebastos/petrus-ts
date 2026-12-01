@@ -45,8 +45,8 @@ bad.play: failed (0 steps played)
 ```
 
 `parsePlay(text)` gives a document and the syntax errors. `runPlay(document, lowered)` plays it on a `LoweredNet`
-of net-text and gives a `PlayReport`. `checkPlay(file, text, read)` reads the net too, and
-`netPlayCommand(args, read)` is the command. `printPlay(document)` writes a document back as text.
+of net-text and gives a `PlayReport`. `netPlayCommand(args, read)` is the command: it reads each play and its
+net. `printPlay(document)` writes a document back as text.
 `counterexamplePlay({ net, path, marking, quiescent })` gives the lines of a play that replays a path and expects
 the tokens of each place that holds any; net-check writes each deadlock and broken invariant with it.
 
