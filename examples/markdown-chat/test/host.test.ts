@@ -393,6 +393,34 @@ describe("openHost", () => {
 		expect(await askedIn(storage)).toStrictEqual(["First?"]);
 	});
 
+	test.each([2, 3])(
+		"a host that died during %i of Durable's requests for one answer gives the answer at the next start",
+		async (deaths) => {
+			writeFileSync(file, "First?\n");
+			const storage = new DiskStorage();
+			const model = fauxModel();
+			// The process dies when the model's answer arrives: the storage takes no commit from then on.
+			model.respond((asked) => {
+				storage.commitsLeft = 0;
+				return fauxAssistantMessage(answerTo(asked.at(-1) ?? ""));
+			});
+			for (let death = 1; death <= deaths; death += 1) {
+				storage.commitsLeft = Number.POSITIVE_INFINITY;
+				const end = await (await hostOver(storage, model)).host.ended;
+				expect(end.kind === "failed" && isPlantedCrash(end.error)).toBe(true);
+			}
+			model.respond((asked) => fauxAssistantMessage(answerTo(asked.at(-1) ?? "")));
+			storage.commitsLeft = Number.POSITIVE_INFINITY;
+			const { host, logs } = await hostOver(storage, model);
+			await until(() => logs.includes("block 1 written"), "block 1");
+			await closed(host);
+			expect(logs.slice(1)).toStrictEqual(["block 1 written", "closed"]);
+			expect(model.requests()).toStrictEqual(Array.from({ length: deaths + 1 }, () => ["First?"]));
+			expect(readFileSync(file, "utf8")).toBe(lines("First?", "", ...block(1, answerTo("First?")), "", ""));
+			expect(await askedIn(storage)).toStrictEqual(["First?"]);
+		},
+	);
+
 	test("five deaths in a row lose no message", async () => {
 		writeFileSync(file, "First?\n");
 		const storage = new DiskStorage();
