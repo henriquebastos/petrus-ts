@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import type { NetInstance, Occurrence } from "@petrus/runtime";
 import type { Delivery } from "./deliveries.ts";
 import { toBatch } from "./deliveries.ts";

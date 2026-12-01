@@ -38,10 +38,10 @@ const { harness, instance } = await openHost(
 		publishing: command.publish,
 		nonce: randomUUID(),
 		harness: {
-			onReport: (error, info) => {
-				if (info.type !== "task_faulted") return;
-				faults.push(info.task.kind);
-				log(`${info.task.kind} faulted: ${String(error)}`);
+			onReport: (report) => {
+				if (report.kind !== "task_faulted") return;
+				faults.push(report.task.kind);
+				log(`${report.task.kind} faulted: ${String(report.error)}`);
 				stop.abort();
 			},
 		},

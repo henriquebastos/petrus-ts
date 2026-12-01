@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
-import type { Context, JsonValue } from "@earendil-works/chord";
-import type { StorageWrite, TaskId, TaskOutcome, Tx } from "@earendil-works/pi-durable";
+import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
+import type { Seq, StorageWrite, TaskId, TaskOutcome, Tx } from "@earendil-works/pi-durable";
 import { defineTask, MemoryStorage } from "@earendil-works/pi-durable";
+import { commitWrites } from "@earendil-works/pi-durable/testing";
 import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
 import type { Net, Transition } from "@petrus/petri-net";
 import { expect, onTestFinished, test } from "vitest";
@@ -67,9 +69,13 @@ async function opened(
 class RecordedStorage extends MemoryStorage {
 	readonly writes: StorageWrite[] = [];
 
-	override commit(writes: readonly StorageWrite[], callContext: Context): ReturnType<MemoryStorage["commit"]> {
-		this.writes.push(...writes);
-		return super.commit(writes, callContext);
+	override commit(
+		batches: readonly (readonly StorageWrite[])[],
+		receive: (index: number, seq: Seq) => void,
+		callContext: Context,
+	): ReturnType<MemoryStorage["commit"]> {
+		this.writes.push(...batches.flat());
+		return super.commit(batches, receive, callContext);
 	}
 }
 
@@ -140,8 +146,11 @@ test("cancellation with owned children survives a crash before or after every ca
 		});
 		let commits = 0;
 		async function cancel({ harness, settle }: Process): Promise<void> {
-			harness.subscribeCommits(() => {
-				commits += 1;
+			harness.observeCommits({
+				advance: () => {
+					commits += 1;
+				},
+				end: () => undefined,
 			});
 			const instance = runtime.instance(harness, (await harness.root(context)).id);
 			await instance.abort("work/1", context);
@@ -583,7 +592,8 @@ test.each(["missing-wait", "wrong-worker"] as const)(
 		if (worker === undefined) throw new Error("launch must create its worker");
 		const { memos, ...stored } = coordinator;
 		expect(memos).toBeUndefined();
-		await memory.commit(
+		await commitWrites(
+			memory,
 			[
 				{
 					type: "task",
@@ -634,7 +644,8 @@ test("stored malformed native result envelopes fault settlement and retain recov
 		const { memos, ...terminal } = worker;
 		expect(memos).toBeUndefined();
 		// Storage is the serialization boundary: task authors' static types cannot validate a retained record.
-		await memory.commit(
+		await commitWrites(
+			memory,
 			[
 				{
 					type: "task",
@@ -675,7 +686,8 @@ test.each([
 		);
 		const receipt = receipts.items[0];
 		if (receipt === undefined) throw new Error("allocation must persist its launch receipt");
-		await memory.commit(
+		await commitWrites(
+			memory,
 			[
 				fault === "missing"
 					? { type: "document.retire", id: receipt.id }

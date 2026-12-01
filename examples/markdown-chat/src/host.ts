@@ -1,8 +1,8 @@
 import { basename, dirname } from "node:path";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Models } from "@earendil-works/pi-ai";
-import type { Conversation, ReportInfo, SessionEnd, Storage } from "@earendil-works/pi-durable";
+import type { Conversation, Report, SessionEnd, Storage } from "@earendil-works/pi-durable";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import type { ViewNote } from "@petrus/net-view-model";
 import type { Net } from "@petrus/petri-net";
@@ -71,6 +71,12 @@ export type HostOptions = {
 	readonly settleMs: number;
 	/** How long the task of a transition waits before it runs work again that threw. */
 	readonly retryDelayMs: number;
+	/**
+	 * Durable's wait before its first retry of a failed model request; each next retry waits twice as long. A request
+	 * that was in flight when the host died counts as a failed attempt. After Durable's last retry the message is
+	 * unanswered with the reason `interrupted`.
+	 */
+	readonly modelRetryDelayMs: number;
 	/**
 	 * How many starts of transitions this run of the host may make. A turn takes five: `read`, `answer`, `publish`,
 	 * the `read` of the save that `publish` puts, and the `read` of the save that the watch reports when the block
@@ -190,12 +196,18 @@ async function openHarness(options: HostOptions, log: Log): Promise<OpenHarness>
 	});
 	const registry = createRegistry();
 	registry.install(runtime.extension);
-	const onReport = (error: unknown, info: ReportInfo): void => {
-		log.report(info.type, error);
+	const onReport = (report: Report): void => {
+		log.report(report.kind, report.error);
 	};
 	const harness = await Harness.open(
 		options.storage,
-		{ models: options.models, registry, now: options.clock.now, onReport },
+		{
+			models: options.models,
+			registry,
+			now: options.clock.now,
+			onReport,
+			settings: { retry: { baseDelayMs: options.modelRetryDelayMs } },
+		},
 		context,
 	);
 	try {
@@ -235,22 +247,6 @@ function keepNotes(harness: Harness, root: Conversation, notes: HostNotes | unde
 		},
 		written: writer.written,
 	};
-}
-
-/**
- * Runs the tasks again that Durable parked: in its own words, tasks that are `blocked` with the reason
- * `restart_limit`. Durable parks a task that was cut off `restartLimit` times in a row, as
- * a host that is killed during one answer again and again does to the task of `answer`. A person started the host
- * once more, so the work is wanted.
- */
-async function retryParked(harness: Harness, log: Log): Promise<void> {
-	const { tasks } = await harness.inspect(context);
-	for (const { record, state } of tasks) {
-		if (state.kind === "blocked" && state.reason === "restart_limit") {
-			await harness.retryTask(record.id, context);
-			log.line(`task ${String(record.id)} (${record.kind}) was parked and runs again`);
-		}
-	}
 }
 
 /**
@@ -294,24 +290,27 @@ type StartParts = {
 };
 
 /**
- * The start sequence of a host whose watch runs already. It restores the notes, runs the parked tasks again, gives
- * the net its first token, shows the instance to the observer, grants the starts of this run, enqueues the first
+ * The start sequence of a host whose watch runs already. It restores the notes, gives the net its first token, shows the instance to the observer, grants the starts of this run, enqueues the first
  * save and lets the tasks run. The order matters, as the comments say. A step that throws leaves the rest undone.
  */
-async function start(options: HostOptions, log: Log, parts: StartParts): Promise<void> {
+async function start(options: HostOptions, parts: StartParts): Promise<void> {
 	const { harness, instance, net, restoreNotes, lookAfterCommit, enqueueSave, fileChanged } = parts;
 	// First, so that the lines of this start are stored in their order, after those of the runs before.
 	await restoreNotes();
-	await retryParked(harness, log);
 	await instance.enqueue({ requestId: "start", tokens: initialMarking }, context);
 	await options.observe?.({
 		net,
 		read: () => instance.state(context),
-		subscribe: (wake) => harness.subscribeCommits(wake),
+		subscribe: (wake) => {
+			const observation = harness.observeCommits({ advance: wake, end: () => undefined });
+			return () => {
+				observation.detach();
+			};
+		},
 	});
 	await grantStarts(instance, options.startLimit);
 	// Not before the grant: until then the instance may still be paused by the run before this one.
-	harness.subscribeCommits(lookAfterCommit);
+	harness.observeCommits({ advance: lookAfterCommit, end: () => undefined });
 	await enqueueSave(saveRequestId(options.bootId, 0));
 	harness.resume();
 	// The system arms its watch a moment after it starts, and reports no change before that. So the start of the
@@ -362,8 +361,8 @@ export async function openHost(options: HostOptions): Promise<Host> {
 	const ended = harness.closed.then(async (end): Promise<SessionEnd> => {
 		await stopReporting();
 		const how: SessionEnd =
-			end.reason === "closed" && ending.kind === "failing" ? { reason: "failed", error: ending.error } : end;
-		log.line(how.reason === "closed" ? "closed" : `failed: ${messageOf(how.error)}`);
+			end.kind === "closed" && ending.kind === "failing" ? { kind: "failed", error: ending.error } : end;
+		log.line(how.kind === "closed" ? "closed" : `failed: ${messageOf(how.error)}`);
 		return how;
 	});
 	// A host whose watch broke would live on and see no save, and one whose net may start nothing more would see
@@ -414,7 +413,7 @@ export async function openHost(options: HostOptions): Promise<Host> {
 			fail("watch", error);
 		});
 		const { restore: restoreNotes } = notes;
-		await start(options, log, { harness, instance, net, restoreNotes, lookAfterCommit, enqueueSave, fileChanged });
+		await start(options, { harness, instance, net, restoreNotes, lookAfterCommit, enqueueSave, fileChanged });
 	} catch (error) {
 		await closeHarness();
 		await ended;

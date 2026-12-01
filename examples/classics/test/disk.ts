@@ -1,4 +1,5 @@
-import type { Context, JsonValue } from "@earendil-works/chord";
+import type { JsonValue } from "@earendil-works/chord/json";
+import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
 import type { CommitPublication } from "@earendil-works/pi-durable";
@@ -64,7 +65,7 @@ export function createDisk(clockMoves?: () => Promise<void>): Disk {
 	const history: Marking[] = [];
 	const record = (publication: CommitPublication): void => {
 		for (const change of publication.changes) {
-			if (change.type === "document" && change.record.kind === netInstanceKind && change.value !== null) {
+			if (change.type === "document" && change.kind === "change" && change.record.kind === netInstanceKind) {
 				history.push(markingOf(change.value.marking));
 			}
 		}
@@ -77,7 +78,7 @@ export function createDisk(clockMoves?: () => Promise<void>): Disk {
 			const options = { models: createModels(), registry, now: clock.now, onWake: () => undefined };
 			storage.commitsLeft = crashAt;
 			const harness = await Harness.open(storage, options, context);
-			harness.subscribeCommits(record);
+			harness.observeCommits({ advance: record, end: () => undefined });
 			const root = await harness.root(context).catch(async (error: unknown) => {
 				await harness.close(context);
 				throw error;
@@ -138,7 +139,7 @@ const netInstanceKind = "petrus.net-instance";
  */
 async function settled(harness: Harness, clockMoves?: () => Promise<void>): Promise<void> {
 	const died = harness.closed.then((end) => {
-		throw end.reason === "failed" && isPlantedCrash(end.error)
+		throw end.kind === "failed" && isPlantedCrash(end.error)
 			? new Crashed("the process died")
 			: new Error("the Session ended while the test waited on it", { cause: end });
 	});

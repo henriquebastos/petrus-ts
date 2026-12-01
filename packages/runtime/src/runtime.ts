@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import type { ConversationId, Extension, Harness } from "@earendil-works/pi-durable";
 import { defineExtension } from "@earendil-works/pi-durable";
 import type { Net, SelectionPolicy } from "@petrus/petri-net";

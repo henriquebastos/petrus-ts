@@ -4,7 +4,7 @@ Runs net instances on Pi Durable, one net instance per conversation. An enqueue 
 bindings with coordinators in one commit. Owned native tasks execute them asynchronously. A retry with the same id
 adds nothing, and the same id with other tokens throws. Time comes from an injected clock.
 
-The host installs `@earendil-works/pi-durable` and `@earendil-works/chord` at 1.4.0, the peer dependencies of this
+The host installs `@earendil-works/pi-durable` and `@earendil-works/chord` at 1.7.0, the peer dependencies of this
 package, so the host and the runtime share one copy of Durable: its Harness, its registry and its error classes.
 
 ```ts

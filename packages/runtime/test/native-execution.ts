@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { defineTask } from "@earendil-works/pi-durable";
 import type { NextTaskState, RunningTask, TaskRuntime } from "@earendil-works/pi-durable";
 import type { Execution, ExecutionInput, HandlerResult, HandlerTransition } from "../src/index.ts";

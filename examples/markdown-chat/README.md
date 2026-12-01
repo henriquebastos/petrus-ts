@@ -84,7 +84,8 @@ loses a message or answers one twice:
 - A stop at any commit. Test: `test/net.test.ts` "a stop at any commit of a turn leaves one block and the message once in the transcript".
 - Ctrl+C closes the host: exit code 0. Test: `test/main.test.ts` "SIGINT during an answer exits with 0, and the next start gives the one block".
 - A killed process. Test: `test/main.test.ts` "a kill during an answer leaves one block and the message once in the transcript".
-- Durable parks a task cut off five times running; a start runs it again (`Harness.retryTask`). Test: `test/main.test.ts` "after five kills during one answer the sixth start runs the parked tasks again".
+- Durable retries a model request cut off by a kill three times, then the note says `interrupted`. Test:
+  `test/main.test.ts` "four kills during one answer give the note interrupted".
 - A new start continues the conversation. Test: `test/host.test.ts` "a new host over the same directory continues the conversation".
 - A save between `publish`'s read and write refuses the write; `publish` reads again. Test:
   `test/net.test.ts` "a save by the user between the read and the write of publish survives, and the block is

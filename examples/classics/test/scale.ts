@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
-import type { Seq, StorageWrite, TaskId } from "@earendil-works/pi-durable";
+import type { CommitPublication, CommitResult, Seq, StorageWrite, TaskId } from "@earendil-works/pi-durable";
 import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import type { Marking, Net, Token, Transition } from "@petrus/petri-net";
 import { definitionOrder } from "@petrus/petri-net";
@@ -60,12 +60,18 @@ class CountingStorage extends MemoryStorage {
 	readonly writes: number[] = [];
 	readonly taskIds = new Set<TaskId>();
 
-	override commit(writes: readonly StorageWrite[], commitContext: Context): Promise<Seq> {
-		this.writes.push(JSON.stringify(writes).length);
-		for (const write of writes) {
-			if (write.type === "task") this.taskIds.add(write.value.id);
+	override commit(
+		batches: readonly (readonly StorageWrite[])[],
+		receive: (index: number, seq: Seq) => void,
+		commitContext: Context,
+	): Promise<CommitResult> {
+		for (const writes of batches) {
+			this.writes.push(JSON.stringify(writes).length);
+			for (const write of writes) {
+				if (write.type === "task") this.taskIds.add(write.value.id);
+			}
 		}
-		return super.commit(writes, commitContext);
+		return super.commit(batches, receive, commitContext);
 	}
 }
 
@@ -104,11 +110,11 @@ async function runToQuiet(
 		const states: Promise<NetInstanceState>[] = [];
 		const work: { readonly guards: number; readonly tokenKeys: number }[] = [];
 		probe.takeTokenKeys();
-		harness.subscribeCommits((publication) => {
+		const record = (publication: CommitPublication): void => {
 			const change = publication.changes.find(
 				(change) => change.type === "document" && change.record.kind === "petrus.net-instance",
 			);
-			if (change?.type !== "document" || change.value === null) return;
+			if (change?.type !== "document" || change.kind !== "change") return;
 			work.push({ guards, tokenKeys: probe.takeTokenKeys() });
 			guards = 0;
 			if (probe.recordStates) {
@@ -117,7 +123,8 @@ async function runToQuiet(
 				states.push(state);
 				stateHashes.push(state.then((state) => hashState(state, committed)));
 			}
-		});
+		};
+		harness.observeCommits({ advance: record, end: () => undefined });
 		await instance.enqueue({ requestId: "first", tokens }, context);
 		await harness.waitForIdle(context);
 		const state = await instance.state(context);

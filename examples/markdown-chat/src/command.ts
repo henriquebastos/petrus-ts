@@ -136,6 +136,8 @@ export type CommandOptions = {
 	readonly bootId: string;
 	readonly clock: Clock;
 	readonly setTimer: SetTimer;
+	/** See `HostOptions.modelRetryDelayMs`. */
+	readonly modelRetryDelayMs: number;
 	/** Calls the listener at each signal that asks the process to stop. */
 	readonly onStopSignal: (listener: () => void) => void;
 	readonly log: (line: string) => void;
@@ -190,7 +192,7 @@ export function exitCode(
 	stop: StopSignals,
 	options: Pick<CommandOptions, "log" | "logError">,
 ): Promise<number> {
-	const ended = host.ended.then(({ reason }) => (reason === "closed" ? 0 : 1));
+	const ended = host.ended.then(({ kind }) => (kind === "closed" ? 0 : 1));
 	const closed = stop.first
 		.then(() => {
 			options.log("closing; a second signal exits at once");
@@ -250,6 +252,7 @@ async function openChatHost(
 		storage: await openNodeSqliteStorage(state),
 		models: options.models,
 		retryDelayMs,
+		modelRetryDelayMs: options.modelRetryDelayMs,
 		startLimit,
 		bootId: options.bootId,
 		clock: options.clock,

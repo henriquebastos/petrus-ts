@@ -171,7 +171,7 @@ function familyRuntime(pause: (label: string) => Promise<void>, publications: Ob
 		extension: defineExtension({ name: "critical-family:test", tasks: [...(runtime.extension.tasks ?? []), child] }),
 		instance: (host, conversationId) => {
 			if (!observableHost(host)) throw new Error("the test requires a real Harness");
-			host.subscribeCommits((publication) => publications.push(publication));
+			host.observeCommits({ advance: (publication) => publications.push(publication), end: () => undefined });
 			const instance = runtime.instance(host, conversationId);
 			return {
 				...instance,
@@ -187,7 +187,7 @@ function familyRuntime(pause: (label: string) => Promise<void>, publications: Ob
 }
 
 function observableHost(host: NetInstanceHost): host is Harness {
-	return "subscribeCommits" in host;
+	return "observeCommits" in host;
 }
 
 type StoredTask = Extract<CommitPublication["changes"][number], { readonly type: "task" }>["value"];
@@ -219,8 +219,8 @@ function checkFamilyCommits(publications: readonly Observation[]): void {
 	for (const publication of publications) {
 		publication.changes.forEach((change) => {
 			if (change.type === "task") tasks.set(change.value.id, change.value);
-			if (change.type === "document" && change.record.kind === "petrus.net-instance")
-				marking = change.value?.marking;
+			if (change.type === "document" && change.kind === "change" && change.record.kind === "petrus.net-instance")
+				marking = change.value.marking;
 		});
 		const parents = [...tasks.values()].filter((task) => task.kind === "critical-test:parent");
 		parents.forEach((parent) => heldCounts.add(checkFamilyParent(parent, [...tasks.values()], marking)));
@@ -233,7 +233,7 @@ function checkReplay(publications: readonly Observation[], runtime: Runtime, log
 	const frames = replay(runtime.net, log);
 	for (const publication of publications) {
 		publication.changes.forEach((change) => {
-			if (change.type !== "document" || change.record.kind !== "petrus.net-instance" || change.value === null)
+			if (change.type !== "document" || change.kind !== "change" || change.record.kind !== "petrus.net-instance")
 				return;
 			const committedLog = change.value.log;
 			if (!Array.isArray(committedLog)) throw new Error("net commit has no log");

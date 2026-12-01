@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import type { TaskRuntime } from "@earendil-works/pi-durable";
 import type { HandlerResult } from "@petrus/runtime";
 

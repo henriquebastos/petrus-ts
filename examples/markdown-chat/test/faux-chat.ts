@@ -44,5 +44,6 @@ function modelThat(behaves: string | undefined): ReturnType<typeof fauxModel> {
 }
 
 if (import.meta.main) {
-	await runProcess(modelThat(process.env.FAUX_MODEL).models);
+	// A short wait before Durable retries the model, so that a test that kills the process at each request ends soon.
+	await runProcess(modelThat(process.env.FAUX_MODEL).models, 10);
 }

@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import type { Binding, ColourSet, Net, Place, PlaceId, Token, Transition, TransitionId } from "@petrus/petri-net";
 import { bindingProblems, placeId, tokenKey, transitionId } from "@petrus/petri-net";
 

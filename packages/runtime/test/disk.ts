@@ -1,10 +1,13 @@
-import type { Context, JsonValue } from "@earendil-works/chord";
+import type { JsonValue } from "@earendil-works/chord/json";
+import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
 import type {
+	CommitResult,
 	DocumentId,
 	Extension,
 	JsonObject,
+	Seq,
 	SessionEnd,
 	Storage,
 	StorageWrite,
@@ -100,7 +103,7 @@ export function createDisk(
 				registry,
 				now: clock.now,
 				onWake: wakes.changed,
-				onReport: (error) => reports.push(error),
+				onReport: (report) => reports.push(report.error),
 			},
 			context,
 		);
@@ -111,6 +114,10 @@ export function createDisk(
 		const runReady = async (): Promise<void> => {
 			harness.resume();
 			await Promise.race([wakes.inactive(harness), died]);
+			// Durable reports a fault once the fault's commit resolves, which can be after the wake turned inactive.
+			await new Promise((resolve) => {
+				setImmediate(resolve);
+			});
 		};
 		const settle = async (): Promise<void> => {
 			for (let moves = 0; moves < clockMoveLimit; moves += 1) {
@@ -190,7 +197,7 @@ function isPlantedCrash(error: unknown): boolean {
 
 /** Why a Session ended while a test waited on it: a planted crash, or a real failure that the test must see. */
 function causeOf(end: SessionEnd): Error {
-	if (end.reason === "closed") {
+	if (end.kind === "closed") {
 		return new Error("the Harness closed while the test waited on it");
 	}
 	if (isPlantedCrash(end.error)) {
@@ -229,20 +236,51 @@ type Landed = (writes: readonly StorageWrite[], callContext: Context) => Promise
 function dyingStorage(memory: MemoryStorage, faults: Faults, landed: Landed): Storage {
 	let commits = 0;
 	let dead = false;
-	const commit: Storage["commit"] = async (writes, callContext) => {
+	/** One commit: the fault may kill the process before it lands or right after. */
+	const commitOne = async (
+		writes: readonly StorageWrite[],
+		receive: (seq: Seq) => void,
+		callContext: Context,
+	): Promise<CommitResult> => {
 		const index = commits;
 		commits += 1;
 		dead = dead || index === faults.crashAtCommit;
 		if (dead) {
 			throw new Crashed(`the process died at commit ${String(index)}`);
 		}
-		const seq = await memory.commit(writes, callContext);
-		await landed(writes, callContext);
+		const result = await memory.commit(
+			[writes],
+			(_, seq) => {
+				receive(seq);
+			},
+			callContext,
+		);
+		if (result.kind === "stored") {
+			await landed(writes, callContext);
+		}
 		if (index === faults.crashAfterCommit) {
 			dead = true;
 			throw new Crashed(`the process died after commit ${String(index)}`);
 		}
-		return seq;
+		return result;
+	};
+	// Each batch of a call is its own commit, so a fault can fall between two commits of one group commit.
+	const commit: Storage["commit"] = async (batches, receive, callContext) => {
+		let stored = 0;
+		for (const writes of batches) {
+			const result = await commitOne(
+				writes,
+				(seq) => {
+					receive(stored, seq);
+				},
+				callContext,
+			);
+			if (result.kind === "refused") {
+				return { ...result, stored };
+			}
+			stored += 1;
+		}
+		return { kind: "stored", stored };
 	};
 	return new Proxy(memory, {
 		get: (target, property): unknown => {

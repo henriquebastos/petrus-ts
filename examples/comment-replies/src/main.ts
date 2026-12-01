@@ -31,7 +31,7 @@ const runtime = createRuntime({
 });
 const registry = createRegistry();
 registry.install(runtime.extension);
-// With fsync a power loss leaves whole commits only. Durable's JSONL storage (1.4.0) does not flush the marker, so
+// With fsync a power loss leaves whole commits only. Durable's JSONL storage (1.7.0) does not flush the marker, so
 // the last acknowledged commits can still be lost.
 const storage = await openNodeJsonlStorage(stateDirectory, context, { fsync: true });
 const harness = await Harness.open(storage, { models: createModels(), registry, now: clock.now }, context);

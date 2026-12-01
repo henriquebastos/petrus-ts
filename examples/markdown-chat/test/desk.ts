@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
 import type { CommitPublication, Conversation, SessionEnd, Storage } from "@earendil-works/pi-durable";
@@ -147,11 +147,14 @@ export function createDesk(retryDelayMs = 0): Desk {
 					now: clock.now,
 					// The desk wakes every sleep itself (see `settled`), so the Harness arms no timer of its own.
 					onWake: () => undefined,
-					onReport: (error) => reports.push(error),
+					onReport: (report) => reports.push(report.error),
 				},
 				context,
 			);
-			harness.subscribeCommits((publication) => history.push(...markingsIn(publication)));
+			harness.observeCommits({
+				advance: (publication) => history.push(...markingsIn(publication)),
+				end: () => undefined,
+			});
 			const conversation = await harness
 				.root(context, { agent: { model: model.ref } })
 				.catch(async (error: unknown) => {
@@ -203,7 +206,9 @@ const StoredNetInstance = Type.Object({ marking: Type.Record(Type.String(), Type
 /** The markings of the net instances that a commit stored. */
 function markingsIn(publication: CommitPublication): readonly PlaceCounts[] {
 	return publication.changes.flatMap((change) =>
-		change.type === "document" && change.record.kind === netInstanceKind ? [placeCounts(change.value)] : [],
+		change.type === "document" && change.kind === "change" && change.record.kind === netInstanceKind
+			? [placeCounts(change.value)]
+			: [],
 	);
 }
 
@@ -249,7 +254,7 @@ const flushLimit = 100;
 
 /** Why a Session that ended while a test waited on it makes the wait fail. */
 function endError(end: SessionEnd): Error {
-	const error = end.reason === "failed" ? end.error : undefined;
+	const error = end.kind === "failed" ? end.error : undefined;
 	if (isPlantedCrash(error)) {
 		return new Crashed("the process died");
 	}

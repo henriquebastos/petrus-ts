@@ -7,7 +7,7 @@
 import type { Binding } from '@petrus/petri-net';
 import type { BindingElement } from '@petrus/petri-net';
 import type { ColourSet } from '@petrus/petri-net';
-import type { Context } from '@earendil-works/chord';
+import type { Context } from '@earendil-works/chord/context';
 import type { ConversationId } from '@earendil-works/pi-durable';
 import type { Extension } from '@earendil-works/pi-durable';
 import type { Harness } from '@earendil-works/pi-durable';

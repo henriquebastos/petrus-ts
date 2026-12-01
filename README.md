@@ -11,7 +11,7 @@ is a separate implementation; nothing is ported from it.
 ## Status
 
 Early, not released. `petri-net` has coloured nets, bindings with input arc expressions, Jensen steps and
-selection policies. `runtime` runs net instances on Pi Durable 1.4.0: request-id admission, owned native execution,
+selection policies. `runtime` runs net instances on Pi Durable 1.7.0: request-id admission, owned native execution,
 task-defined cancellation and sleeps, terminal result settlement, and a durable authored-start budget.
 The clock is a seam. Examples run on it, with count budgets for scale. Every quality gate has a planted defect
 in `fixtures/` and a test in `test/gates/` that shows the gate still fails on it.
@@ -49,7 +49,7 @@ application, a pull-request review app that is on hold. They do not exist in thi
 ## Commands
 
 Requirements: Node 26.8.2 (`.node-version`), pnpm 11.5.2 (`npm install -g pnpm@11.5.2`) and git.
-`pnpm install` needs the npm registry: it fetches the `@earendil-works/*` 1.4.0 packages.
+`pnpm install` needs the npm registry: it fetches the `@earendil-works/*` 1.7.0 packages.
 
 ```sh
 pnpm install

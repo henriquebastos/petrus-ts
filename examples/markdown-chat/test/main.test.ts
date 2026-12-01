@@ -61,6 +61,16 @@ const oneBlock = [
 	"",
 ].join("\n");
 
+const interruptedBlock = [
+	"First?",
+	"",
+	"<!-- petrus:assistant 1 -->",
+	"The assistant did not answer this message (interrupted). Write the message again to ask again.",
+	"<!-- petrus:end 1 -->",
+	"",
+	"",
+].join("\n");
+
 describe("the host as a process", () => {
 	test(
 		"a kill during an answer leaves one block and the message once in the transcript",
@@ -75,18 +85,22 @@ describe("the host as a process", () => {
 	);
 
 	test(
-		"after five kills during one answer the sixth start runs the parked tasks again",
+		"four kills during one answer give the note interrupted",
 		async () => {
 			writeFileSync(file, "First?\n");
-			for (let kill = 1; kill <= 5; kill += 1) {
+			// Durable counts each request that a kill cut off as a failed attempt, and retries it three times.
+			for (let kill = 1; kill <= 4; kill += 1) {
 				await killedDuringTheAnswer();
 			}
-			const lines = await answeredByANewStart();
-			expect(lines.filter((line) => line.endsWith("was parked and runs again"))).toHaveLength(2);
-			expect(readFileSync(file, "utf8")).toBe(oneBlock);
+			const running = start("answers");
+			await running.printed("block 1 written");
+			running.signal("SIGTERM");
+			expect(await running.ended).toBe(0);
+			expect(running.lines().filter((line) => line.startsWith("model saw"))).toStrictEqual([]);
+			expect(readFileSync(file, "utf8")).toBe(interruptedBlock);
 			expect(await asked()).toStrictEqual(["First?"]);
 		},
-		timeFor(6),
+		timeFor(5),
 	);
 
 	test(

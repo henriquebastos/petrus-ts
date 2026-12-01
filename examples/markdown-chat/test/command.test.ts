@@ -161,13 +161,13 @@ describe("exitCode", () => {
 
 	test("is 1 when the host ended as failed", async () => {
 		const { host, end, stop, options } = fakes();
-		end({ reason: "failed", error: new Error("the disk is full") });
+		end({ kind: "failed", error: new Error("the disk is full") });
 		expect(await exitCode(host, stop, options)).toBe(1);
 	});
 
 	test("is 0 when the first stop signal closed the host", async () => {
 		const closing = fakes(() => {
-			closing.end({ reason: "closed" });
+			closing.end({ kind: "closed" });
 			return Promise.resolve();
 		});
 		closing.first();
@@ -197,7 +197,7 @@ describe("exitCode", () => {
 
 	test("is 1 when the Harness failed during the close", async () => {
 		const closing = fakes(() => {
-			closing.end({ reason: "failed", error: new Error("the disk is full") });
+			closing.end({ kind: "failed", error: new Error("the disk is full") });
 			return Promise.resolve();
 		});
 		closing.first();
@@ -244,6 +244,7 @@ describe("runCommand", () => {
 			bootId: "boot",
 			clock: { now: () => Date.now() },
 			setTimer: processTimer,
+			modelRetryDelayMs: 5,
 			onStopSignal: (listener) => listeners.push(listener),
 			log: (line) => logs.push(line),
 			logError: (line) => errors.push(line),

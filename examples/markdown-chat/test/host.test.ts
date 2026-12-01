@@ -92,6 +92,7 @@ async function hostOver(
 		model: model.ref,
 		settleMs: 10,
 		retryDelayMs: 5,
+		modelRetryDelayMs: 5,
 		startLimit: 100,
 		bootId: `boot${String(boots)}`,
 		clock: { now: () => Date.now() },
@@ -143,7 +144,7 @@ async function noteTextsIn(storage: Storage): Promise<readonly string[]> {
 
 async function closed(host: Host): Promise<void> {
 	await host.close();
-	expect(await host.ended).toStrictEqual({ reason: "closed" });
+	expect(await host.ended).toStrictEqual({ kind: "closed" });
 }
 
 /** The number of tokens of the cycle in the net instance that the storage holds. No host may be open over it. */
@@ -335,19 +336,19 @@ describe("openHost", () => {
 		storage.commitsLeft = 0;
 		feed.note("not stored");
 		const end = await host.ended;
-		expect(end.reason === "failed" && isPlantedCrash(end.error)).toBe(true);
+		expect(end.kind === "failed" && isPlantedCrash(end.error)).toBe(true);
 		expect(noteFailures.map(isPlantedCrash)).toStrictEqual([true]);
 		// The lines of the failure are no notes of the storage: its Harness had closed.
 		expect(texts().slice(-3)).toStrictEqual([
 			"not stored",
-			"report session_failed: the process died",
+			"report storage_failed: the process died",
 			"failed: the process died",
 		]);
 		storage.commitsLeft = Number.POSITIVE_INFINITY;
 		expect(await noteTextsIn(storage)).toStrictEqual([texts()[0]]);
 	});
 
-	test("a host that died five times during one answer gives the answer at the sixth start, where it runs the parked tasks again", async () => {
+	test("a host that died during each of Durable's four requests for one answer gives a note with the reason interrupted at the fifth start", async () => {
 		writeFileSync(file, "First?\n");
 		const storage = new DiskStorage();
 		const model = fauxModel();
@@ -356,23 +357,29 @@ describe("openHost", () => {
 			storage.commitsLeft = 0;
 			return fauxAssistantMessage(answerTo(asked.at(-1) ?? ""));
 		});
-		for (let death = 1; death <= 5; death += 1) {
+		// Durable counts each request that a death cut off as a failed attempt, and retries it three times.
+		for (let death = 1; death <= 4; death += 1) {
 			storage.commitsLeft = Number.POSITIVE_INFINITY;
 			const { host, logs } = await hostOver(storage, model);
 			const end = await host.ended;
-			expect(end.reason === "failed" && isPlantedCrash(end.error)).toBe(true);
+			expect(end.kind === "failed" && isPlantedCrash(end.error)).toBe(true);
 			expect(logs.at(-1)).toBe("failed: the process died");
 			expect(model.requests()).toHaveLength(death);
 		}
 		storage.commitsLeft = Number.POSITIVE_INFINITY;
-		model.respond((asked) => fauxAssistantMessage(answerTo(asked.at(-1) ?? "")));
 		const { host, logs } = await hostOver(storage, model);
 		await until(() => logs.includes("block 1 written"), "block 1");
 		await closed(host);
-		// The task of `answer` and Durable's task of the request to the model were both cut off five times.
-		expect(logs.filter((line) => line.startsWith("report task_parked: "))).toHaveLength(2);
-		expect(logs.filter((line) => line.endsWith("was parked and runs again"))).toHaveLength(2);
-		expect(readFileSync(file, "utf8")).toBe(lines("First?", "", ...block(1, answerTo("First?")), "", ""));
+		const interrupted = "interrupted: The host stopped while the model was answering, on attempt 4";
+		expect(logs.slice(1)).toStrictEqual([
+			"report task_interrupted: The host stopped while the model was answering, on attempt 4",
+			`message 1 not answered: ${interrupted}`,
+			"block 1 written",
+			"closed",
+		]);
+		expect(model.requests()).toHaveLength(4);
+		const note = "The assistant did not answer this message (interrupted). Write the message again to ask again.";
+		expect(readFileSync(file, "utf8")).toBe(lines("First?", "", ...block(1, note), "", ""));
 		expect(await askedIn(storage)).toStrictEqual(["First?"]);
 	});
 
@@ -576,7 +583,7 @@ describe("openHost", () => {
 		const first = await hostOver(storage, model, { startLimit: 4 });
 		const paused =
 			"the net reached the limit of 4 transition starts for one run of the host; start the host again to go on";
-		expect(await first.host.ended).toStrictEqual({ reason: "failed", error: new Error(paused) });
+		expect(await first.host.ended).toStrictEqual({ kind: "failed", error: new Error(paused) });
 		expect(first.logs.slice(1)).toStrictEqual([
 			"block 1 written",
 			`report start limit: ${paused}`,
@@ -601,7 +608,7 @@ describe("openHost", () => {
 		});
 		const paused =
 			"the net reached the limit of 1 transition starts for one run of the host; start the host again to go on";
-		expect(await host.ended).toStrictEqual({ reason: "failed", error: new Error(paused) });
+		expect(await host.ended).toStrictEqual({ kind: "failed", error: new Error(paused) });
 		expect(logs.slice(1)).toStrictEqual([`report start limit: ${paused}`, `failed: ${paused}`]);
 		expect(model.requests()).toStrictEqual([]);
 	});
@@ -627,7 +634,7 @@ describe("openHost", () => {
 			host = await startedAfter(commits);
 		}
 		// With enough commits the start ends, and the storage fails at the first commit of a task.
-		expect((await host.ended).reason).toBe("failed");
+		expect((await host.ended).kind).toBe("failed");
 		expect(failures.length).toBeGreaterThan(3);
 		expect(failures.map(isPlantedCrash)).toStrictEqual(failures.map(() => true));
 	});
@@ -652,7 +659,7 @@ describe("openHost", () => {
 		storage.commitsLeft = 0;
 		changes[0]?.("chat.md");
 		timers.pass(100);
-		expect((await host.ended).reason).toBe("failed");
+		expect((await host.ended).kind).toBe("failed");
 		expect(logs.filter((line) => line.startsWith("report save: "))).toHaveLength(1);
 		expect(logs.at(-1)).toBe("failed: the process died");
 	});
@@ -667,7 +674,7 @@ describe("openHost", () => {
 		const gone = new Error("the directory is gone");
 		errors[0]?.(gone);
 		// `ended` settles only after the Harness has closed. The host fails with the error of the watch.
-		expect(await host.ended).toStrictEqual({ reason: "failed", error: gone });
+		expect(await host.ended).toStrictEqual({ kind: "failed", error: gone });
 		expect(logs.slice(1)).toStrictEqual(["report watch: the directory is gone", "failed: the directory is gone"]);
 		const never = new Promise<undefined>(() => undefined);
 		const printed = { log: () => undefined, logError: () => undefined };
@@ -686,7 +693,7 @@ describe("openHost", () => {
 		const closing = host.close();
 		errors[0]?.(new Error("the directory is gone"));
 		await closing;
-		expect(await host.ended).toStrictEqual({ reason: "closed" });
+		expect(await host.ended).toStrictEqual({ kind: "closed" });
 		expect(logs.slice(1)).toStrictEqual(["report watch: the directory is gone", "closed"]);
 	});
 

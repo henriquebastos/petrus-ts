@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { JsonValue } from "@earendil-works/chord";
+import type { JsonValue } from "@earendil-works/chord/json";
 import type { Harness, JsonObject, TaskRecord } from "@earendil-works/pi-durable";
 import { defineTask } from "@earendil-works/pi-durable";
 import fc from "fast-check";

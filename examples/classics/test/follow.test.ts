@@ -83,11 +83,18 @@ test.prop([fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 3 })], { nu
 			source: "test",
 			read: () => instance.state(context),
 			// Durable calls this inside its commit, so the follower must not read there; a display connects here.
-			subscribe: (wake) =>
-				harness.subscribeCommits(() => {
-					wake();
-					connections.push({ snapshot: follower.snapshot(), emittedBefore: emitted.length });
-				}),
+			subscribe: (wake) => {
+				const observation = harness.observeCommits({
+					advance: () => {
+						wake();
+						connections.push({ snapshot: follower.snapshot(), emittedBefore: emitted.length });
+					},
+					end: () => undefined,
+				});
+				return () => {
+					observation.detach();
+				};
+			},
 			emit: (message) => emitted.push(message),
 			report: (error) => reported.push(error),
 		});
