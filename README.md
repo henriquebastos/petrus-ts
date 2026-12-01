@@ -41,11 +41,6 @@ superseded before selection. Its recordings use the same viewer as the classical
 monitors one GitHub pull request with that net and, when asked, publishes the reviews.
 An example imports packages only through their root, and no package imports an example.
 
-The layer rules in `.dependency-cruiser.cjs` also name the packages above these:
-`hamsterdan`, `hamsterdan-github` and `hamsterdan-cli`, in that order. They are reserved for a later host
-application, a pull-request review app that is on hold. They do not exist in this repository yet. See
-[issue #15](https://github.com/henriquebastos/petrus-ts/issues/15).
-
 ## Commands
 
 Requirements: Node 26.8.2 (`.node-version`), pnpm 11.5.2 (`npm install -g pnpm@11.5.2`) and git.

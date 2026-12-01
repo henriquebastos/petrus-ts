@@ -21,7 +21,7 @@
 	},
 	{
 		"rule": "cross-package-via-root-only",
-		"from": "packages/hamsterdan/src/deep-import.ts"
+		"from": "packages/runtime-replay/src/deep-import.ts"
 	},
 	{
 		"rule": "no-circular",

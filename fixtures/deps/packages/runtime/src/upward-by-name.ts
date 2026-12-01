@@ -1,4 +1,4 @@
 // Planted defect: runtime imports a higher package by its name, resolved through its package.json "exports".
-import { hamsterdan } from "@fixture/hamsterdan";
+import { runtimeReplay } from "@fixture/runtime-replay";
 
-export const upward = hamsterdan;
+export const upward = runtimeReplay;

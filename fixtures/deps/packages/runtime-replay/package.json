@@ -1,5 +1,5 @@
 {
-	"name": "@fixture/hamsterdan",
+	"name": "@fixture/runtime-replay",
 	"private": true,
 	"type": "module",
 	"exports": {

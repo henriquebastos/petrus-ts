@@ -3,17 +3,7 @@
  * A package imports another through its root. A host may also load the public viewer stylesheet.
  * Type-only edges count for cycles.
  */
-const layers = [
-	"petri-net",
-	"runtime",
-	"net-view-model",
-	"net-layout",
-	"runtime-replay",
-	"net-viewer-react",
-	"hamsterdan",
-	"hamsterdan-github",
-	"hamsterdan-cli",
-];
+const layers = ["petri-net", "runtime", "net-view-model", "net-layout", "runtime-replay", "net-viewer-react"];
 
 const layerRules = layers.slice(0, -1).map((layer, index) => ({
 	name: `${layer}-imports-only-lower-layers`,
