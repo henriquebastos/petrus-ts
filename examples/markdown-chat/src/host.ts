@@ -29,8 +29,9 @@ export type Observation = {
 	/** The committed state of the instance. */
 	readonly read: () => Promise<NetInstanceState>;
 	/**
-	 * Calls `wake` at each commit of the Harness, also one that does not change the instance. Durable makes the call
-	 * inside the commit, where `wake` must neither block nor read. The function it returns ends this.
+	 * Calls `wake` at each commit of the Harness that changes a document, as each commit that changes the instance
+	 * does, also one that leaves the instance as it is. Durable makes the call inside the commit, where `wake` must
+	 * neither block nor read. The function it returns ends this.
 	 */
 	readonly subscribe: (wake: () => void) => () => void;
 };
@@ -302,7 +303,14 @@ async function start(options: HostOptions, parts: StartParts): Promise<void> {
 		net,
 		read: () => instance.state(context),
 		subscribe: (wake) => {
-			const observation = harness.observeCommits({ advance: wake, end: () => undefined });
+			// The instance is a Durable document, so a commit that changes no document, as the commit of a note or of
+			// a task alone, leaves it as it is.
+			const observation = harness.observeCommits({
+				advance: ({ changes }) => {
+					if (changes.some(({ type }) => type === "document")) wake();
+				},
+				end: () => undefined,
+			});
 			return () => {
 				observation.detach();
 			};

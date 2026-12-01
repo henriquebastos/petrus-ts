@@ -319,6 +319,46 @@ describe("openHost", () => {
 		expect(noteFailures).toStrictEqual([]);
 	});
 
+	test("a note's commit does not wake the observer of the net instance, and a commit of the net does", async () => {
+		writeFileSync(file, "First?\n");
+		const timers = createTimers();
+		const changes: ((name: string | null) => void)[] = [];
+		const watch: Watch = (_directory, onChange) => {
+			changes.push(onChange);
+			return () => undefined;
+		};
+		const storage = new DiskStorage();
+		const model = fauxModel();
+		const release = Promise.withResolvers<undefined>();
+		model.respond(async (asked) => {
+			await release.promise;
+			return fauxAssistantMessage(answerTo(asked.at(-1) ?? ""));
+		});
+		let wakes = 0;
+		const observe: HostOptions["observe"] = ({ subscribe }) => {
+			subscribe(() => {
+				wakes += 1;
+			});
+			return Promise.resolve();
+		};
+		const options = { watch, setTimer: timers.setTimer, settleMs: 100, observe };
+		const { feed, texts } = await viewedHostOver(storage, model, options);
+		await until(() => model.requests().length === 1, "the request to the model");
+		// No task commits while the model holds the request, and no save comes: the next commits are the notes'.
+		const before = wakes;
+		const landed = storage.landed;
+		for (const text of ["one", "two", "three"]) feed.note(text);
+		await until(() => storage.landed === landed + 3, "the commits of the notes");
+		// The save's commit changes the instance. Durable publishes it after the notes' commits.
+		changes[0]?.("chat.md");
+		timers.pass(100);
+		await until(() => wakes > before, "the wake of the save");
+		expect(wakes - before).toBe(1);
+		release.resolve(undefined);
+		await until(() => texts().includes("block 1 written"), "block 1");
+		expect(wakes - before).toBeGreaterThan(1);
+	});
+
 	test("a host with no view stores no note", async () => {
 		writeFileSync(file, "First?\n");
 		const storage = new DiskStorage();
