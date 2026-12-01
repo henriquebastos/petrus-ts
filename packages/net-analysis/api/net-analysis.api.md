@@ -50,8 +50,8 @@ export type InvariantBroken = {
     readonly status: "refuted";
     readonly path: readonly BindingElement[];
     readonly marking: Marking;
-    readonly sum: number;
-    readonly expected: number;
+    readonly sum: bigint;
+    readonly expected: bigint;
 };
 
 // @public

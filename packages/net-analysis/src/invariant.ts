@@ -7,8 +7,8 @@ import { incompleteReason, pathTo } from "./state-space.ts";
 /**
  * A place invariant (Jensen and Kristensen, _Coloured Petri Nets_, chapter 8, with each token counted as 1): the sum
  * of `weights[p]` times the number of tokens on `p` is `constant` in every reachable marking. Without a constant,
- * the claim is that the sum stays what the initial marking gives. Weights and the constant are integers, as in
- * Jensen and Kristensen, so each sum is exact.
+ * the claim is that the sum stays what the initial marking gives. Weights and the constant are safe integers, as
+ * in Jensen and Kristensen, and each sum is a `bigint`, so it is exact however large it gets.
  */
 export type PlaceInvariant = {
 	readonly weights: Readonly<Record<PlaceId, number>>;
@@ -26,14 +26,14 @@ export type InvariantBroken = {
 	readonly status: "refuted";
 	readonly path: readonly BindingElement[];
 	readonly marking: Marking;
-	readonly sum: number;
-	readonly expected: number;
+	readonly sum: bigint;
+	readonly expected: bigint;
 };
 
 /**
  * Checks the invariant on every marking of the state space. The refutation is the first wrong marking found, so its
  * path is a shortest one. A weight or a constant that is not a safe integer is a bug in the caller: it throws a
- * RangeError, because a sum of fractions is not exact.
+ * RangeError, because a fraction has no exact sum and an unsafe integer is already rounded.
  */
 export function placeInvariant(
 	space: StateSpace,
@@ -41,7 +41,7 @@ export function placeInvariant(
 ): InvariantHolds | InvariantBroken | Unknown {
 	requireIntegers(invariant);
 	const sums = space.markings.map((marking) => weightedSum(invariant.weights, marking));
-	const expected = invariant.constant ?? sums[0] ?? 0;
+	const expected = invariant.constant === undefined ? (sums[0] ?? 0n) : BigInt(invariant.constant);
 	const wrong = sums.findIndex((sum) => sum !== expected);
 	if (wrong >= 0) {
 		return broken(space, wrong, sums, expected);
@@ -56,15 +56,15 @@ function requireIntegers(invariant: PlaceInvariant): void {
 	}
 }
 
-function broken(space: StateSpace, wrong: number, sums: readonly number[], expected: number): InvariantBroken {
+function broken(space: StateSpace, wrong: number, sums: readonly bigint[], expected: bigint): InvariantBroken {
 	const marking = space.markings[wrong] ?? emptyMarking;
-	return { status: "refuted", path: pathTo(space, wrong), marking, sum: sums[wrong] ?? 0, expected };
+	return { status: "refuted", path: pathTo(space, wrong), marking, sum: sums[wrong] ?? 0n, expected };
 }
 
-/** The sum of each weight times the number of tokens on its place. */
-export function weightedSum(weights: Readonly<Record<PlaceId, number>>, marking: Marking): number {
+/** The sum of each weight times the number of tokens on its place, exact for safe integer weights. */
+export function weightedSum(weights: Readonly<Record<PlaceId, number>>, marking: Marking): bigint {
 	return Object.entries(weights).reduce(
-		(sum, [place, weight]) => sum + weight * tokensAt(marking, placeId(place)).length,
-		0,
+		(sum, [place, weight]) => sum + BigInt(weight) * BigInt(tokensAt(marking, placeId(place)).length),
+		0n,
 	);
 }

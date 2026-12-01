@@ -514,16 +514,27 @@ function lowerInvariants(
 	});
 }
 
-/** The weight of each place; a place named twice gets the sum of its weights. */
+/**
+ * The weight of each place; a place named twice gets the sum of its weights. A sum that is not a safe integer is an
+ * error, because net-analysis needs exact weights.
+ */
 function weightsOf(lowering: Lowering, sum: readonly WeightedPlace[]): Readonly<Record<PlaceId, number>> {
 	const weights = new Map<PlaceId, number>();
 	for (const { weight, place } of sum) {
 		const id = knownPlace(lowering, place)?.id;
 		if (id !== undefined) {
-			weights.set(id, (weights.get(id) ?? 0) + weight);
+			weights.set(id, addWeight(lowering, (weights.get(id) ?? 0) + weight, place));
 		}
 	}
 	return Object.fromEntries(weights);
+}
+
+function addWeight(lowering: Lowering, weight: number, place: Name): number {
+	if (!Number.isSafeInteger(weight)) {
+		const message = `the weights of place ${place.text} add up to a number beyond ±${String(Number.MAX_SAFE_INTEGER)}; write smaller weights`;
+		lowering.problems.push(error("PT214", message, place.span));
+	}
+	return weight;
 }
 
 function duplicates(lowering: Lowering, what: string, spans: readonly Span[]): void {

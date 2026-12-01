@@ -55,6 +55,8 @@ Paths are relative to this package.
   `test/check.test.ts` "a lock that is never given back gives the shortest path to the deadlock and to the broken
   invariant", "finds the deadlock of the philosophers who each hold one fork, without a final line" and
   "points an unbounded place and a dead transition at their lines".
+- An invariant's sums are exact for any weights the text accepts. Test: `test/check.test.ts`
+  "an invariant with weights near 2^53 is refuted by its exact sum, and weights beyond them are an error".
 - The play of a counterexample passes with net-play. Test: `test/check.test.ts`
   "the play of a counterexample names the net file and passes with net-play".
 - A file that reads gets one finding for each check and each invariant; a file that does not gets only its text

@@ -97,8 +97,8 @@ describe("examples", () => {
 			status: "refuted",
 			path,
 			marking: stopped,
-			sum: 0,
-			expected: 1,
+			sum: 0n,
+			expected: 1n,
 		});
 	});
 
@@ -108,8 +108,8 @@ describe("examples", () => {
 			status: "refuted",
 			path: [],
 			marking: initial,
-			sum: 1,
-			expected: 2,
+			sum: 1n,
+			expected: 2n,
 		});
 		expect(placeInvariant(space, { ...lockOrInside, constant: undefined })).toStrictEqual({ status: "proved" });
 	});
@@ -130,6 +130,16 @@ describe("examples", () => {
 		});
 		expect(boundedness(space).status).toBe("proved");
 		expect(noDeadTransitions(space)).toStrictEqual({ status: "proved" });
+	});
+
+	test("refutes an invariant with weights near 2^53, whose sums a float would round to the same number", () => {
+		const [a, b, c, d] = [unitPlace("a"), unitPlace("b"), unitPlace("c"), unitPlace("d")] as const;
+		const net: Net = { places: [a, b, c, d], transitions: [plainTransition("t", [[c, 1]], [[b, 1]])] };
+		const start = unitMarking([a, b, c, d].map((place) => [place, 1] as const));
+		const big = Number.MAX_SAFE_INTEGER;
+		const weights = { [a.id]: big, [b.id]: 1, [d.id]: -big };
+		const verdict = placeInvariant(exploreStateSpace(net, start, limits), { weights, constant: 1 });
+		expect(verdict).toMatchObject({ status: "refuted", path: [element("t", {})], sum: 2n, expected: 1n });
 	});
 
 	test("refutes boundedness with a pump that adds a token each time it fires", () => {
@@ -385,8 +395,13 @@ describe("properties on place/transition nets, against an independent model", ()
 		},
 	);
 
-	test.prop([ptNetArbitrary, fc.array(fc.integer({ min: -2, max: 2 }), { minLength: 4, maxLength: 4 })])(
-		"proves a place invariant exactly when every reachable marking of the model gives the initial sum",
+	const weight = fc.oneof(
+		fc.integer({ min: -2, max: 2 }),
+		fc.constantFrom(Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER - 1),
+	);
+
+	test.prop([ptNetArbitrary, fc.array(weight, { minLength: 4, maxLength: 4 })])(
+		"proves a place invariant exactly when every reachable marking of the model gives the initial sum, for any safe weights",
 		(model, weightRow) => {
 			const { net, initial: start } = toNet(model);
 			const reachable = finiteModel(model);
@@ -394,8 +409,8 @@ describe("properties on place/transition nets, against an independent model", ()
 			const weights: Record<PlaceId, number> = Object.fromEntries(
 				ptPlaces.map(({ id }, index) => [id, weightRow[index] ?? 0]),
 			);
-			const sum = (vector: readonly number[]): number =>
-				vector.reduce((total, count, index) => total + count * (weightRow[index] ?? 0), 0);
+			const sum = (vector: readonly number[]): bigint =>
+				vector.reduce((total, count, index) => total + BigInt(count) * BigInt(weightRow[index] ?? 0), 0n);
 			const breaks = (vector: readonly number[]): boolean => sum(vector) !== sum(model.initial);
 			const holds = !reachable.some(({ vector }) => breaks(vector));
 			const verdict = placeInvariant(exploreStateSpace(net, start, { maxStates: 400 }), {

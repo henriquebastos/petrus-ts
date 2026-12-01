@@ -169,6 +169,7 @@ describe("examples", () => {
 			'invariant "i" (p) = 1',
 			'invariant "i" (q) - (p) = 1',
 			"net n",
+			'invariant "big" 9007199254740991 (p) + 9007199254740991 (p) - 9007199254740991 (q) - 2 (q) = 0',
 			"net m",
 		].join("\n");
 		expect(errors(source)).toStrictEqual([
@@ -186,7 +187,9 @@ describe("examples", () => {
 			"f.pnet:15:1: error[PT201]: the file has a second final line",
 			"f.pnet:15:8: error[PT208]: place zz is not in the net",
 			'f.pnet:17:1: error[PT201]: invariant "i" is declared twice',
-			"f.pnet:19:5: error[PT201]: the file has a second net line",
+			"f.pnet:19:58: error[PT214]: the weights of place p add up to a number beyond ±9007199254740991; write smaller weights",
+			"f.pnet:19:89: error[PT214]: the weights of place q add up to a number beyond ±9007199254740991; write smaller weights",
+			"f.pnet:20:5: error[PT201]: the file has a second net line",
 		]);
 	});
 

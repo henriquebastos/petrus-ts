@@ -25,7 +25,7 @@ State spaces and proofs of a coloured net of `@petrus/petri-net`. The package is
 
 A refutation that the search found holds even when the search is incomplete. A proof needs a complete search,
 except that a transition that occurred is not dead, whatever the search did not find. Weights and constants of
-invariants are integers, so each sum is exact.
+invariants are safe integers, and each sum is a `bigint`, so it is exact however large it gets.
 
 ## 2 Invariants
 
@@ -54,7 +54,9 @@ Paths are relative to this package.
   "refutes deadlock freedom and finds dead transitions exactly when the model does".
 - `placeInvariant` proves exactly when every reachable marking gives the initial sum. The path to the broken sum is
   as short as the model's shortest one. Test: `test/analysis.test.ts`
-  "proves a place invariant exactly when every reachable marking of the model gives the initial sum".
+  "proves a place invariant exactly when every reachable marking of the model gives the initial sum, for any safe weights".
+  A sum that a float would round is exact. Test: `test/analysis.test.ts`
+  "refutes an invariant with weights near 2^53, whose sums a float would round to the same number".
 - Examples on a mutual exclusion net, two philosophers who deadlock, an unbounded emitter and a counter are in
   `test/analysis.test.ts`, for example "refutes a lock that is never given back with a shortest path to the deadlock
   and to the broken sum".

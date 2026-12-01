@@ -82,8 +82,9 @@ twice, or a colour set named `UNIT`), PT202 (an unknown colour set; its place gi
 two colour sets), PT205 (an output variable that no input takes), PT206 (an output variable of another colour
 set), PT207 (a token outside the colour set of its place), PT208 (an unknown place or transition), PT209 (a name in a
 marking), PT210 (an expression that is not valid CEL or calls a function that is not allowed), PT211 (an expression
-that fails or gives a wrong token for a binding), PT212 (more than 10,000 bindings to check) and PT213 (an
-expression on an input arc or in a marking). PT101 is also an expression without its closing backtick.
+that fails or gives a wrong token for a binding), PT212 (more than 10,000 bindings to check), PT213 (an
+expression on an input arc or in a marking) and PT214 (weights of one place in an invariant that add up to more
+than a safe integer). PT101 is also an expression without its closing backtick.
 
 ## 4 Invariants
 

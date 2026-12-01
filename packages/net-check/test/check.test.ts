@@ -123,6 +123,19 @@ describe("examples", () => {
 		]);
 	});
 
+	test("an invariant with weights near 2^53 is refuted by its exact sum, and weights beyond them are an error", () => {
+		const places = "place (a): UNIT\nplace (d): UNIT\n(c) -> [t] -> (b)\n";
+		const marked = ["a", "b", "c", "d"].map((place) => `marking initial (${place}) <- ()\n`).join("");
+		const big = "9007199254740991";
+		const report = checkNet(`${places}${marked}invariant "big" ${big} (a) + (b) - ${big} (d) = 1\n`, limits);
+		expect(lines(report).filter((line) => line.includes("PA304"))).toStrictEqual([
+			'f.pnet:8:1: error[PA304]: invariant "big" does not hold: the sum is 2, not 1',
+		]);
+		expect(lines(checkNet(`${places}invariant "x" ${big} (a) + ${big} (a) = 0\n`, limits))).toStrictEqual([
+			`f.pnet:4:56: error[PT214]: the weights of place a add up to a number beyond ±${big}; write smaller weights`,
+		]);
+	});
+
 	test("a check that cannot decide warns and still passes; an invariant it cannot decide says so", () => {
 		const report = checkNet(mutex('[leave] -"lock"-> (mutex)'), { maxStates: 2 });
 		expect(report.passed).toBe(true);
@@ -330,7 +343,7 @@ describe("properties", () => {
 		fc.string({
 			unit: fc.oneof(
 				fc.constantFrom(...Array.from('()[]->< ,*\n"abt012`')),
-				fc.constantFrom("guard [t] ", "type", " + 1", " < 2"),
+				fc.constantFrom("guard [t] ", "type", " + 1", " < 2", 'invariant "i" ', "9007199254740991"),
 			),
 		}),
 		fc.integer({ min: 1, max: 50 }),
