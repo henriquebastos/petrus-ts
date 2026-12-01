@@ -3,7 +3,8 @@ import { createModels } from "@earendil-works/pi-ai";
 import type { AssistantMessage, Context } from "@earendil-works/pi-ai";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { opusReviewer } from "../src/opus.ts";
-import { opusPullReviewer } from "../src/pull-reviewer.ts";
+import { readDiff } from "../src/diff.ts";
+import { opusPullReviewer, settleFindings } from "../src/pull-reviewer.ts";
 import { recordReview } from "../src/record.ts";
 import { context } from "../src/run.ts";
 import { snapshots } from "../src/snapshots.ts";
@@ -69,16 +70,22 @@ test.each([
 	await expect(review({ c: snapshots[0], m: { reviewedSeq: 0, findings: [] } }, context)).rejects.toThrow();
 });
 
-test("the pull reviewer rejects a finding with a field that a finding does not have", async () => {
-	const finding = { id: "missing-check", kind: "design", note: "The tenant is not checked." };
-	const reviewer = (text: string): ReturnType<typeof opusPullReviewer> =>
-		opusPullReviewer({
-			getModel: models.getModel.bind(models),
-			completeSimple: () => Promise.resolve(reply(text)),
-		});
-	const input = { sha: "a", diff: "", previous: [] };
-	expect(await reviewer(JSON.stringify([finding]))(input, context)).toStrictEqual([finding]);
-	await expect(reviewer(JSON.stringify([{ ...finding, severity: "high" }]))(input, context)).rejects.toThrow(
-		"Review findings do not match the schema",
-	);
+test("a finding with a field that a finding does not have passes the pull reviewer, and its settled form drops the field", async () => {
+	const design = { id: "missing-check", kind: "design", note: "The tenant is not checked." } as const;
+	const line = { id: "x", kind: "line", note: "N", path: "src/a.ts", startLine: 1, line: 1, suggestion: "" } as const;
+	// The previous findings carry `since`, and the prompt asks the model to keep their ids: it may echo the field.
+	const text = JSON.stringify([
+		{ ...design, severity: "high" },
+		{ ...line, since: "a" },
+	]);
+	const reviewer = opusPullReviewer({
+		getModel: models.getModel.bind(models),
+		completeSimple: () => Promise.resolve(reply(text)),
+	});
+	const found = await reviewer({ sha: "b", diff: "", previous: [] }, context);
+	const diff = readDiff([{ filename: "src/a.ts", status: "added", patch: "@@ -0,0 +1,1 @@\n+x" }], 100);
+	expect(settleFindings(found, diff, [], "b")).toStrictEqual([
+		{ ...design, since: "b" },
+		{ ...line, since: "b" },
+	]);
 });

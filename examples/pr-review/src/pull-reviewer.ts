@@ -7,18 +7,25 @@ import type { HostFinding } from "./host-net.ts";
 import { completeJson, opusOf } from "./model.ts";
 import type { ModelAccess } from "./model.ts";
 
+/**
+ * The findings that the model returns. Each object is open: a field more, such as the `since` of a previous finding
+ * echoed back, must not fault the review. `settle` copies only the declared fields.
+ */
 const ModelFindings = arr(
 	union([
-		obj({
-			id: str(),
-			kind: lit("line"),
-			note: str(),
-			path: str(),
-			startLine: int({ minimum: 1 }),
-			line: int({ minimum: 1 }),
-			suggestion: str(),
-		}),
-		obj({ id: str(), kind: lit("design"), note: str() }),
+		obj(
+			{
+				id: str(),
+				kind: lit("line"),
+				note: str(),
+				path: str(),
+				startLine: int({ minimum: 1 }),
+				line: int({ minimum: 1 }),
+				suggestion: str(),
+			},
+			{ open: true },
+		),
+		obj({ id: str(), kind: lit("design"), note: str() }, { open: true }),
 	]),
 );
 type ModelFinding = Static<typeof ModelFindings>[number];
