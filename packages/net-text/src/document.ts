@@ -7,15 +7,20 @@ export type Name = { readonly text: string; readonly span: Span };
 /** A JSON value in the source. `()` is Jensen's unit value; it is the token `null`. */
 export type Literal = { readonly token: Token; readonly span: Span };
 
+/** A CEL expression: the text between the backticks, and the span of the text with its backticks. */
+export type Expression = { readonly source: string; readonly span: Span };
+
 /**
- * One part of an arc's inscription or of a marking: `count` equal tokens. The value is a variable of the transition
- * or a literal token. `2 * x` is Jensen's ``2`x``, and a list `2 * x, y` is the multiset ``2`x ++ 1`y``.
+ * One part of an arc's inscription or of a marking: `count` equal tokens. The value is a variable of the transition,
+ * a literal token, or a CEL expression that computes a token from the variables. `2 * x` is Jensen's ``2`x``, and a
+ * list `2 * x, y` is the multiset ``2`x ++ 1`y``.
  */
 export type Term = {
 	readonly count: number;
 	readonly value:
 		| { readonly kind: "variable"; readonly name: string }
-		| { readonly kind: "token"; readonly token: Token };
+		| { readonly kind: "token"; readonly token: Token }
+		| { readonly kind: "expression"; readonly expression: Expression };
 	readonly span: Span;
 };
 
@@ -42,6 +47,7 @@ export type Statement =
 	  }
 	| { readonly kind: "marking"; readonly place: Name; readonly tokens: readonly Term[]; readonly span: Span }
 	| { readonly kind: "final"; readonly alternatives: readonly (readonly Name[])[]; readonly span: Span }
+	| { readonly kind: "guard"; readonly transition: Name; readonly expression: Expression; readonly span: Span }
 	| {
 			readonly kind: "invariant";
 			readonly name: string;

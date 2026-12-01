@@ -2,7 +2,17 @@ import type { Result, Token } from "@petrus/petri-net";
 import { err, ok } from "@petrus/petri-net";
 import type { Diagnostic, Span } from "./diagnostic.ts";
 import { error, join } from "./diagnostic.ts";
-import type { ChainArc, ChainNode, Literal, Name, NetDocument, Statement, Term, WeightedPlace } from "./document.ts";
+import type {
+	ChainArc,
+	ChainNode,
+	Expression,
+	Literal,
+	Name,
+	NetDocument,
+	Statement,
+	Term,
+	WeightedPlace,
+} from "./document.ts";
 import type { Lexeme, LexemeKind } from "./lexer.ts";
 import { lex } from "./lexer.ts";
 
@@ -46,6 +56,7 @@ const keywords = new Map<string, (cursor: Cursor, start: Span) => Statement>([
 	["marking", markingStatement],
 	["final", finalStatement],
 	["invariant", invariantStatement],
+	["guard", guardStatement],
 ]);
 
 function statement(cursor: Cursor): Statement {
@@ -90,6 +101,19 @@ function markingStatement(cursor: Cursor, start: Span): Statement {
 	expect(cursor, "<-", "`<-` and the tokens of the place");
 	const tokens = terms(cursor);
 	return { kind: "marking", place, tokens, span: spanFrom(cursor, start) };
+}
+
+function guardStatement(cursor: Cursor, start: Span): Statement {
+	expect(cursor, "[", "`[` and the name of a transition");
+	const transition = word(cursor, "the name of the transition");
+	expect(cursor, "]", "`]`");
+	const expression = expressionOf(take(cursor, "cel", "a CEL expression in backticks"));
+	return { kind: "guard", transition, expression, span: spanFrom(cursor, start) };
+}
+
+/** The expression of a `cel` lexeme: its text without the backticks. */
+function expressionOf({ text, span }: Lexeme): Expression {
+	return { source: text.slice(1, -1), span };
 }
 
 function finalStatement(cursor: Cursor, start: Span): Statement {
@@ -157,7 +181,7 @@ function node(cursor: Cursor): ChainNode {
 	if (!isAt(cursor, "(")) {
 		fail(
 			cursor,
-			"a statement (net, colour, place, marking, final or invariant), a place (name) or a transition [name]",
+			"a statement (net, colour, place, marking, final, invariant or guard), a place (name) or a transition [name]",
 		);
 	}
 	return { kind: "place", name: placeName(cursor) };
@@ -197,10 +221,19 @@ function term(cursor: Cursor): Term {
 }
 
 function termValue(cursor: Cursor): Term["value"] {
-	const variable = peek(cursor);
-	if (variable?.kind === "word" && !wordTokens.has(variable.text)) {
+	const next = peek(cursor);
+	if (next?.kind === "cel") {
 		cursor.index += 1;
-		return { kind: "variable", name: variable.text };
+		return { kind: "expression", expression: expressionOf(next) };
+	}
+	return variableOrToken(cursor);
+}
+
+function variableOrToken(cursor: Cursor): Term["value"] {
+	const next = peek(cursor);
+	if (next?.kind === "word" && !wordTokens.has(next.text)) {
+		cursor.index += 1;
+		return { kind: "variable", name: next.text };
 	}
 	return { kind: "token", token: literal(cursor).token };
 }

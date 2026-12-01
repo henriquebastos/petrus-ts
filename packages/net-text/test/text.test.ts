@@ -250,7 +250,7 @@ describe("examples", () => {
 			"marking initial (p) <- (",
 		].join("\n");
 		expect(parseNet(source).diagnostics.map((diagnostic) => formatDiagnostic("f.pnet", diagnostic))).toStrictEqual([
-			"f.pnet:1:1: error[PT103]: expected a statement (net, colour, place, marking, final or invariant), a place (name) or a transition [name], found `foo`",
+			"f.pnet:1:1: error[PT103]: expected a statement (net, colour, place, marking, final, invariant or guard), a place (name) or a transition [name], found `foo`",
 			"f.pnet:2:8: error[PT103]: expected the name of the colour set, found `=`",
 			'f.pnet:3:10: error[PT103]: expected `=` and the tokens of the colour set, found `"a"`',
 			"f.pnet:4:12: error[PT103]: expected the name of a colour set, found `1`",
@@ -332,11 +332,17 @@ const tokenArbitrary: fc.Arbitrary<Token> = fc.oneof(
 	fc.boolean(),
 	fc.constant(null),
 );
+/** Any text without a backtick or a line end: the text of an expression need not be valid CEL to round-trip. */
+const expressionArbitrary = fc
+	.string({ unit: "binary" })
+	.filter((source) => !/[`\n]/.test(source))
+	.map((source) => ({ source, span: nowhere }));
 const termArbitrary: fc.Arbitrary<Term> = fc.record({
 	count: fc.oneof(fc.integer({ min: 1, max: 4 }), fc.constant(10_000)),
 	value: fc.oneof(
 		variableArbitrary.map((name) => ({ kind: "variable" as const, name })),
 		tokenArbitrary.map((token) => ({ kind: "token" as const, token })),
+		expressionArbitrary.map((expression) => ({ kind: "expression" as const, expression })),
 	),
 	span: fc.constant(nowhere),
 });
@@ -386,6 +392,12 @@ const statementArbitrary: fc.Arbitrary<Statement> = fc.oneof(
 	fc.record({
 		kind: fc.constant("final"),
 		alternatives: fc.array(placeNames, { minLength: 1, maxLength: 3 }),
+		span: fc.constant(nowhere),
+	}),
+	fc.record({
+		kind: fc.constant("guard"),
+		transition: nameArbitrary,
+		expression: expressionArbitrary,
 		span: fc.constant(nowhere),
 	}),
 	fc.record({
@@ -492,6 +504,108 @@ function position(source: string, offset: number): { readonly line: number; read
 	const before = source.slice(0, offset).split("\n");
 	return { line: before.length, column: (before.at(-1)?.length ?? 0) + 1 };
 }
+
+const counter = `colour N = 0 | 1 | 2 | 3
+place (count): N
+place (done): N
+(count) -n-> [inc] -\`n + 1\`-> (count)
+guard [inc] \`n < 3\`
+(count) -n-> [stop] -n, \`n - 3\`-> (done)
+guard [stop] \`n == 3\`
+marking initial (count) <- 0
+`;
+
+describe("expressions", () => {
+	test("a guard and an output expression in CEL lower to closures that the net fires", () => {
+		const { net, initial } = lowered(counter);
+		expect(enabledElements(net, initial).map(({ transition, binding }) => [transition, binding])).toStrictEqual([
+			["inc", { n: 0 }],
+		]);
+		const three = fireNamed(net, "inc", { n: 2 }, { [placeId("count")]: [2] });
+		expect(three).toStrictEqual({ count: [3] });
+		expect(enabledElements(net, three).map(({ transition }) => transition)).toStrictEqual(["stop"]);
+		expect(fireNamed(net, "stop", { n: 3 }, three)).toStrictEqual({ done: [3, 0] });
+		expect(printNet(parseNet(counter).document)).toBe(counter);
+	});
+
+	test("an expression that fails, or gives a wrong value, for one binding is an error at the expression", () => {
+		const source = [
+			"colour N = 0 | 1 | 2 | 3",
+			"place (count): N",
+			"(count) -n-> [inc] -`n + 1`-> (count)",
+			"guard [bad] `n`",
+			"(count) -n-> [div] -`n / 0`-> (count)",
+			"(count) -n-> [bad] -`n +`-> (count)",
+			"(count) -n-> [other] -`m`-> (count)",
+			"(count) -`n`-> [in] -> (unit)",
+			"marking initial (count) <- `0`",
+			"guard [nowhere] `true`",
+			"guard [bad] `true`",
+			'(count) -n-> [time] -`timestamp("2020-01-01T00:00:00Z")`-> (count)',
+		].join("\n");
+		expect(errors(source)).toStrictEqual([
+			"f.pnet:3:21: error[PT211]: the expression gives 4 for n = 3; it is not in N, the colour set of place count",
+			"f.pnet:4:13: error[PT211]: the expression gives 0 for n = 0; a guard gives true or false",
+			"f.pnet:5:21: error[PT211]: the expression fails for n = 0: division by zero",
+			"f.pnet:6:25: error[PT210]: the expression is not valid: Unexpected token: EOF",
+			"f.pnet:7:24: error[PT210]: the expression is not valid: Unknown variable: m",
+			"f.pnet:8:10: error[PT213]: an input arc takes tokens or binds variables; an expression computes a token only on an output arc or in a guard",
+			"f.pnet:9:28: error[PT213]: a marking holds tokens; an expression computes a token only on an output arc or in a guard",
+			"f.pnet:10:8: error[PT208]: transition nowhere is not in the net",
+			"f.pnet:11:1: error[PT201]: transition bad has a second guard",
+			"f.pnet:12:23: error[PT210]: the expression is not valid: timestamp is not allowed in a net; use all, exists, exists_one, map, filter, has, size, contains, startsWith, endsWith, int, double, string, bool",
+		]);
+	});
+
+	test("an expression with more bindings than lowering checks is an error; one outside the colour sets throws", () => {
+		const values = Array.from({ length: 101 }, (_value, index) => String(index)).join(" | ");
+		expect(errors(`colour B = ${values}\nplace (p): B\n(p) -a, b-> [t]\nguard [t] \`a < b\`\n`)).toStrictEqual([
+			"f.pnet:4:11: error[PT212]: the expression reads 10201 bindings, more than the 10000 that lowering checks",
+		]);
+		const [inc] = lowered(counter).net.transitions;
+		expect(() => inc?.guard({ n: "x" })).toThrow('the expression `n < 3` fails for n = "x": no such overload');
+	});
+
+	test("reads a guard line and an expression in backticks, and reports a missing backtick once", () => {
+		const { diagnostics } = parseNet("guard t `x`\nguard [t] x\n(p) -`x + 1-> [t]\nguard [1] `x`\nguard [t x\n");
+		expect(diagnostics.map((diagnostic) => formatDiagnostic("f.pnet", diagnostic))).toStrictEqual([
+			"f.pnet:1:7: error[PT103]: expected `[` and the name of a transition, found `t`",
+			"f.pnet:2:11: error[PT103]: expected a CEL expression in backticks, found `x`",
+			"f.pnet:3:6: error[PT101]: an expression has no closing backtick on its line",
+			"f.pnet:4:8: error[PT103]: expected the name of the transition, found `1`",
+			"f.pnet:5:10: error[PT103]: expected `]`, found `x`",
+		]);
+		expect(diagnostics[2]?.span).toStrictEqual({ start: 29, end: 41, line: 3, column: 6 });
+	});
+
+	test("an error inside an expression points at its text; a message names each variable of the binding", () => {
+		const result = readNet(
+			"colour N = 0 | 1\nplace (p): N\n(p) -n-> [t] -`n + m`-> (p)\n(p) -a, b-> [u] -`a / b`-> (p)\n(r) -> [v] -`1 / 0`-> (r)\n",
+		);
+		expect(result.ok ? [] : result.error.map(({ message, span }) => ({ message, span }))).toStrictEqual([
+			{
+				message: "the expression is not valid: Unknown variable: m",
+				span: { start: 49, end: 50, line: 3, column: 20 },
+			},
+			{
+				message: "the expression fails for a = 0, b = 0: division by zero",
+				span: { start: 75, end: 82, line: 4, column: 18 },
+			},
+			{ message: "the expression fails: division by zero", span: { start: 101, end: 108, line: 5, column: 13 } },
+		]);
+	});
+
+	test("a variable of UNIT holds (); one of an unknown colour set gives no binding to check; 10000 bindings pass", () => {
+		expect(errors("(p) -u-> [t] -`u == null ? 1 : 2`-> (p)\n")).toStrictEqual([
+			"f.pnet:1:15: error[PT211]: the expression gives 1 for u = (); it is not in UNIT, the colour set of place p",
+		]);
+		expect(errors("place (q): Nope\n(q) -x-> [t] -`x + 1`-> (q)\n")).toStrictEqual([
+			"f.pnet:1:12: error[PT202]: colour set Nope is not declared",
+		]);
+		const values = Array.from({ length: 100 }, (_value, index) => String(index)).join(" | ");
+		expect(errors(`colour B = ${values}\nplace (p): B\n(p) -a, b-> [t]\nguard [t] \`a < b\`\n`)).toStrictEqual([]);
+	});
+});
 
 describe("properties", () => {
 	test.prop([fc.array(statementArbitrary, { maxLength: 8 })])(

@@ -82,9 +82,21 @@ module.exports = {
 		{
 			name: "net-language-is-pure",
 			severity: "error",
-			comment: "The net language and its proofs import no Node builtin and no npm package, like petri-net.",
+			comment:
+				"The net language and its proofs import no Node builtin and no npm package, like petri-net. " +
+				"The one exception is CEL in net-text: it is pure and has no dependencies (packages/net-text/README.md).",
 			from: { path: "^packages/(net-analysis|net-text|net-check)/src/" },
-			to: { dependencyTypes: ["core", "npm", "npm-dev", "npm-optional", "npm-peer", "npm-no-pkg", "npm-unknown"] },
+			to: {
+				dependencyTypes: ["core", "npm", "npm-dev", "npm-optional", "npm-peer", "npm-no-pkg", "npm-unknown"],
+				pathNot: "^node_modules/[.]pnpm/@marcbachmann[+]cel-js@[^/]+/node_modules/@marcbachmann/cel-js/",
+			},
+		},
+		{
+			name: "only-net-text-reads-cel",
+			severity: "error",
+			comment: "CEL is the expression language of the text format; other packages get closures from net-text.",
+			from: { pathNot: "^packages/net-text/" },
+			to: { path: "@marcbachmann/cel-js/" },
 		},
 		{
 			name: "petri-net-is-pure",

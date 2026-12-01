@@ -12,6 +12,9 @@ import { parseJson } from "./json.ts";
 
 type Budget = { readonly maxFiles: number; readonly forbid: readonly RegExp[] };
 
+/** Any npm package but cel-js, the pure expression language of net-text. */
+const notCel = /^node_modules\/(?!\.pnpm\/@marcbachmann\+cel-js@[^/]+\/node_modules\/@marcbachmann\/cel-js\/)/;
+
 /** Budgets are the current graph sizes. Raise one on purpose, in the same change that grows the graph. */
 const budgets: Readonly<Record<string, Budget>> = {
 	"packages/petri-net/src/index.ts": {
@@ -25,14 +28,15 @@ const budgets: Readonly<Record<string, Budget>> = {
 		forbid: [/^node:/, /node_modules\//, /^packages\/(?!(petri-net|net-analysis)\/)/],
 	},
 	// The petri-net root, and the lexer, parser, document, lowering, printer, reader and diagnostics.
+	// CEL and the lowering of expressions add two modules; cel-js is the one npm package (its root counts as a file).
 	"packages/net-text/src/index.ts": {
-		maxFiles: 23,
-		forbid: [/^node:/, /node_modules\//, /^packages\/(?!(petri-net|net-text)\/)/],
+		maxFiles: 25,
+		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-text)\/)/],
 	},
 	// The roots of petri-net, net-analysis and net-text, the check, the command and the counterexample lines.
 	"packages/net-check/src/index.ts": {
-		maxFiles: 33,
-		forbid: [/^node:/, /node_modules\//, /^packages\/(?!(petri-net|net-analysis|net-text|net-check)\/)/],
+		maxFiles: 35,
+		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-analysis|net-text|net-check)\/)/],
 	},
 	// Native coordination replaces operation-run; execution and the pure adapter add two value modules.
 	"packages/runtime/src/index.ts": { maxFiles: 30, forbid: [/^node:/] },

@@ -21,6 +21,7 @@ const printers: { readonly [K in Kind]: (statement: StatementOf<K>) => string } 
 	final: ({ alternatives }) => `final ${alternatives.map((names) => names.map(place).join(" + ")).join(", ")}`,
 	invariant: ({ name, sum: weighted, constant }) =>
 		`invariant ${JSON.stringify(name)} ${sum(weighted)} = ${String(constant)}`,
+	guard: ({ transition, expression }) => `guard [${transition.text}] \`${expression.source}\``,
 };
 
 function printStatement<K extends Kind>(statement: StatementOf<K>): string {
@@ -51,10 +52,21 @@ function place(name: Name): string {
 function terms(list: readonly Term[]): string {
 	return list
 		.map(({ count, value }) => {
-			const text = value.kind === "variable" ? value.name : tokenText(value.token);
+			const text = valueText(value);
 			return count === 1 ? text : `${String(count)} * ${text}`;
 		})
 		.join(", ");
+}
+
+function valueText(value: Term["value"]): string {
+	switch (value.kind) {
+		case "variable":
+			return value.name;
+		case "token":
+			return tokenText(value.token);
+		case "expression":
+			return `\`${value.expression.source}\``;
+	}
 }
 
 /** `(a) + 2 (b) - (c)`: a weight of 1 is not written, and a negative weight is a `-` and its size. */

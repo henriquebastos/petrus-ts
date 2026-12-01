@@ -163,6 +163,29 @@ describe("examples", () => {
 		expect(markingLines({ [placeId("p")]: [] })).toStrictEqual(["marking after the path: every place is empty"]);
 	});
 
+	test("checks a net whose guards and output expressions are CEL, and finds the transition a guard kills", () => {
+		const counter = [
+			"colour N = 0 | 1 | 2 | 3",
+			"place (count): N",
+			"place (done): N",
+			"(count) -n-> [inc] -`n + 1`-> (count)",
+			"guard [inc] `n < 3`",
+			"(count) -n-> [stop] -n-> (done)",
+			"guard [stop] `n == 3`",
+			"(count) -n-> [skip] -n-> (done)",
+			"guard [skip] `n > 3`",
+			"marking initial (count) <- 0",
+			"final (done)",
+			'invariant "one counter" (count) + (done) = 1',
+		].join("\n");
+		expect(lines(checkNet(counter, limits)).filter((line) => !line.startsWith("  "))).toStrictEqual([
+			"f.pnet:1:1: note[PA301]: the net is bounded",
+			"f.pnet:11:1: note[PA302]: the net stops only in a final marking",
+			"f.pnet:8:15: error[PA303]: transition skip is dead: no reachable marking enables it",
+			'f.pnet:12:1: note[PA304]: invariant "one counter" holds in every reachable marking',
+		]);
+	});
+
 	test("a file with errors gives only the errors of its text and fails", () => {
 		const report = checkNet("(p) -x-> [t]\nplace (q) C\n", limits);
 		expect(report).toStrictEqual({

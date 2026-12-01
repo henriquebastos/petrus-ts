@@ -1,8 +1,11 @@
 import type { Diagnostic, Span } from "./diagnostic.ts";
 import { error } from "./diagnostic.ts";
 
-/** The kinds of lexemes that a statement holds. Spaces, comments and line ends separate them. */
-export type LexemeKind = "word" | "string" | "number" | "symbol";
+/**
+ * The kinds of lexemes that a statement holds. Spaces, comments and line ends separate them. A `cel` lexeme is a
+ * CEL expression in backticks, on one line.
+ */
+export type LexemeKind = "word" | "string" | "number" | "symbol" | "cel";
 
 /** One word, literal or symbol of the source, at its span. */
 export type Lexeme = { readonly kind: LexemeKind; readonly text: string; readonly span: Span };
@@ -13,11 +16,23 @@ export type Lines = { readonly lines: readonly (readonly Lexeme[])[]; readonly d
 // The alternatives are tried in this order at each offset; `bad` takes one code point that nothing else takes, even
 // a line separator, so the sticky search never stops early. A byte order mark is a space.
 const lexemePattern =
-	/(?<space>[ \t\r\uFEFF])|(?<comment>\/\/[^\n]*)|(?<newline>\n)|(?<string>"(?:[^"\\\n]|\\.)*")|(?<open>"[^\n]*)|(?<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?<word>[A-Za-z_][A-Za-z0-9_]*)|(?<symbol>->|<-|[()[\],*+=|:-])|(?<bad>[^])/guy;
+	/(?<space>[ \t\r\uFEFF])|(?<comment>\/\/[^\n]*)|(?<newline>\n)|(?<string>"(?:[^"\\\n]|\\.)*")|(?<open>"[^\n]*)|(?<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?<word>[A-Za-z_][A-Za-z0-9_]*)|(?<symbol>->|<-|[()[\],*+=|:-])|(?<cel>`[^`\n]*`)|(?<openCel>`[^\n]*)|(?<bad>[^])/guy;
 
-type Kind = LexemeKind | "space" | "comment" | "newline" | "open" | "bad";
+type Kind = LexemeKind | "space" | "comment" | "newline" | "open" | "openCel" | "bad";
 
-const kinds: readonly Kind[] = ["space", "comment", "newline", "string", "open", "number", "word", "symbol", "bad"];
+const kinds: readonly Kind[] = [
+	"space",
+	"comment",
+	"newline",
+	"string",
+	"open",
+	"number",
+	"word",
+	"symbol",
+	"cel",
+	"openCel",
+	"bad",
+];
 
 type Reading = {
 	readonly lines: Lexeme[][];
@@ -75,9 +90,12 @@ function spoil(
 
 const problems: Partial<Record<Kind, { readonly code: string; readonly message: (text: string) => string }>> = {
 	open: { code: "PT101", message: () => "a string has no closing quote on its line" },
+	openCel: { code: "PT101", message: () => "an expression has no closing backtick on its line" },
 	bad: { code: "PT102", message: (text) => `the character ${JSON.stringify(text)} has no meaning here` },
 };
 
+const lexemeKinds: ReadonlySet<Kind> = new Set<LexemeKind>(["word", "string", "number", "symbol", "cel"]);
+
 function isLexeme(kind: Kind): kind is LexemeKind {
-	return kind === "word" || kind === "string" || kind === "number" || kind === "symbol";
+	return lexemeKinds.has(kind);
 }

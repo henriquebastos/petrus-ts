@@ -1,6 +1,16 @@
 export type { Diagnostic, Severity, Span } from "./diagnostic.ts";
 export { formatDiagnostic } from "./diagnostic.ts";
-export type { ChainArc, ChainNode, Literal, Name, NetDocument, Statement, Term, WeightedPlace } from "./document.ts";
+export type {
+	ChainArc,
+	ChainNode,
+	Expression,
+	Literal,
+	Name,
+	NetDocument,
+	Statement,
+	Term,
+	WeightedPlace,
+} from "./document.ts";
 export type { DeclaredInvariant, LoweredNet, NetSources } from "./lower.ts";
 export { lowerNet } from "./lower.ts";
 export type { ParsedNet } from "./parse.ts";

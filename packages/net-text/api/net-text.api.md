@@ -41,6 +41,12 @@ export type Diagnostic = {
 };
 
 // @public
+export type Expression = {
+    readonly source: string;
+    readonly span: Span;
+};
+
+// @public
 export function formatDiagnostic(file: string, diagnostic: Diagnostic): string;
 
 // @public
@@ -138,6 +144,11 @@ export type Statement = {
     readonly alternatives: readonly (readonly Name[])[];
     readonly span: Span;
 } | {
+    readonly kind: "guard";
+    readonly transition: Name;
+    readonly expression: Expression;
+    readonly span: Span;
+} | {
     readonly kind: "invariant";
     readonly name: string;
     readonly sum: readonly WeightedPlace[];
@@ -154,6 +165,9 @@ export type Term = {
     } | {
         readonly kind: "token";
         readonly token: Token;
+    } | {
+        readonly kind: "expression";
+        readonly expression: Expression;
     };
     readonly span: Span;
 };

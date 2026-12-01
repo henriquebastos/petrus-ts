@@ -15,7 +15,9 @@ import type {
 import { err, ok, placeId, tokenKey, transitionId } from "@petrus/petri-net";
 import type { Diagnostic, Span } from "./diagnostic.ts";
 import { error } from "./diagnostic.ts";
-import type { ChainArc, ChainNode, Name, NetDocument, Statement, Term, WeightedPlace } from "./document.ts";
+import type { ChainArc, ChainNode, Expression, Name, NetDocument, Statement, Term, WeightedPlace } from "./document.ts";
+import type { Condition, Lowered, LoweredExpression, ResultCheck, VariableValues } from "./expressions.ts";
+import { always, lowerExpression } from "./expressions.ts";
 import { tokenText } from "./token-text.ts";
 
 /** A place invariant of the file: the sum of each weight times the tokens on its place is `constant`. */
@@ -70,11 +72,20 @@ type PlaceEntry = { readonly place: Place; readonly span: Span };
 
 type ArcDraft = { readonly place: Place; readonly inscription: readonly Term[]; readonly span: Span };
 
-type TransitionDraft = { readonly name: Name; readonly inputs: ArcDraft[]; readonly outputs: ArcDraft[] };
+type GuardStatement = Extract<Statement, { kind: "guard" }>;
+
+type TransitionDraft = {
+	readonly name: Name;
+	readonly inputs: ArcDraft[];
+	readonly outputs: ArcDraft[];
+	guard: GuardStatement | undefined;
+};
 
 type Lowering = {
 	readonly problems: Diagnostic[];
 	readonly colours: Map<string, ColourSet>;
+	/** The values of each colour set, so lowering can evaluate each expression for each binding. */
+	readonly values: Map<ColourSet, readonly Token[]>;
 	readonly places: Map<string, PlaceEntry>;
 	readonly transitions: Map<string, TransitionDraft>;
 };
@@ -82,12 +93,13 @@ type Lowering = {
 /**
  * Builds the net of a parsed file, or lists every error in it. One colour set object stands for each declaration,
  * because `netProblems` compares colour sets by identity. Each variable gets the colour set of the places it takes
- * from; all of them must agree. The net has no guards: each binding of tokens on the input places is a binding.
+ * from; all of them must agree. A guard and an expression on an output arc are CEL, checked for each binding.
  */
 export function lowerNet(document: NetDocument): Result<LoweredNet, readonly Diagnostic[]> {
 	const lowering: Lowering = {
 		problems: [],
 		colours: new Map([["UNIT", unit]]),
+		values: new Map([[unit, [null]]]),
 		places: new Map(),
 		transitions: new Map(),
 	};
@@ -101,6 +113,7 @@ export function lowerNet(document: NetDocument): Result<LoweredNet, readonly Dia
 	for (const { nodes, arcs } of chains) {
 		connectChain(lowering, nodes, arcs);
 	}
+	declareGuards(lowering, statementsOf(document, "guard"));
 	const transitions = [...lowering.transitions.values()].map((draft) => lowerTransition(lowering, draft));
 	const lowered: LoweredNet = {
 		name: nameOf(header),
@@ -150,7 +163,12 @@ function declareColours(lowering: Lowering, statements: readonly Extract<Stateme
 			lowering.problems.push(error("PT201", `colour set ${name.text} ${twice}`, name.span));
 		}
 		const keys = new Set(values.map(({ token }) => tokenKey(token)));
-		lowering.colours.set(name.text, { name: name.text, contains: (token) => keys.has(tokenKey(token)) });
+		const colourSet: ColourSet = { name: name.text, contains: (token) => keys.has(tokenKey(token)) };
+		lowering.colours.set(name.text, colourSet);
+		lowering.values.set(
+			colourSet,
+			values.map(({ token }) => token),
+		);
 	}
 }
 
@@ -189,7 +207,7 @@ function declareUnitPlace(lowering: Lowering, name: Name): void {
 
 function declareTransition(lowering: Lowering, name: Name): void {
 	if (!lowering.transitions.has(name.text)) {
-		lowering.transitions.set(name.text, { name, inputs: [], outputs: [] });
+		lowering.transitions.set(name.text, { name, inputs: [], outputs: [], guard: undefined });
 	}
 }
 
@@ -229,21 +247,85 @@ function unitTerm(span: Span): Term {
 	return { count: 1, value: { kind: "token", token: null }, span };
 }
 
+function declareGuards(lowering: Lowering, statements: readonly GuardStatement[]): void {
+	for (const statement of statements) {
+		const { text, span } = statement.transition;
+		const draft = lowering.transitions.get(text);
+		if (draft === undefined) {
+			lowering.problems.push(error("PT208", `transition ${text} is not in the net`, span));
+		} else if (draft.guard === undefined) {
+			draft.guard = statement;
+		} else {
+			lowering.problems.push(error("PT201", `transition ${text} has a second guard`, statement.span));
+		}
+	}
+}
+
 function lowerTransition(lowering: Lowering, draft: TransitionDraft): Transition {
 	const variables = inputVariables(lowering, draft.inputs);
 	for (const arc of [...draft.inputs, ...draft.outputs]) {
 		checkTokens(lowering, arc.place, arc.inscription);
 	}
+	for (const arc of draft.inputs) {
+		refuseExpressions(lowering, arc.inscription, "an input arc takes tokens or binds variables");
+	}
 	for (const arc of draft.outputs) {
 		checkOutputVariables(lowering, draft.name.text, variables, arc);
 	}
+	const values: VariableValues = new Map(
+		[...variables].map(([name, colourSet]) => [name, lowering.values.get(colourSet) ?? []]),
+	);
+	const condition = lowerGuard(lowering, draft.guard, values);
 	return {
 		id: transitionId(draft.name.text),
 		variables: Object.fromEntries(variables),
-		guard: () => true,
+		guard: condition.holds,
 		inputs: draft.inputs.flatMap(inputArcs),
-		outputs: draft.outputs.map(outputArc),
+		outputs: draft.outputs.map((arc) => outputArc(lowering, arc, { values, condition })),
 	};
+}
+
+/**
+ * A guard is true or false for each binding; a transition without one has `() => true`. The output expressions are
+ * checked only for the bindings of a true guard, and not at all when the guard has an error.
+ */
+function lowerGuard(lowering: Lowering, statement: GuardStatement | undefined, values: VariableValues): Condition {
+	if (statement === undefined) {
+		return always;
+	}
+	const guard = lowered(lowering, statement.expression, {
+		values,
+		condition: always,
+		check: (token) => (typeof token === "boolean" ? undefined : "a guard gives true or false"),
+	});
+	return { variables: guard.variables, holds: (binding) => guard.evaluate(binding) === true };
+}
+
+type ExpressionContext = {
+	readonly values: VariableValues;
+	readonly condition: Condition;
+	readonly check: ResultCheck;
+};
+
+/** Records the problem of an expression and returns a stand-in that holds for no binding: the net has an error. */
+function lowered(lowering: Lowering, expression: Expression, context: ExpressionContext): Lowered {
+	const result = lowerExpression(expression, context.values, context.check, context.condition);
+	if (result.ok) {
+		return result.value;
+	}
+	lowering.problems.push(result.error);
+	// Stryker disable next-line ArrayDeclaration: a stand-in guard holds for no binding, so its variables do not matter
+	return { variables: [], evaluate: () => null };
+}
+
+function refuseExpressions(lowering: Lowering, terms: readonly Term[], where: string): void {
+	for (const { value, span } of terms) {
+		if (value.kind === "expression") {
+			lowering.problems.push(
+				error("PT213", `${where}; an expression computes a token only on an output arc or in a guard`, span),
+			);
+		}
+	}
 }
 
 /** The colour set of each variable on an input arc: the colour set of the places it takes from. */
@@ -331,20 +413,40 @@ function inputArcs({ place, inscription }: ArcDraft): readonly InputArc[] {
 	];
 }
 
-function outputArc({ place, inscription }: ArcDraft): OutputArc {
+function outputArc(
+	lowering: Lowering,
+	{ place, inscription }: ArcDraft,
+	context: Omit<ExpressionContext, "check">,
+): OutputArc {
+	const check: ResultCheck = (token) =>
+		place.colourSet.contains(token)
+			? undefined
+			: `it is not in ${place.colourSet.name}, the colour set of place ${place.id}`;
+	const producers = inscription.map((term) => ({
+		count: term.count,
+		produce: producer(lowering, term, { ...context, check }),
+	}));
 	return {
 		place,
-		expression: (binding) => inscription.flatMap((term) => repeat(termValue(term, binding), term.count)),
+		expression: (binding) => producers.flatMap(({ count, produce }) => repeat(produce(binding), count)),
 	};
 }
 
-function termValue({ value }: Term, binding: Binding): Token {
-	if (value.kind === "token") {
-		return value.token;
+function producer(lowering: Lowering, { value }: Term, context: ExpressionContext): LoweredExpression {
+	switch (value.kind) {
+		case "token":
+			return () => value.token;
+		case "variable":
+			return (binding) => boundValue(value.name, binding);
+		case "expression":
+			return lowered(lowering, value.expression, context).evaluate;
 	}
-	const bound = binding[value.name];
+}
+
+function boundValue(name: string, binding: Binding): Token {
+	const bound = binding[name];
 	if (bound === undefined) {
-		throw new Error(`variable ${value.name} has no value, though lowering checked that an input arc binds it`);
+		throw new Error(`variable ${name} has no value, though lowering checked that an input arc binds it`);
 	}
 	return bound;
 }
@@ -362,6 +464,7 @@ function lowerMarking(lowering: Lowering, statements: readonly Extract<Statement
 	for (const { place: name, tokens } of statements) {
 		const place = knownPlace(lowering, name);
 		markingVariables(lowering, tokens);
+		refuseExpressions(lowering, tokens, "a marking holds tokens");
 		if (place !== undefined) {
 			checkTokens(lowering, place, tokens);
 			marking.set(place.id, [...(marking.get(place.id) ?? []), ...literalTokens(tokens)]);
