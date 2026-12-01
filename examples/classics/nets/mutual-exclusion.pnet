@@ -1,0 +1,22 @@
+// Mutual exclusion (Dijkstra, EWD 123), the net of src/mutual-exclusion.ts as one closed net: the handler
+// transition critical is a start transition, a busy place and an end transition, as the runtime expands it.
+net mutual_exclusion "Mutual exclusion"
+
+colour Process = "p1" | "p2" | "p3"
+colour Lock = "lock"
+
+place (waiting): Process
+place (mutex): Lock
+place (critical_busy): Process
+place (finished): Process
+
+(waiting) -process-> [critical] -process-> (critical_busy) -process-> [critical_left] -process-> (finished)
+(mutex) -lock-> [critical]
+[critical_left] -"lock"-> (mutex)
+
+marking initial (waiting) <- "p1", "p2", "p3"
+marking initial (mutex) <- "lock"
+
+final (finished)
+invariant "one holder" (mutex) + (critical_busy) = 1
+invariant "each process in one stage" (waiting) + (critical_busy) + (finished) = 3

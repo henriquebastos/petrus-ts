@@ -1,0 +1,21 @@
+// A scenario of nets/mutual-exclusion.pnet: the lock passes from one process to the next, and the net stops when
+// all three processes have finished. Run it with: pnpm net-play examples/classics/nets/mutual-exclusion.play
+play takes_turns "The lock passes from one process to the next"
+net "mutual-exclusion.pnet"
+
+fire [critical] process = "p2"
+expect (critical_busy) == "p2"
+expect (mutex) empty
+expect not enabled [critical]
+
+fire [critical_left]
+expect (mutex) == "lock"
+expect (finished) == "p2"
+
+fire [critical] process = "p1"
+fire [critical_left]
+fire [critical] process = "p3"
+fire [critical_left]
+expect (finished) == "p1", "p2", "p3"
+expect (mutex) count 1
+expect quiescent

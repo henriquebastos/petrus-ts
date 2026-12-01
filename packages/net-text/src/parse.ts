@@ -1,0 +1,169 @@
+import type { Diagnostic, Span } from "./diagnostic.ts";
+import type { ChainArc, ChainNode, Name, NetDocument, Statement, WeightedPlace } from "./document.ts";
+import type { LineReader } from "./reader.ts";
+import {
+	acceptSymbol,
+	expectSymbol,
+	expressionOf,
+	failExpecting,
+	hereSpan,
+	isAtSymbol,
+	peek,
+	readInteger,
+	readLines,
+	readLiteral,
+	readMinus,
+	readPlace,
+	readString,
+	readTerms,
+	readTransition,
+	readWord,
+	spanSince,
+	take,
+} from "./reader.ts";
+
+/** A parsed document and the errors of the lines it could not read. Such a line is not in the document. */
+export type ParsedNet = { readonly document: NetDocument; readonly diagnostics: readonly Diagnostic[] };
+
+/**
+ * Reads a net file. Each line holds one statement; `//` starts a comment. A line with an error gives one error, at
+ * the first lexeme the parser did not expect, and the parser goes on with the next line.
+ */
+export function parseNet(source: string): ParsedNet {
+	const { values, diagnostics } = readLines(source, statement);
+	return { document: { statements: values }, diagnostics };
+}
+
+const keywords = new Map<string, (reader: LineReader, start: Span) => Statement>([
+	["net", netStatement],
+	["colour", colourStatement],
+	["place", placeStatement],
+	["marking", markingStatement],
+	["final", finalStatement],
+	["invariant", invariantStatement],
+	["guard", guardStatement],
+]);
+
+function statement(reader: LineReader): Statement {
+	const first = peek(reader);
+	const keyword = first?.kind === "word" ? keywords.get(first.text) : undefined;
+	if (first === undefined || keyword === undefined) {
+		return chain(reader);
+	}
+	reader.index += 1;
+	return keyword(reader, first.span);
+}
+
+function netStatement(reader: LineReader, start: Span): Statement {
+	const name = readWord(reader, "the name of the net");
+	const title = readString(reader);
+	return { kind: "net", name, title, span: spanSince(reader, start) };
+}
+
+function colourStatement(reader: LineReader, start: Span): Statement {
+	const name = readWord(reader, "the name of the colour set");
+	expectSymbol(reader, "=", "`=` and the tokens of the colour set");
+	const values = [readLiteral(reader)];
+	while (acceptSymbol(reader, "|") !== undefined) {
+		values.push(readLiteral(reader));
+	}
+	if (isAtSymbol(reader, ",")) {
+		failExpecting(reader, "`|` between the values of a colour set");
+	}
+	return { kind: "colour", name, values, span: spanSince(reader, start) };
+}
+
+function placeStatement(reader: LineReader, start: Span): Statement {
+	const place = readPlace(reader);
+	expectSymbol(reader, ":", "`:` and the colour set of the place");
+	const colour = readWord(reader, "the name of a colour set");
+	return { kind: "place", place, colour, span: spanSince(reader, start) };
+}
+
+function markingStatement(reader: LineReader, start: Span): Statement {
+	expectSymbol(reader, "initial", "`initial`");
+	const place = readPlace(reader);
+	expectSymbol(reader, "<-", "`<-` and the tokens of the place");
+	const tokens = readTerms(reader);
+	return { kind: "marking", place, tokens, span: spanSince(reader, start) };
+}
+
+function guardStatement(reader: LineReader, start: Span): Statement {
+	const transition = readTransition(reader);
+	const expression = expressionOf(take(reader, "cel", "a CEL expression in backticks"));
+	return { kind: "guard", transition, expression, span: spanSince(reader, start) };
+}
+
+function finalStatement(reader: LineReader, start: Span): Statement {
+	const alternatives = [placeSum(reader)];
+	while (acceptSymbol(reader, ",") !== undefined) {
+		alternatives.push(placeSum(reader));
+	}
+	return { kind: "final", alternatives, span: spanSince(reader, start) };
+}
+
+function placeSum(reader: LineReader): readonly Name[] {
+	const places = [readPlace(reader)];
+	while (acceptSymbol(reader, "+") !== undefined) {
+		places.push(readPlace(reader));
+	}
+	return places;
+}
+
+function invariantStatement(reader: LineReader, start: Span): Statement {
+	const name = readString(reader) ?? failExpecting(reader, "the name of the invariant, a string").text;
+	const sum = [weightedPlace(reader, readMinus(reader))];
+	for (let sign = signAhead(reader); sign !== undefined; sign = signAhead(reader)) {
+		sum.push(weightedPlace(reader, sign));
+	}
+	expectSymbol(reader, "=", "`+`, `-` or `=` and the constant");
+	const constant = readMinus(reader) * readInteger(reader, "an integer constant");
+	return { kind: "invariant", name, sum, constant, span: spanSince(reader, start) };
+}
+
+function signAhead(reader: LineReader): number | undefined {
+	if (acceptSymbol(reader, "+") !== undefined) {
+		return 1;
+	}
+	return acceptSymbol(reader, "-") === undefined ? undefined : -1;
+}
+
+function weightedPlace(reader: LineReader, sign: number): WeightedPlace {
+	const weight = peek(reader)?.kind === "number" ? readInteger(reader, "an integer weight") : 1;
+	return { weight: sign * weight, place: readPlace(reader) };
+}
+
+function chain(reader: LineReader): Statement {
+	const start = peek(reader)?.span;
+	const nodes = [node(reader)];
+	const arcs: ChainArc[] = [];
+	do {
+		arcs.push(arc(reader));
+		nodes.push(node(reader));
+	} while (["->", "-"].some((text) => isAtSymbol(reader, text)));
+	return { kind: "chain", nodes, arcs, span: spanSince(reader, start ?? hereSpan(reader)) };
+}
+
+function node(reader: LineReader): ChainNode {
+	if (isAtSymbol(reader, "[")) {
+		return { kind: "transition", name: readTransition(reader) };
+	}
+	if (!isAtSymbol(reader, "(")) {
+		failExpecting(
+			reader,
+			"a statement (net, colour, place, marking, final, invariant or guard), a place (name) or a transition [name]",
+		);
+	}
+	return { kind: "place", name: readPlace(reader) };
+}
+
+function arc(reader: LineReader): ChainArc {
+	const bare = acceptSymbol(reader, "->");
+	if (bare !== undefined) {
+		return { inscription: [], span: bare.span };
+	}
+	const start = expectSymbol(reader, "-", "an arc: `->` or `-` inscription `->`");
+	const inscription = readTerms(reader);
+	expectSymbol(reader, "->", "`,` or `->`");
+	return { inscription, span: spanSince(reader, start) };
+}

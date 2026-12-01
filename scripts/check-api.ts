@@ -10,7 +10,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Extractor, ExtractorConfig, ExtractorLogLevel } from "@microsoft/api-extractor";
 
-const reportedPackages = ["petri-net", "runtime", "net-view-model", "net-layout", "runtime-replay", "net-viewer-react"];
+const reportedPackages = [
+	"petri-net",
+	"net-analysis",
+	"net-text",
+	"net-play",
+	"net-check",
+	"runtime",
+	"net-view-model",
+	"net-layout",
+	"runtime-replay",
+	"net-viewer-react",
+];
 const update = process.argv.includes("--update");
 const root = process.cwd();
 const tsc = join(import.meta.dirname, "..", "node_modules", ".bin", "tsc");

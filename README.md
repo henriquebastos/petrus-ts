@@ -24,6 +24,10 @@ Known limits are in the "Limits" sections of the package docs. The open work and
 | Package | Role | May import | Docs |
 | ------------------- | ------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------- |
 | `@petrus/petri-net` | A coloured Petri net: places, bindings, firing. Pure. | nothing | [README](packages/petri-net/README.md), [spec](packages/petri-net/docs/spec.md) |
+| `@petrus/net-analysis` | State spaces and proofs: bounds, deadlocks, dead transitions, invariants. Pure. | `petri-net` | [README](packages/net-analysis/README.md) |
+| `@petrus/net-text` | The `.pnet` text format: parse, errors at a line and column, CEL guards and arc expressions, lowering, print. Pure. | `petri-net`, `@marcbachmann/cel-js` | [README](packages/net-text/README.md) |
+| `@petrus/net-play` | The `.play` scenario format: fire, inject and expect steps on a `.pnet` net; `pnpm net-play`. Pure. | `petri-net`, `net-text` | [README](packages/net-play/README.md) |
+| `@petrus/net-check` | Checks a `.pnet` file: proofs as findings at its lines; `pnpm net-check`. Pure. | `petri-net`, `net-analysis`, `net-text`, `net-play` | [README](packages/net-check/README.md) |
 | `@petrus/runtime` | Net instances on Pi Durable: enqueues, steps, handlers. | `petri-net`, Pi Durable, Chord, pi-schema | [README](packages/runtime/README.md), [spec](packages/runtime/docs/spec.md) |
 | `@petrus/net-view-model` | Display data, net projection, marking inspection and change. | `petri-net`, pi-schema | [README](packages/net-view-model/README.md) |
 | `@petrus/net-layout` | Automatic node placement and arc routes. | `net-view-model` types, ELK | [README](packages/net-layout/README.md) |
@@ -66,8 +70,8 @@ merge-base with `main`, uncommitted files included. It fails when the change bri
 and when duplication exceeds 0.1% of the code. knip and dependency-cruiser cover dead code and architecture,
 so the audit skips those parts.
 
-`pnpm periodic` runs StrykerJS on `packages/petri-net/src` and `packages/runtime/src`. It fails below a
-mutation score of 100: each surviving mutant needs a test, or a reasoned Stryker disable comment when it is equivalent.
+`pnpm periodic` runs StrykerJS on the `src` of `packages/petri-net`, `packages/net-analysis`, `packages/net-text`,
+`packages/net-play`, `packages/net-check` and `packages/runtime`. It fails below a mutation score of 100: each surviving mutant needs a test, or a reasoned Stryker disable comment when it is equivalent.
 It keeps an incremental file in `reports/mutation/`, which git ignores. A full run, as on a fresh clone and its
 first push, takes about 30 to 50 minutes; a later run tests only the mutants that a change affects, in about a minute.
 In an orb, `.agents/setup` keeps that file current in the project snapshot, 10 minutes of Stryker per setup at most.

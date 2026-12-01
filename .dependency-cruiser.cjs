@@ -3,7 +3,18 @@
  * A package imports another through its root. A host may also load the public viewer stylesheet.
  * Type-only edges count for cycles.
  */
-const layers = ["petri-net", "runtime", "net-view-model", "net-layout", "runtime-replay", "net-viewer-react"];
+const layers = [
+	"petri-net",
+	"net-analysis",
+	"net-text",
+	"net-play",
+	"net-check",
+	"runtime",
+	"net-view-model",
+	"net-layout",
+	"runtime-replay",
+	"net-viewer-react",
+];
 
 const layerRules = layers.slice(0, -1).map((layer, index) => ({
 	name: `${layer}-imports-only-lower-layers`,
@@ -58,6 +69,33 @@ module.exports = {
 			severity: "error",
 			from: { path: "^packages/" },
 			to: { path: "^examples/" },
+		},
+		{
+			name: "net-language-does-not-analyse",
+			severity: "error",
+			comment:
+				"The text format, the plays and the proofs are siblings: net-check joins them, so a viewer can read text alone.",
+			from: { path: "^packages/(net-text|net-play)/" },
+			to: { path: "^packages/net-analysis/" },
+		},
+		{
+			name: "net-language-is-pure",
+			severity: "error",
+			comment:
+				"The net language and its proofs import no Node builtin and no npm package, like petri-net. " +
+				"The one exception is CEL in net-text: it is pure and has no dependencies (packages/net-text/README.md).",
+			from: { path: "^packages/(net-analysis|net-text|net-play|net-check)/src/" },
+			to: {
+				dependencyTypes: ["core", "npm", "npm-dev", "npm-optional", "npm-peer", "npm-no-pkg", "npm-unknown"],
+				pathNot: "^node_modules/[.]pnpm/@marcbachmann[+]cel-js@[^/]+/node_modules/@marcbachmann/cel-js/",
+			},
+		},
+		{
+			name: "only-net-text-reads-cel",
+			severity: "error",
+			comment: "CEL is the expression language of the text format; other packages get closures from net-text.",
+			from: { pathNot: "^packages/net-text/" },
+			to: { path: "@marcbachmann/cel-js/" },
 		},
 		{
 			name: "petri-net-is-pure",

@@ -120,6 +120,15 @@ importers:
       '@earendil-works/pi-durable':
         specifier: 1.7.0
         version: 1.7.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+      '@petrus/net-check':
+        specifier: workspace:*
+        version: link:../../packages/net-check
+      '@petrus/net-play':
+        specifier: workspace:*
+        version: link:../../packages/net-play
+      '@petrus/net-text':
+        specifier: workspace:*
+        version: link:../../packages/net-text
       '@testing-library/react':
         specifier: 16.3.3
         version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -242,6 +251,27 @@ importers:
         specifier: workspace:*
         version: link:../../packages/runtime-replay
 
+  packages/net-analysis:
+    dependencies:
+      '@petrus/petri-net':
+        specifier: workspace:*
+        version: link:../petri-net
+
+  packages/net-check:
+    dependencies:
+      '@petrus/net-analysis':
+        specifier: workspace:*
+        version: link:../net-analysis
+      '@petrus/net-play':
+        specifier: workspace:*
+        version: link:../net-play
+      '@petrus/net-text':
+        specifier: workspace:*
+        version: link:../net-text
+      '@petrus/petri-net':
+        specifier: workspace:*
+        version: link:../petri-net
+
   packages/net-layout:
     dependencies:
       '@petrus/net-view-model':
@@ -250,6 +280,24 @@ importers:
       elkjs:
         specifier: 0.12.0
         version: 0.12.0
+
+  packages/net-play:
+    dependencies:
+      '@petrus/net-text':
+        specifier: workspace:*
+        version: link:../net-text
+      '@petrus/petri-net':
+        specifier: workspace:*
+        version: link:../petri-net
+
+  packages/net-text:
+    dependencies:
+      '@marcbachmann/cel-js':
+        specifier: 8.0.0
+        version: 8.0.0
+      '@petrus/petri-net':
+        specifier: workspace:*
+        version: link:../petri-net
 
   packages/net-view-model:
     dependencies:
@@ -1085,6 +1133,11 @@ packages:
 
   '@keyv/serialize@1.1.1':
     resolution: {integrity: sha512-dXn3FZhPv0US+7dtJsIi2R+c7qWYiReoEh5zUntWCf4oSpMNib8FDhSoed6m3QyZdx5hK7iLFkYk3rNxwt8vTA==}
+
+  '@marcbachmann/cel-js@8.0.0':
+    resolution: {integrity: sha512-oaTrAziGr3zDLFiMt/yLU3nZuRMawyWQB5X1a0I7s9eGy3JYzX9l8ZXXHyMd64nzbeVFZTewuUShwsZQdK6UCA==}
+    engines: {node: '>=20.19.0'}
+    hasBin: true
 
   '@microsoft/api-extractor-model@7.33.15':
     resolution: {integrity: sha512-UpCnItIJwu03iNTWtJVKv8Qbf0MXN7WLQZUail9cpAQmnZiIX36YPRRoRxz0pocwytzUpmJhstsLkyW5tsaHBA==}
@@ -4620,6 +4673,8 @@ snapshots:
       keyv: 5.6.0
 
   '@keyv/serialize@1.1.1': {}
+
+  '@marcbachmann/cel-js@8.0.0': {}
 
   '@microsoft/api-extractor-model@7.33.15(@types/node@26.6.5)':
     dependencies:

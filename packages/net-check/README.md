@@ -1,0 +1,82 @@
+# net-check
+
+The check that an agent runs after it writes a net: it reads a `.pnet` file with `@petrus/net-text`, proves facts
+on its state space with `@petrus/net-analysis`, and points each finding at a line of the file. The package is
+pure; `scripts/net-check.ts` is the command that reads files from disk.
+
+## 1 Use
+
+```text
+pnpm net-check [--json] [--max-states N] FILE...
+```
+
+The command prints one compiler line for each finding, the detail lines below it, and a summary line for each file.
+The usage and the files it cannot read go to standard error.
+`--json` prints one object, `{ passed, files: [{ file, passed, diagnostics }] }`, with the spans of
+`packages/net-text/README.md`. `--max-states` limits each search (default 10,000 states; at most 9,007,199,254,740,991). The exit code is 0 when
+every file passed, 1 when one failed, and 2 for wrong arguments or a file that cannot be read.
+
+```text
+bad.pnet:13:1: error[PA302]: the net stops in a marking that is not final
+  play:
+    net "bad.pnet"
+    fire [stuck] l = "lock"
+    expect (waiting) == "p1", "p2"
+    expect quiescent
+bad.pnet: failed (errors: 2, warnings: 0, notes: 2)
+```
+
+`checkNet(text, { maxStates, netFile })` gives the `CheckReport`, `formatReport(file, report)` gives its lines, and
+`netCheckCommand(args, read)` is the command with a function that reads a file.
+
+## 2 Findings
+
+A file with errors gives only those errors (PT codes of `packages/net-text/README.md`). Otherwise there is one
+finding for each check. Proved is a note, refuted an error, and could not decide a warning. A warning does not fail
+the file, but the summary line says `passed, but a check did not decide; raise --max-states`. When the net is
+unbounded, each warning says that a larger limit cannot complete the search: the net has infinitely many markings.
+
+| Code | Check | Points at | Counterexample |
+| ---- | ----- | --------- | -------------- |
+| PA301 | the net is bounded | the net line; the unbounded place | `path` to a marking, `repeat` lines that add tokens |
+| PA302 | it stops only in a final marking, or never without a final line | the final line, or the net line | a play to the dead marking |
+| PA303 | no transition is dead | the net line; each dead transition | none: no reachable marking enables it |
+| PA304 | each invariant holds | the invariant line | a play to a marking with another sum |
+
+A `path` line is a binding element: `[transition] variable = token`. A play is the lines of a `.play` file of
+`packages/net-play/README.md`: it fires the path and expects the tokens of each place that holds any. An agent pastes it into a file
+next to the net, and `pnpm net-play` replays it. Paths to a deadlock and to a broken invariant are shortest ones
+(`packages/net-analysis/README.md`).
+
+## 3 Invariants
+
+Paths are relative to this package.
+
+- Each finding of the four checks points at its line, with the counterexample of the analysis. Tests:
+  `test/check.test.ts` "a lock that is never given back gives the shortest path to the deadlock and to the broken
+  invariant", "finds the deadlock of the philosophers who each hold one fork, without a final line" and
+  "points an unbounded place and a dead transition at their lines".
+- An invariant's sums are exact for any weights the text accepts. Test: `test/check.test.ts`
+  "an invariant with weights near 2^53 is refuted by its exact sum, and weights beyond them are an error".
+- The play of a counterexample passes with net-play. Test: `test/check.test.ts`
+  "the play of a counterexample names the net file and passes with net-play".
+- A file that reads gets one finding for each check and each invariant; a file that does not gets only its text
+  errors. Test: `test/check.test.ts`
+  "a file that reads gets one finding for each check and each invariant, each at a span of the file".
+- The command's output and exit codes. Tests: `test/check.test.ts`
+  "prints the findings of each file and a summary line, and exits 1 when one file fails" and
+  "prints the usage and exits 2 for wrong arguments, and names a file it cannot read".
+- `examples/classics/nets/mutual-exclusion.pnet` is the classical net of `examples/classics/src/mutual-exclusion.ts`
+  as one closed net, and it passes. Test: `examples/classics/test/net-text.test.ts`
+  "proves the mutual exclusion net of nets/mutual-exclusion.pnet bounded, free of deadlock and with one holder".
+
+## 4 Limits
+
+- The proofs hold for Jensen's semantics: every interleaving of binding elements. A runtime selection policy reaches
+  a subset of those markings. So a proof of PA301, PA302 or PA304 holds for it, as these are claims about every
+  reachable marking, and a PA303 refutation holds for it too. A PA303 proof may not: a policy can always choose
+  another transition. A refutation of PA301, PA302 or PA304 may need an order that the policy never chooses.
+- A marking is final when each place of one `final` alternative holds a token; the other places may hold tokens
+  too. This is weaker than van der Aalst's proper completion, and the PA302 note says so.
+- A handler transition is analysed as written in the file: the start, the busy place and the end. The outside work
+  that a handler does is not in the net.
