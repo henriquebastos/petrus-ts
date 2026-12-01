@@ -38,7 +38,10 @@ function readLine<T>(lexemes: readonly Lexeme[], read: (reader: LineReader) => T
 	return reader.failure === undefined ? ok(value) : err(reader.failure);
 }
 
-/** The lexemes of one line, the next one to read, and the first error. Only the functions of this module change it. */
+/**
+ * The lexemes of one line, the index of the next one to read, and the first error. A parser moves `index` past a
+ * keyword it has looked at with `peek`; the functions of this module do the rest.
+ */
 export type LineReader = { readonly lexemes: readonly Lexeme[]; index: number; failure: Diagnostic | undefined };
 
 /** The expression of a `cel` lexeme: its text without the backticks. */

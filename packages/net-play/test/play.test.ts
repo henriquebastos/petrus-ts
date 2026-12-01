@@ -161,7 +161,7 @@ expect quiescent
 			[
 				"play a",
 				"fire [nowhere]",
-				'fire [enter] q = "p1", p = "p3", l = "lock", l = "lock"',
+				'fire [enter] q = "p1", p = "p3", l = "lock", l = "lock", p = "p1"',
 				'inject (limbo) <- "x"',
 				"inject (waiting) <- p, `p`",
 				'expect (busy) == "lock"',
@@ -179,6 +179,7 @@ expect quiescent
 			"f.play:3:14: error[PL209]: enter has no variable q; its variables: p, l",
 			'f.play:3:28: error[PL207]: token "p3" is not in Process, the colour set of variable p',
 			"f.play:3:46: error[PL105]: variable l has a second value",
+			"f.play:3:58: error[PL105]: variable p has a second value",
 			"f.play:4:9: error[PL202]: place limbo is not in the net",
 			'f.play:5:21: error[PL210]: p is a name; a play names tokens, such as "a", 1 or ()',
 			'f.play:5:24: error[PL210]: an expression is not a token; a play names tokens, such as "a", 1 or ()',

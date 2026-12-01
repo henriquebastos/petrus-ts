@@ -43,7 +43,7 @@ the file, but the summary line says `passed, but a check did not decide; raise -
 | PA304 | each invariant holds | the invariant line | a play to a marking with another sum |
 
 A `path` line is a binding element: `[transition] variable = token`. A play is the lines of a `.play` file of
-`packages/net-play/README.md`: it fires the path and expects the marking it reaches. An agent pastes it into a file
+`packages/net-play/README.md`: it fires the path and expects the tokens of each place that holds any. An agent pastes it into a file
 next to the net, and `pnpm net-play` replays it. Paths to a deadlock and to a broken invariant are shortest ones
 (`packages/net-analysis/README.md`).
 

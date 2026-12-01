@@ -1,8 +1,8 @@
 # net-play
 
 Plays are scenarios of a `.pnet` net: an agent writes the steps it expects the net to take, and a play that fails
-points at the step and says what the marking holds. The format is a small subset of Velocitron's `.play` language
-(`fire`, `inject`, `expect`), on the lexemes, spans and diagnostics of `@petrus/net-text`. The package is pure; it
+points at the step and says what the marking holds. The format is after Velocitron's `.play` language (`fire`,
+`inject`, `expect`), on the lexemes, spans and diagnostics of `@petrus/net-text`; §5 lists where it differs. The package is pure; it
 imports `@petrus/petri-net` and `@petrus/net-text`. `scripts/net-play.ts` is the command that reads files from disk.
 
 ## 1 The format
@@ -13,8 +13,9 @@ net "mutual-exclusion.pnet"
 fire [critical] process = "p2"
 expect (critical_busy) == "p2"
 expect not enabled [critical]
-inject (waiting) <- "p4"
-expect quiescent
+fire [critical_left]
+inject (waiting) <- "p2"
+expect (waiting) == "p1", "p2", "p3"
 ```
 
 - `play name "title"` names the play. It is optional.
@@ -46,8 +47,8 @@ bad.play: failed (0 steps played)
 `parsePlay(text)` gives a document and the syntax errors. `runPlay(document, lowered)` plays it on a `LoweredNet`
 of net-text and gives a `PlayReport`. `checkPlay(file, text, read)` reads the net too, and
 `netPlayCommand(args, read)` is the command. `printPlay(document)` writes a document back as text.
-`counterexamplePlay({ net, path, marking, quiescent })` gives the lines of a play that replays a path; net-check
-writes each counterexample with it.
+`counterexamplePlay({ net, path, marking, quiescent })` gives the lines of a play that replays a path and expects
+the tokens of each place that holds any; net-check writes each deadlock and broken invariant with it.
 
 ## 3 Diagnostics
 
@@ -73,14 +74,16 @@ A play that runs stops at the first step that fails:
 | PL302 | no enabled binding, or more than one, has the given values | the enabled bindings of the transition |
 | PL307 | a condition does not hold | the message says what the place holds, or what is enabled |
 
-The codes keep Velocitron's numbers (`SC301` is `PL301`).
+PL104, PL201, PL202, PL203, PL207, PL301 and PL307 mean what Velocitron's SC codes of the same number mean.
 
 ## 4 Invariants
 
 Paths are relative to this package.
 
-- The play of any walk of a net passes, and printing and parsing a play gives the same play. Test:
+- The play of any walk of the mutual exclusion net passes, and printing and parsing it gives the same play. Test:
   `test/play.test.ts` "the play of any walk of the net passes, and printing and parsing it gives the same play".
+  Every kind of statement prints as it parses. Test: `test/play.test.ts`
+  "printing a play gives its text, and each statement parses to what it says".
 - A play is checked against the net before it runs. Test: `test/play.test.ts`
   "finds every name and token of the play in the net before it plays a step".
 - A failing step gives one error with what the net can do instead. Tests: `test/play.test.ts`
@@ -95,3 +98,7 @@ Paths are relative to this package.
 - Velocitron's `update`, `advance`, `assume`, `has`, `next`, templates, labels and paths are not in the format.
   Petrus nets have no clocks of their own; a guard is CEL, which a play does not need to assume.
 - `expect` takes one condition. Write one line for each.
+- Where it differs from Velocitron: `fire` gives values of variables (`x = v`), not `with (p) {…}` clauses; when
+  more than one binding fits, the play fails (PL302) where Velocitron fires the first; the `play` line is optional;
+  terms may have counts (`2 * "a"`). PL105, PL209, PL210 and the second case of PL302 are petrus codes.
+- Paths split at `/` only, as on POSIX systems.

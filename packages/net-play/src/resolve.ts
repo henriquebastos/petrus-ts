@@ -88,7 +88,9 @@ function resolveFire(
 	const binding = new Map<string, Token>();
 	for (const { variable, value } of terms) {
 		const colourSet = variableColourSet(resolution, transition, variable, binding);
-		if (colourSet !== undefined && inColourSet(resolution, value, colourSet, `variable ${variable.text}`)) {
+		if (colourSet !== undefined) {
+			// A value outside the colour set is kept too, so a second value of the variable is found.
+			inColourSet(resolution, value, colourSet, `variable ${variable.text}`);
 			binding.set(variable.text, value.token);
 		}
 	}

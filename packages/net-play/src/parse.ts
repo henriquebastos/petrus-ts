@@ -42,6 +42,7 @@ function statement(reader: LineReader): PlayStatement {
 	const start = hereSpan(reader);
 	const keyword = keywords.get(String(peek(reader)?.text));
 	if (keyword === undefined) {
+		// The line has an error now, so it gives no statement; the stand-in is never read.
 		const failed = failExpecting(reader, "a statement: play, net, fire, inject or expect");
 		return { kind: "net", file: failed.text, span: failed.span };
 	}

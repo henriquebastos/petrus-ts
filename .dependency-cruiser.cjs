@@ -74,7 +74,7 @@ module.exports = {
 			to: { path: "^examples/" },
 		},
 		{
-			name: "net-text-does-not-analyse",
+			name: "net-language-does-not-analyse",
 			severity: "error",
 			comment:
 				"The text format, the plays and the proofs are siblings: net-check joins them, so a viewer can read text alone.",
