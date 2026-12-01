@@ -12,6 +12,8 @@
 	"dependencies": {
 		"@earendil-works/pi-schema": "1.7.0",
 		"@petrus/example-pr-review": "workspace:*",
+		"@petrus/net-check": "workspace:*",
+		"@petrus/net-text": "workspace:*",
 		"@petrus/net-view-model": "workspace:*",
 		"@petrus/net-layout": "workspace:*",
 		"@petrus/net-viewer-react": "workspace:*",

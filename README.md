@@ -25,6 +25,8 @@ Known limits are in the "Limits" sections of the package docs. The open work and
 | ------------------- | ------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------- |
 | `@petrus/petri-net` | A coloured Petri net: places, bindings, firing. Pure. | nothing | [README](packages/petri-net/README.md), [spec](packages/petri-net/docs/spec.md) |
 | `@petrus/net-analysis` | State spaces and proofs: bounds, deadlocks, dead transitions, invariants. Pure. | `petri-net` | [README](packages/net-analysis/README.md) |
+| `@petrus/net-text` | The `.pnet` text format: parse, errors at a line and column, lowering, print. Pure. | `petri-net` | [README](packages/net-text/README.md) |
+| `@petrus/net-check` | Checks a `.pnet` file: proofs as findings at its lines; `pnpm net-check`. Pure. | `petri-net`, `net-analysis`, `net-text` | [README](packages/net-check/README.md) |
 | `@petrus/runtime` | Net instances on Pi Durable: enqueues, steps, handlers. | `petri-net`, Pi Durable, Chord | [README](packages/runtime/README.md), [spec](packages/runtime/docs/spec.md) |
 | `@petrus/net-view-model` | Display data, net projection, marking inspection and change. | `petri-net`, pi-schema | [README](packages/net-view-model/README.md) |
 | `@petrus/net-layout` | Automatic node placement and arc routes. | `net-view-model` types, ELK | [README](packages/net-layout/README.md) |

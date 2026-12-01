@@ -13,6 +13,8 @@ import { Extractor, ExtractorConfig, ExtractorLogLevel } from "@microsoft/api-ex
 const reportedPackages = [
 	"petri-net",
 	"net-analysis",
+	"net-text",
+	"net-check",
 	"runtime",
 	"net-view-model",
 	"net-layout",

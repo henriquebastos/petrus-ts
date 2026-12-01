@@ -1,0 +1,54 @@
+import type { Token } from "@petrus/petri-net";
+import type { Span } from "./diagnostic.ts";
+
+/** A name in the source: of a net, a colour set, a place, a transition or a variable. */
+export type Name = { readonly text: string; readonly span: Span };
+
+/** A JSON value in the source. `()` is Jensen's unit value; it is the token `null`. */
+export type Literal = { readonly token: Token; readonly span: Span };
+
+/**
+ * One part of an arc's inscription or of a marking: `count` equal tokens. The value is a variable of the transition
+ * or a literal token. `2 * x` is Jensen's ``2`x``, and a list `2 * x, y` is the multiset ``2`x ++ 1`y``.
+ */
+export type Term = {
+	readonly count: number;
+	readonly value:
+		| { readonly kind: "variable"; readonly name: string }
+		| { readonly kind: "token"; readonly token: Token };
+	readonly span: Span;
+};
+
+/** A place `(name)` or a transition `[name]` in a chain of arcs. */
+export type ChainNode = { readonly kind: "place" | "transition"; readonly name: Name };
+
+/** An arc of a chain, from one node to the next. An empty inscription, `->`, carries one `()`. */
+export type ChainArc = { readonly inscription: readonly Term[]; readonly span: Span };
+
+/** A place and a weight in a sum: `2 (p)`, or `- (p)` for the weight -1. */
+export type WeightedPlace = { readonly weight: number; readonly place: Name };
+
+/** One statement of a net file. Each one is on its own line. */
+export type Statement =
+	| { readonly kind: "net"; readonly name: Name; readonly title: string | undefined; readonly span: Span }
+	| { readonly kind: "colour"; readonly name: Name; readonly values: readonly Literal[]; readonly span: Span }
+	| { readonly kind: "place"; readonly place: Name; readonly colour: Name; readonly span: Span }
+	| {
+			readonly kind: "chain";
+			/** One node more than arcs: arc `i` goes from node `i` to node `i + 1`. */
+			readonly nodes: readonly ChainNode[];
+			readonly arcs: readonly ChainArc[];
+			readonly span: Span;
+	  }
+	| { readonly kind: "marking"; readonly place: Name; readonly tokens: readonly Term[]; readonly span: Span }
+	| { readonly kind: "final"; readonly alternatives: readonly (readonly Name[])[]; readonly span: Span }
+	| {
+			readonly kind: "invariant";
+			readonly name: string;
+			readonly sum: readonly WeightedPlace[];
+			readonly constant: number;
+			readonly span: Span;
+	  };
+
+/** A parsed net file: its statements in source order. */
+export type NetDocument = { readonly statements: readonly Statement[] };

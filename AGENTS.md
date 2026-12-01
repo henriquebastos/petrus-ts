@@ -7,6 +7,8 @@ Read `README.md` first. Then read the doc for the topic you change, in full:
 | Colour sets, bindings, markings, firing, validation   | `packages/petri-net/docs/spec.md`                                                            |
 | Steps of a net, selection policies, allocation        | `packages/petri-net/docs/steps.md`                                                           |
 | State spaces, proofs: bounds, deadlocks, invariants   | `packages/net-analysis/README.md`                                                            |
+| The `.pnet` text format, its errors and lowering      | `packages/net-text/README.md`                                                                |
+| Checking a `.pnet` file, findings, `pnpm net-check`   | `packages/net-check/README.md`                                                               |
 | Enqueues, commits, steps, crashes, concurrency        | `packages/runtime/docs/spec.md`                                                              |
 | Handler transitions, operations, handler tasks        | `packages/runtime/docs/handlers.md`                                                          |
 | Delayed results, Durable sleeps                       | `packages/runtime/docs/delays.md`                                                            |
@@ -25,7 +27,8 @@ Read `README.md` first. Then read the doc for the topic you change, in full:
 - Use Pi Durable for storage, tasks, sleeps and aborts. Do not build a runner, a queue or a store of your own.
 - Use the words and the structure of the Petri-net literature (Jensen, van der Aalst) where Petrus need not differ.
 - Test a new runtime feature on a classical net in `examples/classics` before an application uses it.
-- Build primitives first. A net is plain data; there is no net DSL. Add one only when examples show the need.
+- Build primitives first. A net is plain data. The one text format, `.pnet` (`packages/net-text`), exists because
+  agents write nets and need errors at a line to correct them. It lowers to that data; code never needs it.
 - Keep each module pure where it can be, simple, and with one job. The imports form a tree with no cycles.
 
 ## Done means green

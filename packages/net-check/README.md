@@ -1,0 +1,66 @@
+# net-check
+
+The check that an agent runs after it writes a net: it reads a `.pnet` file with `@petrus/net-text`, proves facts
+on its state space with `@petrus/net-analysis`, and points each finding at a line of the file. The package is
+pure; `scripts/net-check.ts` is the command that reads files from disk.
+
+## 1 Use
+
+```text
+pnpm net-check [--json] [--max-states N] FILE...
+```
+
+The command prints one compiler line for each finding, the detail lines below it, and a summary line for each file.
+`--json` prints one object, `{ passed, files: [{ file, passed, diagnostics }] }`, with the spans of
+`packages/net-text/README.md`. `--max-states` limits each search (default 10,000 states). The exit code is 0 when
+every file passed, 1 when one failed, and 2 for wrong arguments or a file that cannot be read.
+
+```text
+bad.pnet:13:1: error[PA302]: the net stops in a marking that is not final
+  path: [stuck] l = "lock"
+  marking: (waiting) <- "p1", "p2"
+```
+
+`checkNet(text, { maxStates })` gives the `CheckReport`, `formatReport(file, report)` gives its lines, and
+`netCheckCommand(args, read)` is the command with a function that reads a file.
+
+## 2 Findings
+
+A file with errors gives only those errors (PT codes of `packages/net-text/README.md`). Otherwise there is one
+finding for each check. Proved is a note, refuted an error, and could not decide a warning. A warning does not fail
+the file, so read it: it says that the search stopped at `--max-states`.
+
+| Code | Check | Points at | Counterexample |
+| ---- | ----- | --------- | -------------- |
+| PA301 | the net is bounded | the net line; the unbounded place | `path` to a marking, `repeat` lines that add tokens |
+| PA302 | it stops only in a final marking | the final line, or the net line | `path` to the dead marking, and the marking |
+| PA303 | no transition is dead | the net line; each dead transition | none: no reachable marking enables it |
+| PA304 | each invariant holds | the invariant line | `path` to a marking with another sum, and the marking |
+
+A `path` line is a binding element: `[transition] variable = token`. A `marking` line is a `marking initial` line
+without its keywords, so it can be pasted back as a start. Paths to a deadlock and to a broken invariant are
+shortest ones (`packages/net-analysis/README.md`).
+
+## 3 Invariants
+
+Paths are relative to this package.
+
+- Each finding of the four checks points at its line, with the counterexample of the analysis. Tests:
+  `test/check.test.ts` "a lock that is never given back gives the shortest path to the deadlock and to the broken
+  invariant", "finds the deadlock of the philosophers who each hold one fork, without a final line" and
+  "points an unbounded place and a dead transition at their lines".
+- A file passes exactly when no finding is an error. Test: `test/check.test.ts`
+  "any text gives a report and no throw; it passes exactly when no finding is an error".
+- The command's output and exit codes. Tests: `test/check.test.ts`
+  "prints the findings of each file and a summary line, and exits 1 when one file fails" and
+  "prints the usage and exits 2 for wrong arguments, and names a file it cannot read".
+- `examples/classics/nets/mutual-exclusion.pnet` is the classical net of `examples/classics/src/mutual-exclusion.ts`
+  as one closed net, and it passes. Test: `examples/classics/test/net-text.test.ts`
+  "proves the mutual exclusion net of nets/mutual-exclusion.pnet bounded, free of deadlock and with one holder".
+
+## 4 Limits
+
+- The proofs hold for Jensen's semantics: every interleaving of binding elements. A runtime selection policy reaches
+  a subset of those markings, so a proof holds for it, and a refutation may need an order it never chooses.
+- A handler transition is analysed as written in the file: the start, the busy place and the end. The outside work
+  that a handler does is not in the net.

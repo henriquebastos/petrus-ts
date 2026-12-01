@@ -1,0 +1,69 @@
+import type { ChainArc, ChainNode, Name, NetDocument, Statement, Term, WeightedPlace } from "./document.ts";
+import { tokenText } from "./token-text.ts";
+
+/**
+ * Writes a parsed document back as text, one statement on each line, in the form that `parseNet` reads. It does not
+ * keep comments or the spacing of the source. A `Net` holds functions, so only a document can be printed.
+ */
+export function printNet(document: NetDocument): string {
+	return document.statements.map((statement) => `${printStatement(statement)}\n`).join("");
+}
+
+type Kind = Statement["kind"];
+type StatementOf<K extends Kind> = Extract<Statement, { readonly kind: K }>;
+
+const printers: { readonly [K in Kind]: (statement: StatementOf<K>) => string } = {
+	net: ({ name, title }) => [`net ${name.text}`, ...(title === undefined ? [] : [JSON.stringify(title)])].join(" "),
+	colour: ({ name, values }) => `colour ${name.text} = ${values.map(({ token }) => tokenText(token)).join(" | ")}`,
+	place: (statement) => `place ${place(statement.place)}: ${statement.colour.text}`,
+	chain: ({ nodes, arcs }) => chain(nodes, arcs),
+	marking: (statement) => `marking initial ${place(statement.place)} <- ${terms(statement.tokens)}`,
+	final: ({ alternatives }) => `final ${alternatives.map((names) => names.map(place).join(" + ")).join(", ")}`,
+	invariant: ({ name, sum: weighted, constant }) =>
+		`invariant ${JSON.stringify(name)} ${sum(weighted)} = ${String(constant)}`,
+};
+
+function printStatement<K extends Kind>(statement: StatementOf<K>): string {
+	const printer: (statement: StatementOf<K>) => string = printers[statement.kind];
+	return printer(statement);
+}
+
+function chain(nodes: readonly ChainNode[], arcs: readonly ChainArc[]): string {
+	return nodes
+		.map((node, index) =>
+			[node.kind === "place" ? place(node.name) : `[${node.name.text}]`, arc(arcs[index])].join(" "),
+		)
+		.join(" ")
+		.trimEnd();
+}
+
+function arc(chainArc: ChainArc | undefined): string {
+	if (chainArc === undefined) {
+		return "";
+	}
+	return chainArc.inscription.length === 0 ? "->" : `-${terms(chainArc.inscription)}->`;
+}
+
+function place(name: Name): string {
+	return `(${name.text})`;
+}
+
+function terms(list: readonly Term[]): string {
+	return list
+		.map(({ count, value }) => {
+			const text = value.kind === "variable" ? value.name : tokenText(value.token);
+			return count === 1 ? text : `${String(count)} * ${text}`;
+		})
+		.join(", ");
+}
+
+/** `(a) + 2 (b) - (c)`: a weight of 1 is not written, and a negative weight is a `-` and its size. */
+function sum(places: readonly WeightedPlace[]): string {
+	return places
+		.map(({ weight, place: name }, index) => {
+			const size = Math.abs(weight) === 1 ? "" : `${String(Math.abs(weight))} `;
+			const sign = weight < 0 ? "- " : index === 0 ? "" : "+ ";
+			return `${sign}${size}${place(name)}`;
+		})
+		.join(" ");
+}

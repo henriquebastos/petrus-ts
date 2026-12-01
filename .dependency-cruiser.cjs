@@ -6,6 +6,8 @@
 const layers = [
 	"petri-net",
 	"net-analysis",
+	"net-text",
+	"net-check",
 	"runtime",
 	"net-view-model",
 	"net-layout",
@@ -69,6 +71,20 @@ module.exports = {
 			severity: "error",
 			from: { path: "^packages/" },
 			to: { path: "^examples/" },
+		},
+		{
+			name: "net-text-does-not-analyse",
+			severity: "error",
+			comment: "The text format and the proofs are siblings: net-check joins them, so a viewer can read text alone.",
+			from: { path: "^packages/net-text/" },
+			to: { path: "^packages/net-analysis/" },
+		},
+		{
+			name: "net-language-is-pure",
+			severity: "error",
+			comment: "The net language and its proofs import no Node builtin and no npm package, like petri-net.",
+			from: { path: "^packages/(net-analysis|net-text|net-check)/src/" },
+			to: { dependencyTypes: ["core", "npm", "npm-dev", "npm-optional", "npm-peer", "npm-no-pkg", "npm-unknown"] },
 		},
 		{
 			name: "petri-net-is-pure",

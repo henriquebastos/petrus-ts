@@ -24,6 +24,16 @@ const budgets: Readonly<Record<string, Budget>> = {
 		maxFiles: 21,
 		forbid: [/^node:/, /node_modules\//, /^packages\/(?!(petri-net|net-analysis)\/)/],
 	},
+	// The petri-net root, and the lexer, parser, document, lowering, printer, reader and diagnostics.
+	"packages/net-text/src/index.ts": {
+		maxFiles: 23,
+		forbid: [/^node:/, /node_modules\//, /^packages\/(?!(petri-net|net-text)\/)/],
+	},
+	// The roots of petri-net, net-analysis and net-text, the check, the command and the counterexample lines.
+	"packages/net-check/src/index.ts": {
+		maxFiles: 33,
+		forbid: [/^node:/, /node_modules\//, /^packages\/(?!(petri-net|net-analysis|net-text|net-check)\/)/],
+	},
 	// Native coordination replaces operation-run; execution and the pure adapter add two value modules.
 	"packages/runtime/src/index.ts": { maxFiles: 30, forbid: [/^node:/] },
 	// Display roots reach the six indexed-engine modules through the public petri-net root.

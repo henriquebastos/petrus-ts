@@ -83,9 +83,15 @@ importers:
       '@petrus/example-pr-review':
         specifier: workspace:*
         version: link:../pr-review
+      '@petrus/net-check':
+        specifier: workspace:*
+        version: link:../../packages/net-check
       '@petrus/net-layout':
         specifier: workspace:*
         version: link:../../packages/net-layout
+      '@petrus/net-text':
+        specifier: workspace:*
+        version: link:../../packages/net-text
       '@petrus/net-view-model':
         specifier: workspace:*
         version: link:../../packages/net-view-model
@@ -248,6 +254,18 @@ importers:
         specifier: workspace:*
         version: link:../petri-net
 
+  packages/net-check:
+    dependencies:
+      '@petrus/net-analysis':
+        specifier: workspace:*
+        version: link:../net-analysis
+      '@petrus/net-text':
+        specifier: workspace:*
+        version: link:../net-text
+      '@petrus/petri-net':
+        specifier: workspace:*
+        version: link:../petri-net
+
   packages/net-layout:
     dependencies:
       '@petrus/net-view-model':
@@ -256,6 +274,12 @@ importers:
       elkjs:
         specifier: 0.12.0
         version: 0.12.0
+
+  packages/net-text:
+    dependencies:
+      '@petrus/petri-net':
+        specifier: workspace:*
+        version: link:../petri-net
 
   packages/net-view-model:
     dependencies:

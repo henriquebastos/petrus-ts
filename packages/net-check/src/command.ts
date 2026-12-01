@@ -1,0 +1,68 @@
+import type { Severity } from "@petrus/net-text";
+import type { CheckReport } from "./check.ts";
+import { checkNet, formatReport } from "./check.ts";
+
+/** What the command prints and the exit code: 0 when every file passed, 1 when one failed, 2 for a usage error. */
+export type CommandOutput = { readonly stdout: string; readonly exitCode: number };
+
+/** The text of a file, or `undefined` when it cannot be read. */
+export type ReadFile = (file: string) => string | undefined;
+
+const usage = "usage: net-check [--json] [--max-states N] FILE...\n";
+
+const defaultMaxStates = 10_000;
+
+type Options = { readonly json: boolean; readonly maxStates: number; readonly files: readonly string[] };
+
+/**
+ * The `net-check` command without its process: it reads each file through `read`, checks it and prints compiler
+ * lines, or one JSON object with `--json`. `--max-states` limits each search (default 10,000 states).
+ */
+export function netCheckCommand(args: readonly string[], read: ReadFile): CommandOutput {
+	const options = parseArguments(args);
+	if (options === undefined) {
+		return { stdout: usage, exitCode: 2 };
+	}
+	const results = options.files.map((file) => ({ file, text: read(file) }));
+	const unread = results
+		.filter(({ text }) => text === undefined)
+		.map(({ file }) => `${file}: error: cannot read the file\n`);
+	if (unread.length > 0) {
+		return { stdout: unread.join(""), exitCode: 2 };
+	}
+	const reports = results.map(({ file, text }) => ({
+		file,
+		...checkNet(text ?? "", { maxStates: options.maxStates }),
+	}));
+	const passed = reports.every((report) => report.passed);
+	return {
+		stdout: options.json ? `${JSON.stringify({ passed, files: reports })}\n` : reports.map(textOf).join(""),
+		exitCode: passed ? 0 : 1,
+	};
+}
+
+const severities: readonly Severity[] = ["error", "warning", "note"];
+
+function textOf(report: CheckReport & { readonly file: string }): string {
+	const counts = severities.map((severity) => {
+		const count = report.diagnostics.filter((diagnostic) => diagnostic.severity === severity).length;
+		return `${severity}s: ${String(count)}`;
+	});
+	return `${formatReport(report.file, report)}${report.file}: ${report.passed ? "passed" : "failed"} (${counts.join(", ")})\n`;
+}
+
+function parseArguments(args: readonly string[]): Options | undefined {
+	const at = args.indexOf("--max-states");
+	const limit = at < 0 ? String(defaultMaxStates) : args[at + 1];
+	// The word after --max-states is its value, not a file.
+	const files = args.filter((arg, index) => !arg.startsWith("--") && args[index - 1] !== "--max-states");
+	return isValid(args, files, limit) ? { json: args.includes("--json"), maxStates: Number(limit), files } : undefined;
+}
+
+function isValid(args: readonly string[], files: readonly string[], limit: string | undefined): boolean {
+	return files.length > 0 && args.every(isKnown) && /^[1-9]\d*$/.test(limit ?? "");
+}
+
+function isKnown(arg: string): boolean {
+	return !arg.startsWith("--") || arg === "--json" || arg === "--max-states";
+}

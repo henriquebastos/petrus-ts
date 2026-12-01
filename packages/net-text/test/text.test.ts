@@ -1,0 +1,442 @@
+import { fc, test } from "@fast-check/vitest";
+import { describe, expect } from "vitest";
+import type { Binding, Marking, Net, Token } from "@petrus/petri-net";
+import { enabledElements, fire, markingProblems, netProblems, placeId, transitionId } from "@petrus/petri-net";
+import type { Diagnostic, LoweredNet, NetDocument, Span, Statement, Term } from "../src/index.ts";
+import { formatDiagnostic, lowerNet, parseNet, printNet, readNet } from "../src/index.ts";
+
+const mutualExclusion = `// Dijkstra's mutual exclusion
+net mutual_exclusion "Mutual exclusion"
+colour Process = "p1" | "p2"
+colour Lock = "lock"
+place (waiting): Process
+place (mutex): Lock
+place (busy): Process
+
+(waiting) -process-> [enter] -process-> (busy) -process-> [leave] -process-> (finished)
+(mutex) -lock-> [enter]
+[leave] -"lock"-> (mutex)
+place (finished): Process
+
+marking initial (waiting) <- "p1", "p2"
+marking initial (mutex) <- "lock"
+final (finished)
+invariant "one holder" (mutex) + (busy) = 1
+`;
+
+function lowered(source: string): LoweredNet {
+	const result = readNet(source);
+	if (!result.ok) {
+		throw new Error(result.error.map((diagnostic) => formatDiagnostic("net", diagnostic)).join("\n"));
+	}
+	return result.value;
+}
+
+/** Fires the binding element of the transition named `name`; a failure fails the test. */
+function fireNamed(net: Net, name: string, binding: Binding, marking: Marking): Marking {
+	const transition = net.transitions.find(({ id }) => id === transitionId(name));
+	const fired = transition === undefined ? undefined : fire(transition, binding, marking);
+	if (fired?.ok !== true) {
+		throw new Error(`${name} does not fire`);
+	}
+	return fired.value;
+}
+
+function errors(source: string): readonly string[] {
+	const result = readNet(source);
+	return result.ok ? [] : result.error.map((diagnostic) => formatDiagnostic("f.pnet", diagnostic));
+}
+
+describe("examples", () => {
+	test("reads a coloured net into a net of petri-net with its marking, facts and source positions", () => {
+		const { name, net, initial, finals, invariants } = lowered(mutualExclusion);
+		expect(name).toBe("mutual_exclusion");
+		expect(netProblems(net)).toStrictEqual([]);
+		expect(markingProblems(net, initial)).toStrictEqual([]);
+		expect(net.places.map(({ id, colourSet }) => [id, colourSet.name])).toStrictEqual([
+			["waiting", "Process"],
+			["mutex", "Lock"],
+			["busy", "Process"],
+			["finished", "Process"],
+		]);
+		expect(initial).toStrictEqual({ waiting: ["p1", "p2"], mutex: ["lock"] });
+		expect(finals).toStrictEqual([["finished"]]);
+		expect(invariants).toStrictEqual([
+			{ name: "one holder", weights: { mutex: 1, busy: 1 }, constant: 1, span: invariants[0]?.span },
+		]);
+	});
+
+	test("points the net line, each place, transition, final line and invariant at its text", () => {
+		const { invariants, sources } = lowered(mutualExclusion);
+		const at = (span: Span | undefined): readonly [string, number, number] | undefined =>
+			span === undefined ? undefined : [mutualExclusion.slice(span.start, span.end), span.line, span.column];
+		expect(at(invariants[0]?.span)).toStrictEqual(['invariant "one holder" (mutex) + (busy) = 1', 17, 1]);
+		expect(at(sources.net)).toStrictEqual(['net mutual_exclusion "Mutual exclusion"', 2, 1]);
+		expect(at(sources.places.get(placeId("finished")))).toStrictEqual(["place (finished): Process", 12, 1]);
+		expect(at(sources.places.get(placeId("waiting")))).toStrictEqual(["place (waiting): Process", 5, 1]);
+		expect(at(sources.transitions.get(transitionId("leave")))).toStrictEqual(["leave", 9, 60]);
+		expect(at(sources.final)).toStrictEqual(["final (finished)", 16, 1]);
+	});
+
+	test("binds the variables of an arc to the tokens of its place, and the outputs give them on", () => {
+		const { net, initial } = lowered(mutualExclusion);
+		expect(enabledElements(net, initial).map(({ binding }) => binding)).toStrictEqual([
+			{ process: "p1", lock: "lock" },
+			{ process: "p2", lock: "lock" },
+		]);
+		const entered = fireNamed(net, "enter", { process: "p2", lock: "lock" }, initial);
+		expect(entered).toStrictEqual({ waiting: ["p1"], busy: ["p2"] });
+		expect(fireNamed(net, "leave", { process: "p2" }, entered)).toStrictEqual({
+			waiting: ["p1"],
+			finished: ["p2"],
+			mutex: ["lock"],
+		});
+	});
+
+	test("a place that no line declares holds (), and a bare arc and 2 * () carry unit tokens", () => {
+		const { net, initial, finals } = lowered(
+			"(fork) -2 * ()-> [eat] -> (fed)\n[eat] -> (fork)\nmarking initial (fork) <- 2 * (), null\nfinal (fed) + (fork), (fed)\n",
+		);
+		expect(net.places.map(({ colourSet }) => colourSet.name)).toStrictEqual(["UNIT", "UNIT"]);
+		expect(initial).toStrictEqual({ fork: [null, null, null] });
+		expect(finals).toStrictEqual([["fed", "fork"], ["fed"]]);
+		expect(fireNamed(net, "eat", {}, initial)).toStrictEqual({ fork: [null, null], fed: [null] });
+	});
+
+	test("an arc with variables and tokens takes both, and an output repeats a variable as often as its count", () => {
+		const { net, initial } = lowered(
+			'colour C = "a" | "b"\nplace (p): C\nplace (q): C\n(p) -x, "b"-> [t] -2 * x, "a"-> (q)\nmarking initial (p) <- "a", "b"\n',
+		);
+		const [t] = net.transitions;
+		expect(t?.inputs.map((arc) => arc.variables ?? arc.expression({}))).toStrictEqual([["x"], ["b"]]);
+		expect(enabledElements(net, initial).map(({ binding }) => binding)).toStrictEqual([{ x: "a" }]);
+		expect(fireNamed(net, "t", { x: "a" }, initial)).toStrictEqual({ q: ["a", "a", "a"] });
+	});
+
+	test("reports each line that does not parse once, at the first lexeme it did not expect, and reads the others", () => {
+		const source = [
+			"net",
+			'colour C = "a" |',
+			"(p) -x-> [t",
+			'(p) -"open-> [t]',
+			"(p) ~> [t] ~",
+			"marking (p) <- ()",
+			"place (p) Process",
+			"invariant (p) = 1",
+			'invariant "i" (p) = 1.5',
+			"(p) -0 * x-> [t]",
+			"(p)",
+			"final (p) (q)",
+			'colour D = "\\q"',
+			"(p) -x-> [t]",
+		].join("\n");
+		const { document, diagnostics } = parseNet(source);
+		expect(diagnostics.map((diagnostic) => formatDiagnostic("f.pnet", diagnostic))).toStrictEqual([
+			"f.pnet:1:4: error[PT103]: expected the name of the net, found the end of the line",
+			"f.pnet:2:17: error[PT103]: expected a token: a JSON string, number, true, false, null or (), found the end of the line",
+			"f.pnet:3:12: error[PT103]: expected `]`, found the end of the line",
+			"f.pnet:4:6: error[PT101]: a string has no closing quote on its line",
+			'f.pnet:5:5: error[PT102]: the character "~" has no meaning here',
+			'f.pnet:6:9: error[PT103]: expected `initial`, found "("',
+			'f.pnet:7:11: error[PT103]: expected `:` and the colour set of the place, found "Process"',
+			'f.pnet:8:11: error[PT103]: expected the name of the invariant, a string, found "("',
+			"f.pnet:9:21: error[PT103]: expected an integer constant, found the end of the line",
+			'f.pnet:10:6: error[PT103]: expected a count of 1 or more, found "0"',
+			"f.pnet:11:4: error[PT103]: expected an arc: `->` or `-` inscription `->`, found the end of the line",
+			'f.pnet:12:11: error[PT103]: expected the end of the line, found "("',
+			"f.pnet:13:12: error[PT103]: expected a JSON string: an escape or a control character is not valid, found the end of the line",
+		]);
+		expect(printNet(document)).toBe("(p) -x-> [t]\n");
+	});
+
+	test("reports each error of the net at the text it is about, in source order", () => {
+		const source = [
+			'colour C = "a"',
+			'colour C = "b"',
+			"place (p): C",
+			"place (p): C",
+			"place (q): Nope",
+			"(p) -> [t] -y-> (r)",
+			"(p) -x-> [u] -x-> (r)",
+			"(q) -x-> [u]",
+			"(p) -> (r)",
+			"[t] -> [u]",
+			'(r) -"z"-> [v]',
+			"marking initial (p) <- a",
+			"marking initial (s) <- ()",
+			"final (r)",
+			"final (zz)",
+			'invariant "i" (p) = 1',
+			'invariant "i" (q) - (p) = 1',
+			"net n",
+			"net m",
+		].join("\n");
+		expect(errors(source)).toStrictEqual([
+			"f.pnet:2:8: error[PT201]: colour set C is declared twice",
+			"f.pnet:4:8: error[PT201]: place p is declared twice",
+			"f.pnet:5:12: error[PT202]: colour set Nope is not declared",
+			"f.pnet:6:5: error[PT207]: token () is not in C, the colour set of place p",
+			"f.pnet:6:13: error[PT205]: variable y is on no input arc of t, so no binding gives it a value",
+			"f.pnet:7:15: error[PT206]: variable x holds C, but place r holds UNIT",
+			"f.pnet:8:6: error[PT204]: variable x takes C elsewhere, but place q holds UNIT",
+			"f.pnet:9:5: error[PT203]: an arc must join a place and a transition, not two places",
+			"f.pnet:10:5: error[PT203]: an arc must join a place and a transition, not two transitions",
+			'f.pnet:11:6: error[PT207]: token "z" is not in UNIT, the colour set of place r',
+			'f.pnet:12:24: error[PT209]: a is a name, but a marking holds tokens; write a string as "a"',
+			"f.pnet:13:18: error[PT208]: place s is not in the net",
+			"f.pnet:15:1: error[PT201]: the file has a second final line",
+			"f.pnet:15:8: error[PT208]: place zz is not in the net",
+			'f.pnet:17:1: error[PT201]: invariant "i" is declared twice',
+			"f.pnet:19:5: error[PT201]: the file has a second net line",
+		]);
+	});
+
+	test("returns only the syntax errors when a line does not parse, so the rest gives no false errors", () => {
+		expect(errors("place (p) C\n(p) -> [t]\nmarking initial (q) <- ()\n")).toStrictEqual([
+			'f.pnet:1:11: error[PT103]: expected `:` and the colour set of the place, found "C"',
+		]);
+	});
+
+	test("a net without a net line is named net and points at the start of the file", () => {
+		const parsed = parseNet("(p) -> [t]\n");
+		const result = lowerNet(parsed.document);
+		expect(result.ok).toBe(true);
+		const { name, sources, finals } = lowered("(p) -> [t]\n");
+		expect(name).toBe("net");
+		expect(sources.net).toStrictEqual({ start: 0, end: 0, line: 1, column: 1 });
+		expect(finals).toBeUndefined();
+	});
+
+	test("formats a diagnostic as a compiler line with its details indented below it", () => {
+		const diagnostic: Diagnostic = {
+			code: "PA302",
+			severity: "warning",
+			message: "a message",
+			span: { start: 4, end: 9, line: 2, column: 3 },
+			details: ["one", "two"],
+		};
+		expect(formatDiagnostic("dir/f.pnet", diagnostic)).toBe(
+			"dir/f.pnet:2:3: warning[PA302]: a message\n  one\n  two",
+		);
+	});
+});
+
+const nowhere: Span = { start: 0, end: 0, line: 1, column: 1 };
+const nameArbitrary = fc.stringMatching(/^[A-Za-z_][A-Za-z0-9_]{0,5}$/).map((text) => ({ text, span: nowhere }));
+const variableArbitrary = fc
+	.stringMatching(/^[A-Za-z_][A-Za-z0-9_]{0,5}$/)
+	.filter((text) => !["true", "false", "null"].includes(text));
+const tokenArbitrary: fc.Arbitrary<Token> = fc.oneof(
+	fc.string(),
+	fc.integer({ min: -1000, max: 1000 }),
+	fc.double({ noNaN: true, noDefaultInfinity: true }).map((value) => value + 0),
+	fc.boolean(),
+	fc.constant(null),
+);
+const termArbitrary: fc.Arbitrary<Term> = fc.record({
+	count: fc.integer({ min: 1, max: 4 }),
+	value: fc.oneof(
+		variableArbitrary.map((name) => ({ kind: "variable" as const, name })),
+		tokenArbitrary.map((token) => ({ kind: "token" as const, token })),
+	),
+	span: fc.constant(nowhere),
+});
+const termsArbitrary = fc.array(termArbitrary, { minLength: 1, maxLength: 3 });
+const placeNames = fc.array(nameArbitrary, { minLength: 1, maxLength: 3 });
+
+const statementArbitrary: fc.Arbitrary<Statement> = fc.oneof(
+	fc.record({
+		kind: fc.constant("net"),
+		name: nameArbitrary,
+		title: fc.option(fc.string(), { nil: undefined }),
+		span: fc.constant(nowhere),
+	}),
+	fc.record({
+		kind: fc.constant("colour"),
+		name: nameArbitrary,
+		values: fc.array(
+			tokenArbitrary.map((token) => ({ token, span: nowhere })),
+			{ minLength: 1, maxLength: 3 },
+		),
+		span: fc.constant(nowhere),
+	}),
+	fc.record({ kind: fc.constant("place"), place: nameArbitrary, colour: nameArbitrary, span: fc.constant(nowhere) }),
+	fc.integer({ min: 1, max: 4 }).chain((arcCount) =>
+		fc.record({
+			kind: fc.constant("chain"),
+			nodes: fc.array(fc.record({ kind: fc.constantFrom("place", "transition"), name: nameArbitrary }), {
+				minLength: arcCount + 1,
+				maxLength: arcCount + 1,
+			}),
+			arcs: fc.array(
+				fc.record({ inscription: fc.oneof(fc.constant([]), termsArbitrary), span: fc.constant(nowhere) }),
+				{
+					minLength: arcCount,
+					maxLength: arcCount,
+				},
+			),
+			span: fc.constant(nowhere),
+		}),
+	),
+	fc.record({
+		kind: fc.constant("marking"),
+		place: nameArbitrary,
+		tokens: termsArbitrary,
+		span: fc.constant(nowhere),
+	}),
+	fc.record({
+		kind: fc.constant("final"),
+		alternatives: fc.array(placeNames, { minLength: 1, maxLength: 3 }),
+		span: fc.constant(nowhere),
+	}),
+	fc.record({
+		kind: fc.constant("invariant"),
+		name: fc.string(),
+		sum: fc.array(fc.record({ weight: fc.integer({ min: -5, max: 5 }), place: nameArbitrary }), {
+			minLength: 1,
+			maxLength: 3,
+		}),
+		constant: fc.integer({ min: -9, max: 9 }),
+		span: fc.constant(nowhere),
+	}),
+);
+
+const colouredPlaces = ["p0", "p1", "p2"];
+const unitPlaces = ["u0", "u1"];
+
+/** One arc to or from a place of colour C: the variable x, a literal token, or both, with counts. */
+function colouredArc(withX: boolean): fc.Arbitrary<string> {
+	return fc
+		.tuple(
+			fc.constantFrom(...colouredPlaces),
+			fc.integer({ min: 1, max: 2 }),
+			fc.constantFrom('"a"', '"b"'),
+			fc.boolean(),
+		)
+		.map(([place, count, token, both]) => {
+			const terms = [
+				...(withX ? [`${count === 1 ? "" : `${String(count)} * `}x`] : []),
+				...(both || !withX ? [token] : []),
+			];
+			return `${place}|${terms.join(", ")}`;
+		});
+}
+
+/** One transition: its arcs as chain lines. When an output gives x, an input takes it. */
+const transitionArbitrary = fc
+	.tuple(
+		fc.boolean(),
+		fc.array(colouredArc(false), { maxLength: 1 }),
+		fc.array(fc.boolean().chain(colouredArc), { maxLength: 2 }),
+		fc.array(fc.tuple(fc.constantFrom(...unitPlaces), fc.integer({ min: 1, max: 2 }), fc.boolean()), {
+			maxLength: 2,
+		}),
+	)
+	.map(([withX, inputs, outputs, units]) => ({
+		inputs: [...(withX ? ["p0|x"] : []), ...inputs],
+		outputs: withX ? outputs : outputs.filter((arc) => !arc.includes("x")),
+		units,
+	}));
+
+/** A file with a colour set, three places of it, two places of UNIT, transitions and an initial marking. */
+const validNetArbitrary: fc.Arbitrary<string> = fc
+	.tuple(
+		fc.array(transitionArbitrary, { minLength: 1, maxLength: 4 }),
+		fc.array(fc.constantFrom(...colouredPlaces), { maxLength: 4 }),
+	)
+	.map(([transitions, marked]) => {
+		const head = ['colour C = "a" | "b"', ...colouredPlaces.map((place) => `place (${place}): C`)];
+		const arcs = transitions.flatMap(({ inputs, outputs, units }, index) => {
+			const name = `[t${String(index)}]`;
+			const coloured = (arc: string): readonly string[] => arc.split("|");
+			return [
+				`${name} -> (u0)`,
+				...inputs.map((arc) => `(${coloured(arc)[0] ?? ""}) -${coloured(arc)[1] ?? ""}-> ${name}`),
+				...outputs.map((arc) => `${name} -${coloured(arc)[1] ?? ""}-> (${coloured(arc)[0] ?? ""})`),
+				...units.map(([place, count, input]) =>
+					input ? `(${place}) -${String(count)} * ()-> ${name}` : `${name} -${String(count)} * ()-> (${place})`,
+				),
+			];
+		});
+		const marking = marked.map(
+			(place, index) => `marking initial (${place}) <- ${index % 2 === 0 ? '"a"' : '2 * "b"'}`,
+		);
+		return [...head, ...arcs, "(u1) -> [never]", "marking initial (u0) <- ()", ...marking].join("\n");
+	});
+
+/** The value without its spans, which printing does not keep. */
+function withoutSpans(value: unknown): unknown {
+	if (Array.isArray(value)) {
+		return value.map(withoutSpans);
+	}
+	if (typeof value === "object" && value !== null) {
+		return Object.fromEntries(
+			Object.entries(value)
+				.filter(([key]) => key !== "span")
+				.map(([key, inner]) => [key, withoutSpans(inner)]),
+		);
+	}
+	return value;
+}
+
+/** The line and column of an offset, counted from the source itself. */
+function position(source: string, offset: number): { readonly line: number; readonly column: number } {
+	const before = source.slice(0, offset).split("\n");
+	return { line: before.length, column: (before.at(-1)?.length ?? 0) + 1 };
+}
+
+describe("properties", () => {
+	test.prop([fc.array(statementArbitrary, { maxLength: 8 })])(
+		"printing a document and parsing the text gives the same document",
+		(statements) => {
+			const document: NetDocument = { statements };
+			const parsed = parseNet(printNet(document));
+			expect(parsed.diagnostics).toStrictEqual([]);
+			expect(withoutSpans(parsed.document)).toStrictEqual(withoutSpans(document));
+		},
+	);
+
+	test.prop([fc.array(statementArbitrary, { maxLength: 8 })])(
+		"each statement's span starts where its line starts and covers its text",
+		(statements) => {
+			const source = printNet({ statements });
+			const parsed = parseNet(source).document.statements;
+			const lines = source.split("\n");
+			for (const [index, { span }] of parsed.entries()) {
+				expect(source.slice(span.start, span.end)).toBe(lines[index]);
+				expect(position(source, span.start)).toStrictEqual({ line: index + 1, column: 1 });
+			}
+		},
+	);
+
+	test.prop([
+		fc.string({
+			unit: fc.constantFrom(...Array.from('()[]-><,*+=|:"\\ \n/abxnet0123colourplacefinalinvariantmarking')),
+		}),
+	])(
+		"any text gives a document or errors, never a throw, and each error's line and column match its offset",
+		(source) => {
+			const { diagnostics } = parseNet(source);
+			const result = readNet(source);
+			const all = result.ok ? diagnostics : result.error;
+			for (const { span } of all) {
+				expect(span.end).toBeGreaterThanOrEqual(span.start);
+				expect(span.end).toBeLessThanOrEqual(source.length);
+				expect(position(source, span.start)).toStrictEqual({ line: span.line, column: span.column });
+			}
+		},
+	);
+
+	test.prop([validNetArbitrary])(
+		"a valid file lowers to a well formed net of petri-net, with a marking of it, whose enabled elements all fire",
+		(source) => {
+			const { net, initial } = lowered(source);
+			expect(netProblems(net)).toStrictEqual([]);
+			expect(markingProblems(net, initial)).toStrictEqual([]);
+			for (const { transition, binding } of enabledElements(net, initial)) {
+				const found = net.transitions.find(({ id }) => id === transition);
+				expect(found === undefined ? false : fire(found, binding, initial).ok).toBe(true);
+			}
+		},
+	);
+});
