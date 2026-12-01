@@ -11,6 +11,7 @@ pnpm net-check [--json] [--max-states N] FILE...
 ```
 
 The command prints one compiler line for each finding, the detail lines below it, and a summary line for each file.
+The usage and the files it cannot read go to standard error.
 `--json` prints one object, `{ passed, files: [{ file, passed, diagnostics }] }`, with the spans of
 `packages/net-text/README.md`. `--max-states` limits each search (default 10,000 states). The exit code is 0 when
 every file passed, 1 when one failed, and 2 for wrong arguments or a file that cannot be read.
@@ -18,7 +19,9 @@ every file passed, 1 when one failed, and 2 for wrong arguments or a file that c
 ```text
 bad.pnet:13:1: error[PA302]: the net stops in a marking that is not final
   path: [stuck] l = "lock"
-  marking: (waiting) <- "p1", "p2"
+  marking after the path:
+    marking initial (waiting) <- "p1", "p2"
+bad.pnet: failed (errors: 2, warnings: 0, notes: 2)
 ```
 
 `checkNet(text, { maxStates })` gives the `CheckReport`, `formatReport(file, report)` gives its lines, and
@@ -28,7 +31,7 @@ bad.pnet:13:1: error[PA302]: the net stops in a marking that is not final
 
 A file with errors gives only those errors (PT codes of `packages/net-text/README.md`). Otherwise there is one
 finding for each check. Proved is a note, refuted an error, and could not decide a warning. A warning does not fail
-the file, so read it: it says that the search stopped at `--max-states`.
+the file, but the summary line says `passed, but a check did not decide; raise --max-states`.
 
 | Code | Check | Points at | Counterexample |
 | ---- | ----- | --------- | -------------- |
@@ -37,8 +40,8 @@ the file, so read it: it says that the search stopped at `--max-states`.
 | PA303 | no transition is dead | the net line; each dead transition | none: no reachable marking enables it |
 | PA304 | each invariant holds | the invariant line | `path` to a marking with another sum, and the marking |
 
-A `path` line is a binding element: `[transition] variable = token`. A `marking` line is a `marking initial` line
-without its keywords, so it can be pasted back as a start. Paths to a deadlock and to a broken invariant are
+A `path` line is a binding element: `[transition] variable = token`. The marking after the path is a list of
+`marking initial` lines, so an agent can paste them into a file as its start. Paths to a deadlock and to a broken invariant are
 shortest ones (`packages/net-analysis/README.md`).
 
 ## 3 Invariants
@@ -49,8 +52,9 @@ Paths are relative to this package.
   `test/check.test.ts` "a lock that is never given back gives the shortest path to the deadlock and to the broken
   invariant", "finds the deadlock of the philosophers who each hold one fork, without a final line" and
   "points an unbounded place and a dead transition at their lines".
-- A file passes exactly when no finding is an error. Test: `test/check.test.ts`
-  "any text gives a report and no throw; it passes exactly when no finding is an error".
+- A file that reads gets one finding for each check and each invariant; a file that does not gets only its text
+  errors. Test: `test/check.test.ts`
+  "a file that reads gets one finding for each check and each invariant, each at a span of the file".
 - The command's output and exit codes. Tests: `test/check.test.ts`
   "prints the findings of each file and a summary line, and exits 1 when one file fails" and
   "prints the usage and exits 2 for wrong arguments, and names a file it cannot read".

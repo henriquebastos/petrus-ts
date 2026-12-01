@@ -2,8 +2,11 @@ import type { Severity } from "@petrus/net-text";
 import type { CheckReport } from "./check.ts";
 import { checkNet, formatReport } from "./check.ts";
 
-/** What the command prints and the exit code: 0 when every file passed, 1 when one failed, 2 for a usage error. */
-export type CommandOutput = { readonly stdout: string; readonly exitCode: number };
+/**
+ * What the command prints and the exit code: 0 when every file passed, 1 when one failed, 2 for a usage error or a
+ * file it cannot read. The findings go to `stdout`; the usage and the files it cannot read go to `stderr`.
+ */
+export type CommandOutput = { readonly stdout: string; readonly stderr: string; readonly exitCode: number };
 
 /** The text of a file, or `undefined` when it cannot be read. */
 export type ReadFile = (file: string) => string | undefined;
@@ -21,14 +24,14 @@ type Options = { readonly json: boolean; readonly maxStates: number; readonly fi
 export function netCheckCommand(args: readonly string[], read: ReadFile): CommandOutput {
 	const options = parseArguments(args);
 	if (options === undefined) {
-		return { stdout: usage, exitCode: 2 };
+		return { stdout: "", stderr: usage, exitCode: 2 };
 	}
 	const results = options.files.map((file) => ({ file, text: read(file) }));
 	const unread = results
 		.filter(({ text }) => text === undefined)
 		.map(({ file }) => `${file}: error: cannot read the file\n`);
 	if (unread.length > 0) {
-		return { stdout: unread.join(""), exitCode: 2 };
+		return { stdout: "", stderr: unread.join(""), exitCode: 2 };
 	}
 	const reports = results.map(({ file, text }) => ({
 		file,
@@ -37,6 +40,7 @@ export function netCheckCommand(args: readonly string[], read: ReadFile): Comman
 	const passed = reports.every((report) => report.passed);
 	return {
 		stdout: options.json ? `${JSON.stringify({ passed, files: reports })}\n` : reports.map(textOf).join(""),
+		stderr: "",
 		exitCode: passed ? 0 : 1,
 	};
 }
@@ -48,7 +52,16 @@ function textOf(report: CheckReport & { readonly file: string }): string {
 		const count = report.diagnostics.filter((diagnostic) => diagnostic.severity === severity).length;
 		return `${severity}s: ${String(count)}`;
 	});
-	return `${formatReport(report.file, report)}${report.file}: ${report.passed ? "passed" : "failed"} (${counts.join(", ")})\n`;
+	return `${formatReport(report.file, report)}${report.file}: ${verdictOf(report)} (${counts.join(", ")})\n`;
+}
+
+/** A warning passes, but the summary says that a check did not decide, so a loop that stops on 0 still sees it. */
+function verdictOf(report: CheckReport): string {
+	if (!report.passed) {
+		return "failed";
+	}
+	const undecided = report.diagnostics.some(({ severity }) => severity === "warning");
+	return undecided ? "passed, but a check did not decide; raise --max-states" : "passed";
 }
 
 function parseArguments(args: readonly string[]): Options | undefined {
@@ -60,7 +73,8 @@ function parseArguments(args: readonly string[]): Options | undefined {
 }
 
 function isValid(args: readonly string[], files: readonly string[], limit: string | undefined): boolean {
-	return files.length > 0 && args.every(isKnown) && /^[1-9]\d*$/.test(limit ?? "");
+	const once = args.filter((arg) => arg === "--max-states").length <= 1;
+	return files.length > 0 && once && args.every(isKnown) && /^[1-9]\d*$/.test(limit ?? "");
 }
 
 function isKnown(arg: string): boolean {

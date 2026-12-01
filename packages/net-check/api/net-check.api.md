@@ -23,6 +23,7 @@ export type CheckReport = {
 // @public
 export type CommandOutput = {
     readonly stdout: string;
+    readonly stderr: string;
     readonly exitCode: number;
 };
 

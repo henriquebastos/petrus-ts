@@ -10,9 +10,10 @@ export type Lexeme = { readonly kind: LexemeKind; readonly text: string; readonl
 /** The lexemes of the source, one list for each line that holds any, and the errors of characters it cannot read. */
 export type Lines = { readonly lines: readonly (readonly Lexeme[])[]; readonly diagnostics: readonly Diagnostic[] };
 
-// The alternatives are tried in this order at each offset; `bad` takes one character that nothing else takes.
+// The alternatives are tried in this order at each offset; `bad` takes one code point that nothing else takes, even
+// a line separator, so the sticky search never stops early. A byte order mark is a space.
 const lexemePattern =
-	/(?<space>[ \t\r]+)|(?<comment>\/\/[^\n]*)|(?<newline>\n)|(?<string>"(?:[^"\\\n]|\\.)*")|(?<open>"[^\n]*)|(?<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?<word>[A-Za-z_][A-Za-z0-9_]*)|(?<symbol>->|<-|[()[\],*+=|:-])|(?<bad>.)/gy;
+	/(?<space>[ \t\r\uFEFF]+)|(?<comment>\/\/[^\n]*)|(?<newline>\n)|(?<string>"(?:[^"\\\n]|\\.)*")|(?<open>"[^\n]*)|(?<number>\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)|(?<word>[A-Za-z_][A-Za-z0-9_]*)|(?<symbol>->|<-|[()[\],*+=|:-])|(?<bad>[^])/guy;
 
 type Kind = LexemeKind | "space" | "comment" | "newline" | "open" | "bad";
 

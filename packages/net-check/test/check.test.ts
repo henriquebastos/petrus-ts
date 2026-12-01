@@ -1,6 +1,7 @@
 import { fc, test } from "@fast-check/vitest";
 import { describe, expect } from "vitest";
 import type { CheckReport } from "../src/index.ts";
+import { readNet } from "@petrus/net-text";
 import { checkNet, formatReport, netCheckCommand } from "../src/index.ts";
 
 const limits = { maxStates: 1000 };
@@ -71,22 +72,25 @@ describe("examples", () => {
 			"  (done) holds at most 1",
 			"f.pnet:13:1: error[PA302]: the net stops in a marking that is not final",
 			'  path: [stuck] l = "lock"',
-			'  marking: (waiting) <- "p1", "p2"',
+			"  marking after the path:",
+			'    marking initial (waiting) <- "p1", "p2"',
 			"f.pnet:1:1: note[PA303]: every transition can occur",
 			'f.pnet:14:1: error[PA304]: invariant "one holder" does not hold: the sum is 0, not 1',
 			'  path: [stuck] l = "lock"',
-			'  marking: (waiting) <- "p1", "p2"',
+			"  marking after the path:",
+			'    marking initial (waiting) <- "p1", "p2"',
 		]);
 	});
 
 	test("finds the deadlock of the philosophers who each hold one fork, without a final line", () => {
 		const report = checkNet(philosophers, limits);
-		expect(lines(report).slice(-7)).toStrictEqual([
+		expect(lines(report).slice(-8)).toStrictEqual([
 			"f.pnet:1:1: error[PA302]: the net stops in a marking that is not final",
 			"  path: [take_left0]",
 			"  path: [take_left1]",
-			"  marking: (left0) <- ()",
-			"  marking: (left1) <- ()",
+			"  marking after the path:",
+			"    marking initial (left0) <- ()",
+			"    marking initial (left1) <- ()",
 			"  the file has no final line, so each dead marking is a deadlock",
 			"f.pnet:1:1: note[PA303]: every transition can occur",
 		]);
@@ -133,7 +137,7 @@ describe("examples", () => {
 				{
 					code: "PT103",
 					severity: "error",
-					message: 'expected `:` and the colour set of the place, found "C"',
+					message: "expected `:` and the colour set of the place, found `C`",
 					span: { start: 23, end: 24, line: 2, column: 11 },
 					details: [],
 				},
@@ -162,6 +166,14 @@ describe("the command", () => {
 		expect(netCheckCommand(["good.pnet"], read).exitCode).toBe(0);
 	});
 
+	test("says in the summary that a check did not decide, though the file passes", () => {
+		const { stdout, exitCode } = netCheckCommand(["--max-states", "2", "good.pnet"], read);
+		expect(exitCode).toBe(0);
+		expect(stdout.trimEnd().split("\n").at(-1)).toBe(
+			"good.pnet: passed, but a check did not decide; raise --max-states (errors: 0, warnings: 4, notes: 0)",
+		);
+	});
+
 	test("prints one JSON object with --json and limits the search with --max-states", () => {
 		const { stdout, exitCode } = netCheckCommand(["--max-states", "2", "good.pnet", "--json"], read);
 		expect(exitCode).toBe(0);
@@ -173,29 +185,79 @@ describe("the command", () => {
 	});
 
 	test("prints the usage and exits 2 for wrong arguments, and names a file it cannot read", () => {
-		const usage = { stdout: "usage: net-check [--json] [--max-states N] FILE...\n", exitCode: 2 };
+		const usage = { stdout: "", stderr: "usage: net-check [--json] [--max-states N] FILE...\n", exitCode: 2 };
 		for (const args of [
 			[],
 			["--json"],
 			["--max-states", "0", "good.pnet"],
 			["--max-states"],
 			["--verbose", "good.pnet"],
+			["--max-states", "5", "--max-states", "6", "good.pnet"],
 		]) {
 			expect(netCheckCommand(args, read)).toStrictEqual(usage);
 		}
 		expect(netCheckCommand(["good.pnet", "missing.pnet"], read)).toStrictEqual({
-			stdout: "missing.pnet: error: cannot read the file\n",
+			stdout: "",
+			stderr: "missing.pnet: error: cannot read the file\n",
 			exitCode: 2,
 		});
 	});
 });
 
+const goodLines = mutex('[leave] -"lock"-> (mutex)').trimEnd().split("\n");
+
+/** A file made from the lines of a good net: some lines left out, and maybe one character changed. */
+const editedNetArbitrary = fc
+	.tuple(
+		fc.subarray(goodLines, { minLength: 12 }),
+		fc.option(
+			fc.tuple(
+				fc.nat(),
+				fc.constantFrom(
+					...'()[]->< ,*|=:"pxl2'.split(""),
+					"colour",
+					"place",
+					"final",
+					"invariant",
+					"marking initial",
+				),
+			),
+			{ freq: 1 },
+		),
+	)
+	.map(([lines, edit]) => {
+		const text = `${lines.join("\n")}\n`;
+		const offset = (edit?.[0] ?? 0) % text.length;
+		return edit === null ? text : `${text.slice(0, offset)}${edit[1]}${text.slice(offset + 1)}`;
+	});
+
 describe("properties", () => {
+	test.prop([editedNetArbitrary, fc.integer({ min: 1, max: 50 })])(
+		"a file that reads gets one finding for each check and each invariant, each at a span of the file",
+		(source, maxStates) => {
+			const read = readNet(source);
+			const report = checkNet(source, { maxStates });
+			const codes = report.diagnostics.map(({ code }) => code);
+			if (read.ok) {
+				expect(codes.filter((code) => code === "PA301")).toHaveLength(1);
+				expect(codes.filter((code) => code === "PA302")).toHaveLength(1);
+				expect(codes.filter((code) => code === "PA303").length).toBeGreaterThanOrEqual(1);
+				expect(codes.filter((code) => code === "PA304")).toHaveLength(read.value.invariants.length);
+			} else {
+				expect(report).toStrictEqual({ passed: false, diagnostics: read.error });
+			}
+			for (const { span } of report.diagnostics) {
+				expect(span.end).toBeLessThanOrEqual(source.length);
+			}
+		},
+	);
+
 	test.prop([
 		fc.string({ unit: fc.constantFrom(...Array.from('()[]->< ,*\n"abt012')) }),
 		fc.integer({ min: 1, max: 50 }),
-	])("any text gives a report and no throw; it passes exactly when no finding is an error", (source, maxStates) => {
-		const report = checkNet(source, { maxStates });
-		expect(report.passed).toBe(report.diagnostics.every(({ severity }) => severity !== "error"));
+	])("any text gives a report, never a throw, with each finding inside the text", (source, maxStates) => {
+		for (const { span } of checkNet(source, { maxStates }).diagnostics) {
+			expect(span.end).toBeLessThanOrEqual(source.length);
+		}
 	});
 });

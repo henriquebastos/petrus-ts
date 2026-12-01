@@ -17,15 +17,18 @@ export function pathLines(label: string, path: readonly BindingElement[]): reado
 }
 
 /**
- * One line for each place that holds tokens, in the form of a `marking initial` line, so the marking can be pasted
- * back as a start: `marking: (place) <- 2 * "a", "b"`. An empty marking is one line.
+ * The marking after the path: a heading, then one `marking initial` line for each place that holds tokens, so an
+ * agent can paste the lines into a file as its start: `marking initial (place) <- 2 * "a", "b"`.
  */
 export function markingLines(marking: Marking): readonly string[] {
 	const places = Object.entries(marking).filter(([, tokens]) => tokens.length > 0);
 	if (places.length === 0) {
-		return ["marking: every place is empty"];
+		return ["marking after the path: every place is empty"];
 	}
-	return places.map(([place, tokens]) => `marking: (${place}) <- ${multiset(tokens)}`);
+	return [
+		"marking after the path:",
+		...places.map(([place, tokens]) => `  marking initial (${place}) <- ${multiset(tokens)}`),
+	];
 }
 
 /** Equal tokens as one term with a count, in order of first appearance. */

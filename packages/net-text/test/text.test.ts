@@ -137,14 +137,14 @@ describe("examples", () => {
 			"f.pnet:3:12: error[PT103]: expected `]`, found the end of the line",
 			"f.pnet:4:6: error[PT101]: a string has no closing quote on its line",
 			'f.pnet:5:5: error[PT102]: the character "~" has no meaning here',
-			'f.pnet:6:9: error[PT103]: expected `initial`, found "("',
-			'f.pnet:7:11: error[PT103]: expected `:` and the colour set of the place, found "Process"',
-			'f.pnet:8:11: error[PT103]: expected the name of the invariant, a string, found "("',
-			"f.pnet:9:21: error[PT103]: expected an integer constant, found the end of the line",
-			'f.pnet:10:6: error[PT103]: expected a count of 1 or more, found "0"',
+			"f.pnet:6:9: error[PT103]: expected `initial`, found `(`",
+			"f.pnet:7:11: error[PT103]: expected `:` and the colour set of the place, found `Process`",
+			"f.pnet:8:11: error[PT103]: expected the name of the invariant, a string, found `(`",
+			"f.pnet:9:21: error[PT103]: expected an integer constant, found `1.5`",
+			"f.pnet:10:6: error[PT103]: expected a count from 1 to 10000, found `0`",
 			"f.pnet:11:4: error[PT103]: expected an arc: `->` or `-` inscription `->`, found the end of the line",
-			'f.pnet:12:11: error[PT103]: expected the end of the line, found "("',
-			"f.pnet:13:12: error[PT103]: expected a JSON string: an escape or a control character is not valid, found the end of the line",
+			"f.pnet:12:11: error[PT103]: expected the end of the line, found `(`",
+			'f.pnet:13:12: error[PT103]: expected a JSON string: an escape or a control character is not valid, found `"\\q"`',
 		]);
 		expect(printNet(document)).toBe("(p) -x-> [t]\n");
 	});
@@ -175,10 +175,9 @@ describe("examples", () => {
 			"f.pnet:2:8: error[PT201]: colour set C is declared twice",
 			"f.pnet:4:8: error[PT201]: place p is declared twice",
 			"f.pnet:5:12: error[PT202]: colour set Nope is not declared",
-			"f.pnet:6:5: error[PT207]: token () is not in C, the colour set of place p",
+			"f.pnet:6:5: error[PT207]: token () (a bare `->` carries one) is not in C, the colour set of place p",
 			"f.pnet:6:13: error[PT205]: variable y is on no input arc of t, so no binding gives it a value",
 			"f.pnet:7:15: error[PT206]: variable x holds C, but place r holds UNIT",
-			"f.pnet:8:6: error[PT204]: variable x takes C elsewhere, but place q holds UNIT",
 			"f.pnet:9:5: error[PT203]: an arc must join a place and a transition, not two places",
 			"f.pnet:10:5: error[PT203]: an arc must join a place and a transition, not two transitions",
 			'f.pnet:11:6: error[PT207]: token "z" is not in UNIT, the colour set of place r',
@@ -191,9 +190,39 @@ describe("examples", () => {
 		]);
 	});
 
+	test("refuses a count above 10000, a number JSON cannot hold, a comma between colour values and a new UNIT", () => {
+		const { diagnostics } = parseNet(
+			'marking initial (p) <- 10001 * ()\nmarking initial (p) <- 10000 * ()\ncolour C = 1e999\ncolour D = -1e999\ncolour E = "a", "b"\n',
+		);
+		expect(diagnostics.map((diagnostic) => formatDiagnostic("f.pnet", diagnostic))).toStrictEqual([
+			"f.pnet:1:24: error[PT103]: expected a count from 1 to 10000, found `10001`",
+			"f.pnet:3:12: error[PT103]: expected a finite number, found `1e999`",
+			"f.pnet:4:13: error[PT103]: expected a finite number, found `1e999`",
+			"f.pnet:5:15: error[PT103]: expected `|` between the values of a colour set, found `,`",
+		]);
+		expect(errors('colour UNIT = "x"\n(p) -> [t]\n')).toStrictEqual([
+			"f.pnet:1:8: error[PT201]: colour set UNIT is built in",
+		]);
+	});
+
+	test("a line separator, a tab and an emoji are lexemes or errors, never the end of the file; a byte order mark is a space", () => {
+		const { document, diagnostics } = parseNet("\uFEFF(p) -> [t]\n(p)\u2028 -> [u]\n\t(q) -> [v] 🙂\n(r) -> [w]\n");
+		expect(diagnostics.map((diagnostic) => formatDiagnostic("f.pnet", diagnostic))).toStrictEqual([
+			'f.pnet:2:4: error[PT102]: the character "\u2028" has no meaning here',
+			'f.pnet:3:13: error[PT102]: the character "🙂" has no meaning here',
+		]);
+		expect(printNet(document)).toBe("(p) -> [t]\n(r) -> [w]\n");
+	});
+
+	test("a place with an unknown colour set gives one error, at its place line, and no error at its arcs", () => {
+		expect(errors('colour C = "a"\nplace (q): Nope\n(q) -x-> [t] -x-> (q)\n(q) -"b"-> [t]\n')).toStrictEqual([
+			"f.pnet:2:12: error[PT202]: colour set Nope is not declared",
+		]);
+	});
+
 	test("returns only the syntax errors when a line does not parse, so the rest gives no false errors", () => {
 		expect(errors("place (p) C\n(p) -> [t]\nmarking initial (q) <- ()\n")).toStrictEqual([
-			'f.pnet:1:11: error[PT103]: expected `:` and the colour set of the place, found "C"',
+			"f.pnet:1:11: error[PT103]: expected `:` and the colour set of the place, found `C`",
 		]);
 	});
 
@@ -226,15 +255,17 @@ const nameArbitrary = fc.stringMatching(/^[A-Za-z_][A-Za-z0-9_]{0,5}$/).map((tex
 const variableArbitrary = fc
 	.stringMatching(/^[A-Za-z_][A-Za-z0-9_]{0,5}$/)
 	.filter((text) => !["true", "false", "null"].includes(text));
+const textArbitrary = fc.string({ unit: "binary" });
 const tokenArbitrary: fc.Arbitrary<Token> = fc.oneof(
-	fc.string(),
+	textArbitrary,
 	fc.integer({ min: -1000, max: 1000 }),
+	fc.constantFrom(Number.MAX_VALUE, -Number.MAX_VALUE, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER, 1e21, 1.5e-7),
 	fc.double({ noNaN: true, noDefaultInfinity: true }).map((value) => value + 0),
 	fc.boolean(),
 	fc.constant(null),
 );
 const termArbitrary: fc.Arbitrary<Term> = fc.record({
-	count: fc.integer({ min: 1, max: 4 }),
+	count: fc.oneof(fc.integer({ min: 1, max: 4 }), fc.constant(10_000)),
 	value: fc.oneof(
 		variableArbitrary.map((name) => ({ kind: "variable" as const, name })),
 		tokenArbitrary.map((token) => ({ kind: "token" as const, token })),
@@ -248,7 +279,7 @@ const statementArbitrary: fc.Arbitrary<Statement> = fc.oneof(
 	fc.record({
 		kind: fc.constant("net"),
 		name: nameArbitrary,
-		title: fc.option(fc.string(), { nil: undefined }),
+		title: fc.option(textArbitrary, { nil: undefined }),
 		span: fc.constant(nowhere),
 	}),
 	fc.record({
@@ -291,12 +322,21 @@ const statementArbitrary: fc.Arbitrary<Statement> = fc.oneof(
 	}),
 	fc.record({
 		kind: fc.constant("invariant"),
-		name: fc.string(),
-		sum: fc.array(fc.record({ weight: fc.integer({ min: -5, max: 5 }), place: nameArbitrary }), {
-			minLength: 1,
-			maxLength: 3,
-		}),
-		constant: fc.integer({ min: -9, max: 9 }),
+		name: textArbitrary,
+		sum: fc.array(
+			fc.record({
+				weight: fc.oneof(
+					fc.integer({ min: -5, max: 5 }),
+					fc.constantFrom(Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER),
+				),
+				place: nameArbitrary,
+			}),
+			{
+				minLength: 1,
+				maxLength: 3,
+			},
+		),
+		constant: fc.oneof(fc.integer({ min: -9, max: 9 }), fc.constant(-Number.MAX_SAFE_INTEGER)),
 		span: fc.constant(nowhere),
 	}),
 );
@@ -411,7 +451,10 @@ describe("properties", () => {
 
 	test.prop([
 		fc.string({
-			unit: fc.constantFrom(...Array.from('()[]-><,*+=|:"\\ \n/abxnet0123colourplacefinalinvariantmarking')),
+			unit: fc.oneof(
+				fc.constantFrom(...Array.from('()[]-><,*+=|:"\\ \n/abxnet0123colourplacefinalinvariantmarking')),
+				fc.constantFrom("\u2028", "\t", "\r", "\uFEFF", "é", "🙂", "9999999", "1e999"),
+			),
 		}),
 	])(
 		"any text gives a document or errors, never a throw, and each error's line and column match its offset",

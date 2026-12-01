@@ -31,7 +31,8 @@ invariant "one holder" (mutex) + (busy) = 1
 - `place (p): C` gives a place its colour set. A place that only a chain names has colour set `UNIT`.
 - A chain joins places `(p)` and transitions `[t]` with arcs. An arc's inscription is a list of terms between `-`
   and `->`. A term is a variable or a JSON value, with an optional count: `2 * x, "a"` is Jensen's multiset
-  ``2`x ++ 1`"a"``. A bare `->` carries one `()`.
+  ``2`x ++ 1`"a"``. A count is from 1 to 10,000. A bare `->` carries one `()`. Numbers are finite, as JSON has
+  no infinity.
 - A variable takes the colour set of the places it takes from; all of them must agree. An output arc may give only
   a variable that an input arc takes. There are no guards and no computed expressions yet.
 - `marking initial (p) <- terms` adds tokens to the initial marking.
@@ -50,7 +51,7 @@ invariant "one holder" (mutex) + (busy) = 1
 
 A span holds offsets in UTF-16 code units, and a line and a column from 1. The codes are PT101 (an unclosed
 string), PT102 (a character with no meaning), PT103 (a lexeme the parser did not expect), PT201 (a name declared
-twice), PT202 (an unknown colour set), PT203 (an arc between two places or two transitions), PT204 (a variable with
+twice, or a colour set named `UNIT`), PT202 (an unknown colour set; its place gives no more errors), PT203 (an arc between two places or two transitions), PT204 (a variable with
 two colour sets), PT205 (an output variable that no input takes), PT206 (an output variable of another colour
 set), PT207 (a token outside the colour set of its place), PT208 (an unknown place) and PT209 (a name in a marking).
 

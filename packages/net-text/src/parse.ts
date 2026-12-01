@@ -68,6 +68,9 @@ function colourStatement(cursor: Cursor, start: Span): Statement {
 	while (accept(cursor, "|") !== undefined) {
 		values.push(literal(cursor));
 	}
+	if (isAt(cursor, ",")) {
+		fail(cursor, "`|` between the values of a colour set");
+	}
 	return { kind: "colour", name, values, span: spanFrom(cursor, start) };
 }
 
@@ -200,12 +203,19 @@ function termValue(cursor: Cursor): Term["value"] {
 	return { kind: "token", token: literal(cursor).token };
 }
 
-/** The count before `*`: a whole number of 1 or more. */
+/** The largest count of a term. A count makes that many tokens, so a larger one would only exhaust memory. */
+const maxCount = 10_000;
+
+function isCount(count: number): boolean {
+	return Number.isSafeInteger(count) && count >= 1 && count <= maxCount;
+}
+
+/** The count before `*`: a whole number from 1 to `maxCount`. */
 function countOf(cursor: Cursor): number {
 	const lexeme = peek(cursor);
 	const count = lexeme?.kind === "number" ? Number(lexeme.text) : Number.NaN;
-	if (!(Number.isSafeInteger(count) && count >= 1)) {
-		fail(cursor, "a count of 1 or more");
+	if (!isCount(count)) {
+		fail(cursor, `a count from 1 to ${String(maxCount)}`);
 	}
 	cursor.index += 2;
 	return count;
@@ -236,8 +246,17 @@ function wordOrNumber(cursor: Cursor, start: Span): Literal {
 		cursor.index += 1;
 		return { token: wordTokens.get(first.text) ?? null, span: start };
 	}
+	return numberLiteral(cursor, start);
+}
+
+function numberLiteral(cursor: Cursor, start: Span): Literal {
 	const sign = minus(cursor);
-	const magnitude = Number(take(cursor, "number", "a token: a JSON string, number, true, false, null or ()").text);
+	const lexeme = take(cursor, "number", "a token: a JSON string, number, true, false, null or ()");
+	const magnitude = Number(lexeme.text);
+	if (!Number.isFinite(magnitude)) {
+		// A colour set holds only JSON values, and JSON has no infinity (packages/petri-net/src/net.ts).
+		fail(cursor, "a finite number", lexeme);
+	}
 	return { token: sign * magnitude, span: spanFrom(cursor, start) };
 }
 
@@ -245,7 +264,7 @@ function integer(cursor: Cursor, what: string): number {
 	const lexeme = take(cursor, "number", what);
 	const value = Number(lexeme.text);
 	if (!Number.isSafeInteger(value)) {
-		fail(cursor, what, lexeme.span);
+		fail(cursor, what, lexeme);
 	}
 	return value;
 }
@@ -256,7 +275,7 @@ function stringOf(cursor: Cursor): string {
 		const value: unknown = JSON.parse(lexeme.text);
 		return typeof value === "string" ? value : "";
 	} catch {
-		fail(cursor, "a JSON string: an escape or a control character is not valid", lexeme.span);
+		fail(cursor, "a JSON string: an escape or a control character is not valid", lexeme);
 		return "";
 	}
 }
@@ -299,11 +318,14 @@ function take(cursor: Cursor, kind: LexemeKind, what: string): Lexeme {
 }
 
 /** Records the first error of the line and returns an empty lexeme in its place. */
-function fail(cursor: Cursor, what: string, span = hereSpan(cursor)): Lexeme {
-	const found = peek(cursor);
-	const seen = found === undefined ? "the end of the line" : JSON.stringify(found.text);
-	cursor.failure ??= error("PT103", `expected ${what}, found ${seen}`, span);
+function fail(cursor: Cursor, what: string, found: Lexeme | undefined = peek(cursor)): Lexeme {
+	const span = found?.span ?? hereSpan(cursor);
+	cursor.failure ??= error("PT103", `expected ${what}, found ${described(found)}`, span);
 	return { kind: "symbol", text: "", span };
+}
+
+function described(found: Lexeme | undefined): string {
+	return found === undefined ? "the end of the line" : `\`${found.text}\``;
 }
 
 /** The span of the next lexeme, or an empty span after the last one. */

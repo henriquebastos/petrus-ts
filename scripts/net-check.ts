@@ -13,6 +13,7 @@ function readText(file: string): string | undefined {
 	}
 }
 
-const { stdout, exitCode } = netCheckCommand(process.argv.slice(2), readText);
+const { stdout, stderr, exitCode } = netCheckCommand(process.argv.slice(2), readText);
 process.stdout.write(stdout);
+process.stderr.write(stderr);
 process.exitCode = exitCode;

@@ -52,6 +52,17 @@ export type LoweredNet = {
 /** Jensen's colour set UNIT, with one value, `()`. A place that no `place` line declares has this colour set. */
 const unit: ColourSet = { name: "UNIT", contains: (token) => token === null };
 
+/**
+ * The colour set of a place whose `place` line names an unknown colour set. That line has an error already, so the
+ * checks that compare colour sets accept this one: an agent sees one error, at the line to fix.
+ */
+const unknownColour: ColourSet = { name: "unknown", contains: () => true };
+
+/** Whether a variable or token of colour set `one` fits a place of colour set `other`. */
+function agrees(one: ColourSet, other: ColourSet): boolean {
+	return one === other || one === unknownColour || other === unknownColour;
+}
+
 const startOfFile: Span = { start: 0, end: 0, line: 1, column: 1 };
 
 type PlaceEntry = { readonly place: Place; readonly span: Span };
@@ -134,7 +145,8 @@ function sourcesOf(
 function declareColours(lowering: Lowering, statements: readonly Extract<Statement, { kind: "colour" }>[]): void {
 	for (const { name, values } of statements) {
 		if (lowering.colours.has(name.text)) {
-			lowering.problems.push(error("PT201", `colour set ${name.text} is declared twice`, name.span));
+			const twice = name.text === unit.name ? "is built in" : "is declared twice";
+			lowering.problems.push(error("PT201", `colour set ${name.text} ${twice}`, name.span));
 		}
 		const keys = new Set(values.map(({ token }) => tokenKey(token)));
 		lowering.colours.set(name.text, { name: name.text, contains: (token) => keys.has(tokenKey(token)) });
@@ -150,7 +162,10 @@ function declarePlaces(lowering: Lowering, statements: readonly Extract<Statemen
 		if (lowering.places.has(place.text)) {
 			lowering.problems.push(error("PT201", `place ${place.text} is declared twice`, place.span));
 		}
-		lowering.places.set(place.text, { place: { id: placeId(place.text), colourSet: colourSet ?? unit }, span });
+		lowering.places.set(place.text, {
+			place: { id: placeId(place.text), colourSet: colourSet ?? unknownColour },
+			span,
+		});
 	}
 }
 
@@ -237,7 +252,7 @@ function inputVariables(lowering: Lowering, inputs: readonly ArcDraft[]): Readon
 		for (const { name, span } of variableTerms(inscription)) {
 			const known = variables.get(name) ?? place.colourSet;
 			variables.set(name, known);
-			if (known !== place.colourSet) {
+			if (!agrees(known, place.colourSet)) {
 				lowering.problems.push(
 					error(
 						"PT204",
@@ -268,7 +283,7 @@ function checkOutputVariables(
 				),
 			);
 		}
-		if (colourSet !== undefined && colourSet !== place.colourSet) {
+		if (colourSet !== undefined && !agrees(colourSet, place.colourSet)) {
 			lowering.problems.push(
 				error(
 					"PT206",
@@ -283,7 +298,7 @@ function checkOutputVariables(
 function checkTokens(lowering: Lowering, place: Place, terms: readonly Term[]): void {
 	for (const term of terms) {
 		if (term.value.kind === "token" && !place.colourSet.contains(term.value.token)) {
-			const text = tokenText(term.value.token);
+			const text = term.value.token === null ? "() (a bare `->` carries one)" : tokenText(term.value.token);
 			lowering.problems.push(
 				error(
 					"PT207",
