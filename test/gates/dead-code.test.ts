@@ -11,14 +11,11 @@ const knipReport = obj(
 	},
 	{ open: true },
 );
-const expectedIssues = obj(
-	{
-		exports: arr(str()),
-		dependencies: arr(str()),
-		unlisted: arr(str()),
-	},
-	{ open: true },
-);
+const expectedIssues = obj({
+	exports: arr(str()),
+	dependencies: arr(str()),
+	unlisted: arr(str()),
+});
 
 test("knip reports the planted unused export, unused dependency and unlisted import", async () => {
 	const fixture = join(repoRoot, "fixtures", "dead");

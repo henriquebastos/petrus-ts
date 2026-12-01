@@ -129,6 +129,18 @@ test("reviews one revision once and treats repeated admission as the same fact",
 	await expect(demo.admit({ seq: -1, sha: "invalid" })).rejects.toThrow();
 });
 
+test("a finding with a field more from the reviewer reaches the tokens with only its id and note", async () => {
+	const demo = await openDemo(() => [{ ...finding(1), severity: "high" }]);
+	onTestFinished(demo.close);
+	await demo.admit(revision(1));
+	await demo.runReady();
+	demo.moveTo(10);
+	await demo.runReady();
+	const state = await demo.instance.state(context);
+	expect(state.marking[reportsPlace.id]).toStrictEqual([{ ...revision(1), findings: [finding(1)] }]);
+	expect(state.marking[memories.id]).toStrictEqual([{ reviewedSeq: 1, findings: [finding(1)] }]);
+});
+
 test("adopts all queued revisions before selecting, regardless of token order", async () => {
 	const demo = await openDemo(() => []);
 	onTestFinished(demo.close);

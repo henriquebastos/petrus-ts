@@ -39,7 +39,8 @@ export async function openDemo(reviewer: Reviewer): Promise<Demo> {
 			wait: ({ input }, rt, ctx) => rt.sleepUntil(input.startedAt + 10, { phase: "review" }, ctx),
 			review: async ({ input }, rt, ctx) => {
 				const { w } = parse(reviewBinding, input.binding);
-				const value = parse(findingsOf, await reviewer(w, ctx));
+				// `Findings` is open, so the reviewer's findings may carry more fields; the tokens get only these two.
+				const value = parse(findingsOf, await reviewer(w, ctx)).map(({ id, note }) => ({ id, note }));
 				return rt.commit(
 					() => ({ status: "terminal", outcome: { status: "completed", result: { variant: "reviewed", value } } }),
 					ctx,

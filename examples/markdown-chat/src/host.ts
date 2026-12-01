@@ -73,8 +73,8 @@ export type HostOptions = {
 	readonly retryDelayMs: number;
 	/**
 	 * Durable's wait before its first retry of a failed model request; each next retry waits twice as long. A request
-	 * that was in flight when the host died counts as a failed attempt. After Durable's last retry the message is
-	 * unanswered with the reason `interrupted`.
+	 * that was in flight when the host died counts as a failed attempt. When Durable's last retry fails the message is
+	 * unanswered: with the reason `interrupted` when the host died during it, `model_error` when the model failed.
 	 */
 	readonly modelRetryDelayMs: number;
 	/**
