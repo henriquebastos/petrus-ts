@@ -73,8 +73,9 @@ function withFrames(view: LiveView, update: Extract<LiveMessage, { type: "frames
 
 /**
  * A feed sends all its notes again, after the snapshot, to each display that connects. A note that the view holds
- * at its `seq` changes nothing. Another note at a `seq` that the view holds comes from a new feed of the same
- * instance, after a restart of its host: the view drops its notes from that `seq` on and takes this one. A feed
+ * at its `seq` changes nothing. Another note at a `seq` that the view holds starts the notes again from there: the
+ * view drops its notes from that `seq` on and takes this one. It comes from a new feed of the same instance, after
+ * a restart of its host, or from a feed that puts other notes before its own and sends them all again. A feed
  * counts from 0, so the first note of a new feed drops every note of the feed before it. A `seq` past the next
  * one means the display missed a note.
  */

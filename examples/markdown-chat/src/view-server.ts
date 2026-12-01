@@ -123,7 +123,7 @@ export async function openViewServer(options: ViewServerOptions): Promise<ViewSe
 			refuse(response, 400, "The request target is malformed");
 			return;
 		}
-		// The page asks for the feed at this path: `viewer/main.tsx` has the same literal.
+		// The page asks for the feed at this path: `viewer/main.tsx` opens `./events`, relative to the page at `/`.
 		if (path === "/events") {
 			const end = streamFeed(response, options);
 			displayEnders.add(end);

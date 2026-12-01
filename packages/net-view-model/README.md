@@ -32,7 +32,8 @@ check its replay, or a read failed. `readLiveMessage` validates the shape of an 
 follow what the view holds: the display then opens the feed again, and its first snapshot replaces the view.
 `emptyLiveView` is the view before any message.
 A feed sends its notes again after each snapshot. A note the view holds at its `seq` changes nothing; another
-note at that `seq` comes from a new feed of the same instance, and the log goes on from there.
+note at that `seq` starts the log again from there: it comes from a new feed of the same instance, or from a
+feed that puts other notes before its own.
 The host supplies `instance`. It names one net instance over restarts of its host.
 A snapshot keeps the notes of its instance and those that came before any snapshot, and drops those of another.
 A `starting` and a `failed` keep the recording and the notes of the view and set its `status`, which is

@@ -72,6 +72,9 @@ export function createLiveFeed(clock: Clock): LiveFeed {
 			};
 		},
 		note: (text) => {
+			// `position` counts the frames that this feed has sent, not the entries of the log: 0 until the follower
+			// gives its snapshot, and 1 until its first read. So the lines of a start after a restart sit at the start
+			// of the recording, after stored notes with larger positions.
 			const note = { position: frameCount, at: clock.now(), source: "host", text };
 			notes.push(note);
 			emit(noteMessage(note, notes.length - 1));
