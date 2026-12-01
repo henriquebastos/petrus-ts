@@ -133,7 +133,7 @@ describe("examples", () => {
 		const { document, diagnostics } = parseNet(source);
 		expect(diagnostics.map((diagnostic) => formatDiagnostic("f.pnet", diagnostic))).toStrictEqual([
 			"f.pnet:1:4: error[PT103]: expected the name of the net, found the end of the line",
-			"f.pnet:2:17: error[PT103]: expected a token: a JSON string, number, true, false, null or (), found the end of the line",
+			"f.pnet:2:17: error[PT103]: expected a token, which is a JSON string, number, true, false or null, or (), but not an object or an array, found the end of the line",
 			"f.pnet:3:12: error[PT103]: expected `]`, found the end of the line",
 			"f.pnet:4:6: error[PT101]: a string has no closing quote on its line",
 			'f.pnet:5:5: error[PT102]: the character "~" has no meaning here',
@@ -251,6 +251,10 @@ describe("examples", () => {
 			"(1) -> [t]",
 			"(p -> [t]",
 			"marking initial (p) <- (",
+			'colour O = {"id": 1}',
+			"colour A = [1]",
+			"marking initial (p) <- 2 ()",
+			'(p) -2 "a"-> [t]',
 		].join("\n");
 		expect(parseNet(source).diagnostics.map((diagnostic) => formatDiagnostic("f.pnet", diagnostic))).toStrictEqual([
 			"f.pnet:1:1: error[PT103]: expected a statement (net, colour, place, marking, final, invariant or guard), a place (name) or a transition [name], found `foo`",
@@ -266,6 +270,10 @@ describe("examples", () => {
 			"f.pnet:11:2: error[PT103]: expected the name of a place, found `1`",
 			"f.pnet:12:4: error[PT103]: expected `)`, found `->`",
 			"f.pnet:13:25: error[PT103]: expected `)` of the unit token `()`, found the end of the line",
+			"f.pnet:14:12: error[PT103]: expected a token, which is a JSON string, number, true, false or null, or (), but not an object or an array, found `{`",
+			"f.pnet:15:12: error[PT103]: expected a token, which is a JSON string, number, true, false or null, or (), but not an object or an array, found `[`",
+			"f.pnet:16:26: error[PT103]: expected `*` between a count and its token, as in `2 * ()`, or `,` between two terms, found `(`",
+			'f.pnet:17:8: error[PT103]: expected `*` between a count and its token, as in `2 * ()`, or `,` between two terms, found `"a"`',
 		]);
 	});
 

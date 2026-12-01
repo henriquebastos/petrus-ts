@@ -75,8 +75,22 @@ function term(cursor: LineReader): Term {
 	const start = hereSpan(cursor);
 	const count = peek(cursor, 1)?.text === "*" ? countOf(cursor) : 1;
 	const value = termValue(cursor);
+	if (isNumber(value) && startsTerm(peek(cursor))) {
+		failExpecting(cursor, "`*` between a count and its token, as in `2 * ()`, or `,` between two terms");
+	}
 	return { count, value, span: spanSince(cursor, start) };
 }
+
+function isNumber(value: Term["value"]): boolean {
+	return value.kind === "token" && typeof value.token === "number";
+}
+
+/** A number followed by one of these most likely misses the `*` of a count. */
+function startsTerm(lexeme: Lexeme | undefined): boolean {
+	return lexeme?.text === "(" || termKinds.has(lexeme?.kind);
+}
+
+const termKinds: ReadonlySet<LexemeKind | undefined> = new Set<LexemeKind>(["string", "number", "word", "cel"]);
 
 function termValue(cursor: LineReader): Term["value"] {
 	const next = peek(cursor);
@@ -145,7 +159,11 @@ function wordOrNumber(cursor: LineReader, start: Span): Literal {
 
 function numberLiteral(cursor: LineReader, start: Span): Literal {
 	const sign = readMinus(cursor);
-	const lexeme = take(cursor, "number", "a token: a JSON string, number, true, false, null or ()");
+	const lexeme = take(
+		cursor,
+		"number",
+		"a token, which is a JSON string, number, true, false or null, or (), but not an object or an array",
+	);
 	const magnitude = Number(lexeme.text);
 	if (!Number.isFinite(magnitude)) {
 		// A colour set holds only JSON values, and JSON has no infinity (packages/petri-net/src/net.ts).

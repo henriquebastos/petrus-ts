@@ -33,7 +33,8 @@ bad.pnet: failed (errors: 2, warnings: 0, notes: 2)
 
 A file with errors gives only those errors (PT codes of `packages/net-text/README.md`). Otherwise there is one
 finding for each check. Proved is a note, refuted an error, and could not decide a warning. A warning does not fail
-the file, but the summary line says `passed, but a check did not decide; raise --max-states`.
+the file, but the summary line says `passed, but a check did not decide; raise --max-states`. When the net is
+unbounded, each warning says that a larger limit cannot complete the search: the net has infinitely many markings.
 
 | Code | Check | Points at | Counterexample |
 | ---- | ----- | --------- | -------------- |

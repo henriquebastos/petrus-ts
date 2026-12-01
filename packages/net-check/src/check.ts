@@ -46,12 +46,20 @@ function report(diagnostics: readonly Diagnostic[]): CheckReport {
 
 function proofs(lowered: LoweredNet, options: CheckOptions): readonly Diagnostic[] {
 	const space = exploreStateSpace(lowered.net, lowered.initial, { maxStates: options.maxStates });
-	return [
-		boundednessFinding(space, lowered.sources),
+	const bounded = boundednessFinding(space, lowered.sources);
+	const others = [
 		deadlockFinding(space, lowered, options.netFile),
 		...deadTransitionFindings(space, lowered.sources),
 		...lowered.invariants.map((invariant) => invariantFinding(space, invariant, options.netFile)),
 	];
+	return [bounded, ...(bounded.severity === "error" ? others.map(noLimitCompletes) : others)];
+}
+
+/** An unbounded net has infinitely many markings, so no search of it is complete, whatever its limit. */
+function noLimitCompletes(diagnostic: Diagnostic): Diagnostic {
+	return diagnostic.severity === "warning"
+		? { ...diagnostic, message: `${diagnostic.message}; the net is unbounded, so a larger limit cannot complete it` }
+		: diagnostic;
 }
 
 function finding(

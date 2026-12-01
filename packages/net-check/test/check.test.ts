@@ -101,15 +101,20 @@ describe("examples", () => {
 
 	test("points an unbounded place and a dead transition at their lines", () => {
 		const report = checkNet(
-			"(on) -> [tick] -> (on)\n[tick] -2 * ()-> (count)\n(off) -> [never]\nmarking initial (on) <- ()\n",
+			'(on) -> [tick] -> (on)\n[tick] -2 * ()-> (count)\n(off) -> [never]\nmarking initial (on) <- ()\ninvariant "none" (count) = 0\n',
 			{ maxStates: 5 },
 		);
 		expect(lines(report)).toStrictEqual([
 			"f.pnet:2:19: error[PA301]: place count is unbounded: a sequence of firings adds tokens to it and can repeat forever",
 			"  path: nothing; the initial marking",
 			"  repeat: [tick]",
-			"f.pnet:1:1: warning[PA302]: cannot decide whether the net stops only in a final marking: the search stopped at its limit of 5 states before it found every reachable marking",
-			"f.pnet:1:1: warning[PA303]: cannot decide whether a transition is dead: the search stopped at its limit of 5 states before it found every reachable marking",
+			"f.pnet:1:1: warning[PA302]: cannot decide whether the net stops only in a final marking: the search stopped at its limit of 5 states before it found every reachable marking; the net is unbounded, so a larger limit cannot complete it",
+			"f.pnet:1:1: warning[PA303]: cannot decide whether a transition is dead: the search stopped at its limit of 5 states before it found every reachable marking; the net is unbounded, so a larger limit cannot complete it",
+			'f.pnet:5:1: error[PA304]: invariant "none" does not hold: the sum is 2, not 0',
+			"  play:",
+			"    fire [tick]",
+			"    expect (on) == ()",
+			"    expect (count) == 2 * ()",
 		]);
 		const dead = checkNet(
 			"(off) -> [never]\n(on) -> [go] -> (done)\nmarking initial (on) <- ()\nfinal (off), (done)\n",

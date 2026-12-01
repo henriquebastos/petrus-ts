@@ -27,11 +27,11 @@ final (done)
 invariant "one holder" (mutex) + (busy) = 1
 ```
 
-- `colour C = v | ...` declares a finite colour set of JSON values. `UNIT` is built in; its one value is `()`, the
-  token `null`.
+- `colour C = v | ...` declares a finite colour set of plain JSON values: strings, numbers, `true`, `false` and
+  `null`. Objects and arrays are not tokens. `UNIT` is built in; its one value is `()`, the token `null`.
 - `place (p): C` gives a place its colour set. A place that only a chain names has colour set `UNIT`.
 - A chain joins places `(p)` and transitions `[t]` with arcs. An arc's inscription is a list of terms between `-`
-  and `->`. A term is a variable or a JSON value, with an optional count: `2 * x, "a"` is Jensen's multiset
+  and `->`. A term is a variable or such a value, with an optional count: `2 * x, "a"` is Jensen's multiset
   ``2`x ++ 1`"a"``. A count is from 1 to 10,000. A bare `->` carries one `()`. Numbers are finite, as JSON has
   no infinity.
 - A variable takes the colour set of the places it takes from; all of them must agree. An output arc may give only
