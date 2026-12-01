@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
@@ -35,4 +35,16 @@ test("runs the sample deliveries, and a second run of the same deliveries adds n
 		ignored,
 		marking,
 	]);
+});
+
+test("a delivery file with a field more stops the run with an error that names the file", () => {
+	const directory = mkdtempSync(join(tmpdir(), "comment-replies-"));
+	// The app defines the format of a delivery file, so its schema stays closed: a field more is a wrong file.
+	const delivery = join(directory, "extra.json");
+	writeFileSync(delivery, readFileSync(sample("1-opened.json"), "utf8").replace("{", '{"signature":"sha256=0",'));
+	const result = spawnSync(process.execPath, [main, join(directory, "state"), delivery], { encoding: "utf8" });
+	expect({ status: result.status, stdout: result.stdout }).toStrictEqual({ status: 1, stdout: "" });
+	expect(result.stderr).toContain(
+		`TypeError: ${delivery} holds no delivery: [{"path":"/signature","keyword":"additionalProperties","message":"unknown field"}]`,
+	);
 });

@@ -59,6 +59,9 @@ two arrivals of one fact must get one id, and two facts must never share one.
   Tests: `test/jsonl-storage.test.ts` "a new Harness over the same JSONL directory reads what the last commit wrote", "the same delivery sent again on the new Harness adds nothing".
 - The command above, run twice, adds nothing the second time.
   Test: `test/main.test.ts` "runs the sample deliveries, and a second run of the same deliveries adds nothing".
+- A delivery file holds `id`, `event` and `payload`, and no other field: the app defines that format, so its schema
+  is closed, and a file with a field more stops the run with an error that names the file.
+  Test: `test/main.test.ts` "a delivery file with a field more stops the run with an error that names the file".
 
 ## 4 Limits
 
