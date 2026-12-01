@@ -242,6 +242,12 @@ importers:
         specifier: workspace:*
         version: link:../../packages/runtime-replay
 
+  packages/net-analysis:
+    dependencies:
+      '@petrus/petri-net':
+        specifier: workspace:*
+        version: link:../petri-net
+
   packages/net-layout:
     dependencies:
       '@petrus/net-view-model':

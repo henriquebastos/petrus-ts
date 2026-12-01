@@ -1,0 +1,67 @@
+# net-analysis
+
+State spaces and proofs of a coloured net of `@petrus/petri-net`. The package is pure: it imports only
+`@petrus/petri-net`, and reads no clock and no randomness. It follows Jensen and Kristensen, _Coloured Petri Nets_
+(2009), chapters 8 and 9.
+
+## 1 Terms
+
+- The **state space** is the graph of the markings that the net reaches from its initial marking, one binding
+  element at a time. `exploreStateSpace(net, initial, { maxStates })` builds it breadth first, with the pure
+  `enabledElements` and `fire`. A **state** is a marking up to the order of places, of tokens on a place and of
+  object keys (`markingKey`). An **edge** is one occurrence of a binding element.
+- A search is **complete** when it found every reachable marking and expanded every state. It stops, incomplete,
+  when the next new marking would exceed `maxStates`.
+- A **check** reads a state space and returns `proved`, `refuted` with a counterexample, or `unknown` with the
+  reason. A counterexample is a list of binding elements from the initial marking, which `fire` replays. It is a
+  shortest one, because the search is breadth first.
+
+| Check | Proved | Refuted |
+| ----- | ------ | ------- |
+| `boundedness` | complete; the bound of each place | a prefix and a pump that adds tokens each time it fires |
+| `deadlockFreedom(space, isFinal)` | complete; every dead marking is final | the path to a dead marking that is not final |
+| `deadTransitions` | every transition occurs | complete; the transitions that never occur |
+| `placeInvariant(space, { weights, constant })` | complete; every marking gives the sum | the path to the first marking with another sum |
+
+A refutation that the search found holds even when the search is incomplete. A proof needs a complete search,
+except that a transition that occurred is live whatever the search did not find.
+
+## 2 Invariants
+
+Paths are relative to this package.
+
+- The search finds exactly the reachable markings, for generated place/transition nets, against an independent
+  model of count vectors. Test: `test/analysis.test.ts` "finds exactly the reachable markings that the model finds".
+- Every edge is a firing, and the path to every state replays to its marking.
+  Test: `test/analysis.test.ts` "every edge is a firing, and the path to every state replays to its marking".
+- Steps reach no marking that the search does not find: a step's elements fire one by one
+  (`packages/petri-net/docs/steps.md`). So a proof holds for every selection policy. A refutation may need an order
+  that a given policy never chooses. Test: `test/analysis.test.ts`
+  "every marking that steps of any policy reach is a state, so step semantics reach nothing more".
+- `boundedness` proves the bounds that the model gives. Its refutation is sound: firing in `petri-net` is monotone,
+  because a guard and an arc expression read only the binding and no arc tests for absence. So when a path leads
+  from a marking M to a marking M' that holds every token of M and more, the same path fires again from M' and adds
+  the same tokens (Karp and Miller). M is an ancestor of M' in the search tree.
+  Test: `test/analysis.test.ts`
+  "proves the model's bounds, and an unbounded verdict pumps: the pump fires again and adds tokens".
+- `deadlockFreedom` and `deadTransitions` refute exactly when the model has a dead marking or a transition that no
+  reachable marking enables. Test: `test/analysis.test.ts`
+  "refutes deadlock freedom and live transitions exactly when the model does".
+- `placeInvariant` proves exactly when every reachable marking gives the initial sum.
+  Test: `test/analysis.test.ts`
+  "proves a place invariant exactly when every reachable marking of the model gives the initial sum".
+- Examples on a mutual exclusion net, two philosophers who deadlock, an unbounded emitter and a counter are in
+  `test/analysis.test.ts`, for example "refutes a lock that is never given back with a shortest path to the deadlock
+  and to the broken sum".
+
+## 3 Boundaries
+
+- The net must be closed: no host adds tokens. On a net that `@petrus/runtime` expands with handlers, the result
+  places get tokens from outside, so its end transitions look dead. Analyse the net before the expansion.
+- Guards and arc expressions must ignore the order of object keys (`tokenKey`), because a state stands for every
+  order.
+- The cost is the number of states times the cost of `enabledElements`. A net whose colour sets are infinite, such
+  as a counter, has an infinite state space; `boundedness` refutes it only when one marking covers an ancestor.
+  Otherwise the checks are `unknown`.
+- `boundedness` compares each state with its ancestors, so it costs the number of states times the depth.
+- An output token outside its place's colour set is a bug in the net: the search throws the `TypeError` of `fire`.

@@ -19,6 +19,11 @@ const budgets: Readonly<Record<string, Budget>> = {
 		maxFiles: 15,
 		forbid: [/^node:/, /node_modules\//, /^packages\/(?!petri-net\/)/],
 	},
+	// The petri-net root, the state space and one module for each of the four checks.
+	"packages/net-analysis/src/index.ts": {
+		maxFiles: 21,
+		forbid: [/^node:/, /^packages\/(?!(petri-net|net-analysis)\/)/],
+	},
 	// Native coordination replaces operation-run; execution and the pure adapter add two value modules.
 	"packages/runtime/src/index.ts": { maxFiles: 30, forbid: [/^node:/] },
 	// Display roots reach the six indexed-engine modules through the public petri-net root.

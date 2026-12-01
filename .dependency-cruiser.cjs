@@ -5,6 +5,7 @@
  */
 const layers = [
 	"petri-net",
+	"net-analysis",
 	"runtime",
 	"net-view-model",
 	"net-layout",

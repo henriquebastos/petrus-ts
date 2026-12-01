@@ -6,6 +6,7 @@ Read `README.md` first. Then read the doc for the topic you change, in full:
 | ----------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | Colour sets, bindings, markings, firing, validation   | `packages/petri-net/docs/spec.md`                                                            |
 | Steps of a net, selection policies, allocation        | `packages/petri-net/docs/steps.md`                                                           |
+| State spaces, proofs: bounds, deadlocks, invariants   | `packages/net-analysis/README.md`                                                            |
 | Enqueues, commits, steps, crashes, concurrency        | `packages/runtime/docs/spec.md`                                                              |
 | Handler transitions, operations, handler tasks        | `packages/runtime/docs/handlers.md`                                                          |
 | Delayed results, Durable sleeps                       | `packages/runtime/docs/delays.md`                                                            |
