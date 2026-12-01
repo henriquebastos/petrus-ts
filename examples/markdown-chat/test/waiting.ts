@@ -9,9 +9,9 @@ import type { SetTimer } from "../src/save-reporter.ts";
  * waits on what it expects, never for a fixed time. At the deadline it throws, and names what did not come. The
  * deadline is shorter than Vitest's time for a test, so a wait that fails still lets the test clean up.
  */
-export async function until(holds: () => boolean, what: string, deadlineMs = 4_000): Promise<void> {
+export async function until(holds: () => boolean | Promise<boolean>, what: string, deadlineMs = 4_000): Promise<void> {
 	const deadline = Date.now() + deadlineMs;
-	while (!holds()) {
+	while (!(await holds())) {
 		if (Date.now() > deadline) {
 			throw new Error(`waited ${String(deadlineMs)} ms for ${what}`);
 		}

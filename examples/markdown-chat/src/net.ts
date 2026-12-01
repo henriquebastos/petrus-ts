@@ -220,24 +220,39 @@ function fitting(transition: HandlerTransition, result: HandlerResult): HandlerR
 }
 
 /**
+ * The checkpoint of a task of `retrying`. `resumed` counts the runs after a crash since the task last committed
+ * another state; a checkpoint stored before it existed has none.
+ */
+type RetryingState = { readonly phase: "run"; readonly resumed?: number };
+
+/**
  * The native task of a handler transition. The Petrus runtime retries nothing, and work that ends with no result
  * holds its tokens for ever. So the task ends only with a result that fits the net: after a throw, or a result
  * that does not fit, it reports the error, sleeps `retryDelayMs` and runs the work again. After a crash Durable
  * runs it again too, so the work runs at least once for one operation. A second run is harmless: `publish`
  * finds its block in the file, and `answer` finds what it asked under the id of the operation.
+ *
+ * Durable faults a task that crashes cut off five times in a row (its `restartLimit`) with no new state in
+ * between, and a faulted task holds its tokens for ever. Such crashes are the host's, not the work's: kills while
+ * `answer` waits through the model's retries would fault it, and Durable's own tasks already bound the model's
+ * attempts. So a run after a crash first commits a new checkpoint, and Durable's count starts over.
  */
 function retrying(
 	transition: HandlerTransition,
 	retryDelayMs: number,
 	work: Work,
-): Task<ExecutionInput, { readonly phase: "run" }, HandlerResult, object> {
-	return defineTask<ExecutionInput, { readonly phase: "run" }, HandlerResult>({
+): Task<ExecutionInput, RetryingState, HandlerResult, object> {
+	return defineTask<ExecutionInput, RetryingState, HandlerResult>({
 		name: `markdown-chat:${transition.id}`,
 		version: 1,
 		initial: () => ({ phase: "run" }),
 		phases: {
 			// `durable` is Durable's runtime of this task, not the Petrus runtime of the net.
-			run: async ({ input }, durable, context) => {
+			run: async ({ input, restarts, state }, durable, context) => {
+				if (restarts !== undefined) {
+					const resumed = (state.checkpoint.resumed ?? 0) + 1;
+					await durable.commit(() => ({ status: "running", checkpoint: { phase: "run", resumed } }), context);
+				}
 				let result: HandlerResult;
 				try {
 					result = fitting(transition, await work(input, durable.signal));

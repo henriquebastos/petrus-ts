@@ -142,6 +142,16 @@ async function noteTextsIn(storage: Storage): Promise<readonly string[]> {
 	}
 }
 
+/**
+ * True when the storage holds the task of `answer` as running, and one task that sleeps: the generation, which waits
+ * before it asks the model again.
+ */
+async function answerRunsDuringRetryWait(storage: Storage): Promise<boolean> {
+	const running = await storage.scanTasks({ kind: "markdown-chat:answer", status: "running" }, 2, undefined, context);
+	const sleeping = await storage.scanTasks({ status: "sleeping" }, 2, undefined, context);
+	return running.items.length === 1 && sleeping.items.length === 1;
+}
+
 async function closed(host: Host): Promise<void> {
 	await host.close();
 	expect(await host.ended).toStrictEqual({ kind: "closed" });
@@ -381,6 +391,49 @@ describe("openHost", () => {
 		const note = "The assistant did not answer this message (interrupted). Write the message again to ask again.";
 		expect(readFileSync(file, "utf8")).toBe(lines("First?", "", ...block(1, note), "", ""));
 		expect(await askedIn(storage)).toStrictEqual(["First?"]);
+	});
+
+	test("five deaths in a row lose no message", async () => {
+		writeFileSync(file, "First?\n");
+		const storage = new DiskStorage();
+		const model = fauxModel();
+		// Long enough for four deaths, so each comes while the generation sleeps before it asks again.
+		const modelRetryDelayMs = 1_000;
+		model.respond((asked) => {
+			storage.commitsLeft = 0;
+			return fauxAssistantMessage(answerTo(asked.at(-1) ?? ""));
+		});
+		const first = await (await hostOver(storage, model, { modelRetryDelayMs })).host.ended;
+		expect(first.kind === "failed" && isPlantedCrash(first.error)).toBe(true);
+		model.respond((asked) => fauxAssistantMessage(answerTo(asked.at(-1) ?? "")));
+		// Durable counts a death while a task runs as one cut-off of it. Each of these comes while the task of
+		// `answer` runs again and waits on the submission, and the generation sleeps: Durable's restart limit is 5.
+		for (let death = 2; death <= 5; death += 1) {
+			storage.commitsLeft = Number.POSITIVE_INFINITY;
+			const timers = createTimers();
+			const { host } = await hostOver(storage, model, {
+				modelRetryDelayMs,
+				setTimer: timers.setTimer,
+				watch: () => () => undefined,
+			});
+			await until(() => answerRunsDuringRetryWait(storage), "the answer to run during the retry wait");
+			// The save of the quiet time after the start is the commit that fails.
+			storage.commitsLeft = 0;
+			timers.pass(10);
+			const end = await host.ended;
+			expect(end.kind === "failed" && isPlantedCrash(end.error)).toBe(true);
+		}
+		expect(model.requests()).toHaveLength(1);
+		storage.commitsLeft = Number.POSITIVE_INFINITY;
+		const { host, logs, armed } = await hostOver(storage, model, { modelRetryDelayMs });
+		await until(() => logs.includes("block 1 written"), "block 1");
+		expect(readFileSync(file, "utf8")).toBe(lines("First?", "", ...block(1, answerTo("First?")), "", ""));
+		await armed();
+		appendFileSync(file, "Second?\n");
+		await until(() => logs.includes("block 2 written"), "block 2");
+		await closed(host);
+		expect(model.requests()).toStrictEqual([["First?"], ["First?"], ["First?", answerTo("First?"), "Second?"]]);
+		expect(await askedIn(storage)).toStrictEqual(["First?", "Second?"]);
 	});
 
 	test("logs an unanswered message with its number, the reason and the detail", async () => {

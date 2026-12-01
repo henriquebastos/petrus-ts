@@ -11,8 +11,8 @@ node examples/markdown-chat/src/main.ts notes/chat.md [--model <provider>/<id>] 
 
 The host creates a missing file and waits while it is empty. The default model is
 `openai/gpt-6-luna`, without tools or system prompt. `--settle-ms` (default 2000) is the quiet time between a
-change and the host's read. The state is a hidden SQLite file beside the chat file, ending in
-`.petrus.sqlite`. The terminal shows each block written, each unanswered message and each report, equal ones
+change and the read. The state is a hidden SQLite file beside the chat file, ending in
+`.petrus.sqlite`. The terminal shows each block written, unanswered message and report, equal ones
 in a row once.
 
 ## 1 The file
@@ -63,7 +63,7 @@ time, so file reads and writes never overlap. Test: `test/net.test.ts` "each par
 - `src/durable-assistant.ts` submits the message to a Durable conversation under the operation's id; Durable's
   tasks do the agent's work. The conversation is a promise: the runtime takes the executions before the
   Harness opens.
-- `src/disk-file.ts`: the version is the text; a write renames a temporary file over the file, so no editor
+- `src/disk-file.ts`: the version is the text; a write renames a temporary file over it, so no editor
   reads half of one.
 - `src/save-reporter.ts`: a change restarts the quiet time; its end enqueues one save, and one more after an
   enqueue that still ran.
@@ -84,8 +84,9 @@ loses a message or answers one twice:
 - A stop at any commit. Test: `test/net.test.ts` "a stop at any commit of a turn leaves one block and the message once in the transcript".
 - Ctrl+C closes the host: exit code 0. Test: `test/main.test.ts` "SIGINT during an answer exits with 0, and the next start gives the one block".
 - A killed process. Test: `test/main.test.ts` "a kill during an answer leaves one block and the message once in the transcript".
-- Durable retries a model request cut off by a kill three times, then the note says `interrupted`. Test:
-  `test/main.test.ts` "four kills during one answer give the note interrupted".
+- Durable retries a model request cut off by a kill three times, then the note says `interrupted`. Tests:
+  `test/main.test.ts` "four kills during one answer give the note interrupted", `test/host.test.ts` "five deaths in a
+  row lose no message".
 - A new start continues the conversation. Test: `test/host.test.ts` "a new host over the same directory continues the conversation".
 - A save between `publish`'s read and write refuses the write; `publish` reads again. Test:
   `test/net.test.ts` "a save by the user between the read and the write of publish survives, and the block is
@@ -128,14 +129,14 @@ Tests: `test/command.test.ts` "--view serves the app and feeds the running net a
 - Reload the file after each block (Vim: `:set autoread`, then `:checktime`). An old buffer
   written over a block asks its message again; Vim warns first. Test: `test/vim.test.ts` "a Vim
   that loads the file again after each block has a chat of two turns".
-- Only the quiet time shows that you finished: an autosaving editor sends what you typed before a long
+- Only the quiet time shows you finished: an autosaving editor sends what you typed before a long
   pause. The read after a publish does not wait.
 - A block pasted below a typed question becomes the last: no answer comes.
 - A hand-written block with a running answer's number drops that answer; the message is asked again
   under the next number.
 - An answer's backslash before a marker line is not reversible: a line that had one looks the same.
-- Durable retries a transient model error, waiting seconds; then comes the note.
-- A block number has at most 15 digits; a file with the last one gets no answer until that block is removed.
+- Durable retries a transient model error for seconds; then comes the note.
+- A block number has at most 15 digits; a file with the last one gets no answer until that block goes.
 - The close waits for the model request.
 - A block written just before a kill misses the terminal.
 - A symbolic link as chat file becomes a regular file at the first write; its target keeps its text.
