@@ -785,6 +785,12 @@ code {
 .provenance summary {
 	cursor: pointer;
 }
+.provenance h3 {
+	margin-top: 8px;
+}
+.provenance figure {
+	margin: 0;
+}
 
 /* Bottom: the tape of ticks, the transport, and the status line last. */
 .tape {

@@ -398,7 +398,7 @@ test("the page calls an entry of the runtime's log a frame, never a step or an e
 test("the node tab names the host's committed marking without final, which a live run does not have", () => {
 	render(viewer(3, "live"));
 	fireEvent.click(screen.getByRole("tab", { name: "Node" }));
-	expect(screen.getByLabelText("Committed marking").textContent).toBe("{}");
+	expect(screen.getByRole("figure", { name: "Committed marking" }).querySelector("pre")?.textContent).toBe("{}");
 });
 
 test("a frame that arrives renders its own history card, and no card of an earlier frame again", () => {

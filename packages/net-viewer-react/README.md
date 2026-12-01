@@ -34,7 +34,8 @@ A frame that arrives renders its own card, and no earlier card again.
 LOG lists the `notes` prop. A note belongs to the frame after which the host wrote it, `position - 1`;
 it is dimmed when `position > cursor + 1`.
 NODE is the inspector of the selected node: every token value of a place, or the enabled bindings of a transition.
-Its "About this recording" shows the host's committed marking as "Committed marking": on a live run nothing is final.
+Its "About this recording" shows the host's committed marking under the heading "Committed marking", which names its
+figure: on a live run nothing is final.
 
 Tests: `test/viewer.test.tsx`
 "the frame inspector shows an occurrence's binding and its removed and added tokens as JSON per place",
