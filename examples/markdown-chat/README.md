@@ -123,6 +123,8 @@ Tests: `test/command.test.ts` "--view serves the app and feeds the running net a
   under the next number.
 - A block number has at most 15 digits; a file with the last one gets no answer until that block is removed.
 - The close waits for the model request.
+- A crash that comes back in every run of a handler's work crashes each new start too: Durable faults no task
+  of a transition, so the chat neither gets stuck nor goes on.
 - A block written just before a kill misses the terminal.
 - Each write replaces the file: a symbolic link becomes a regular file, its target unchanged; macOS loses
   creation time and extended attributes.
