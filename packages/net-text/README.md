@@ -53,10 +53,13 @@ and stop.
   integer division for `n = 7`. A result that JSON cannot hold, such as an integer above 2^53 − 1, infinity, bytes
   or a timestamp, is a failure.
 - An expression may call only `has`, `size`, `contains`, `startsWith`, `endsWith`, `int`, `double`, `string`,
-  `bool` and the comprehensions `all`, `exists`, `exists_one`, `map` and `filter`, nested at most two deep.
+  `bool` and the comprehensions `all`, `exists`, `exists_one`, `map` and `filter`. A comprehension may hold one
+  more, not two; a chain such as `l.filter(x, x > 0).map(x, x)` is not nested.
   `matches` can backtrack for a very long time, and the time zone functions read data of the host.
-- Colour sets are finite, so lowering evaluates each expression for each binding of the variables it reads, at
-  most 10,000 of them. An output expression is evaluated only where the guard is true. A failure, a guard that does
+- A variable may not have a name that CEL keeps for itself, such as `type`, `map` or `for`, on a transition with an
+  expression.
+- Colour sets are finite, so lowering evaluates each expression for each binding of the variables that it and the
+  guard read, at most 10,000 of them. An output expression is evaluated only where the guard is true. A failure, a guard that does
   not give true or false, or a token outside the colour set of the output place is an error at the expression. So a
   net that lowers never fails in an expression at run time.
 
@@ -95,8 +98,9 @@ Paths are relative to this package.
 - A token goes into CEL and comes back equal; CEL equality is token equality; equal tokens give equal results,
   whatever the order of their keys. Tests: `test/cel.test.ts` "a token goes into CEL and comes back equal",
   "CEL equality is token equality" and "equal tokens give equal results, whatever the order of their keys".
-- A net that lowers never fails in an expression for a binding of its colour sets. Test: `test/text.test.ts`
-  "an expression that fails, or gives a wrong value, for one binding is an error at the expression".
+- A net that lowers never fails in an expression for a binding of its colour sets. Tests: `test/text.test.ts`
+  "in a net that lowers, each guard gives true or false, and where it is true the output lands in its colour set"
+  and "an expression that fails, or gives a wrong value, for one binding is an error at the expression".
 - Each error points at the text it is about. Tests: `test/text.test.ts`
   "reports each line that does not parse once, at the first lexeme it did not expect, and reads the others" and
   "reports each error of the net at the text it is about, in source order".

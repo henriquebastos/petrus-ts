@@ -45,8 +45,11 @@ const limits = { maxAstNodes: 500, maxDepth: 32, maxListElements: 100, maxMapEnt
  * an unknown variable, a function that is not allowed, and a comprehension inside a comprehension inside a third.
  */
 export function compileCel(source: string, variables: readonly string[]): Result<CelExpression, CelProblem> {
-	const environment = variables.reduce((env, name) => env.registerVariable(name, "dyn"), new Environment({ limits }));
-	const parsed = parse(environment, source);
+	const environment = environmentOf(source, variables);
+	if (!environment.ok) {
+		return environment;
+	}
+	const parsed = parse(environment.value, source);
 	if (!parsed.ok) {
 		return parsed;
 	}
@@ -64,6 +67,26 @@ export function compileCel(source: string, variables: readonly string[]): Result
 		variables: variables.filter((name) => used.has(name)),
 		evaluate: (binding) => evaluate(parsed.value, binding),
 	});
+}
+
+/**
+ * An environment with each variable. CEL keeps some names for itself, such as `type`, `map` and `for`; a variable
+ * with such a name is a problem of the whole expression, as the expression cannot read the transition's variables.
+ */
+function environmentOf(source: string, variables: readonly string[]): Result<Environment, CelProblem> {
+	const environment = new Environment({ limits });
+	for (const name of variables) {
+		try {
+			environment.registerVariable(name, "dyn");
+		} catch {
+			return err({
+				message: `the transition has a variable ${name}, a name that CEL keeps for itself; rename the variable`,
+				start: 0,
+				end: source.length,
+			});
+		}
+	}
+	return ok(environment);
 }
 
 function parse(environment: Environment, source: string): Result<ParseResult, CelProblem> {
@@ -89,26 +112,31 @@ function firstLine(text: string): string {
 	return String(text.split("\n", 1));
 }
 
+/** A call is `call` with its arguments, or `rcall` with its receiver and arguments. */
+type Call = { readonly node: ASTNode; readonly name: string; readonly receiver: ASTNode[]; readonly args: ASTNode[] };
+
 function refusal(node: ASTNode, depth: number): CelProblem | undefined {
-	return node.op === "call" || node.op === "rcall"
-		? callRefusal(node, node.args[0], depth)
-		: firstRefusal(node, depth);
+	if (node.op === "rcall") {
+		return callRefusal({ node, name: node.args[0], receiver: [node.args[1]], args: node.args[2] }, depth);
+	}
+	return node.op === "call"
+		? callRefusal({ node, name: node.args[0], receiver: [], args: node.args[1] }, depth)
+		: firstRefusal(children(node), depth);
 }
 
-function callRefusal(node: ASTNode, called: string, depth: number): CelProblem | undefined {
-	if (!allowed.has(called)) {
-		return { message: `${called} is not allowed in a net; use ${[...allowed].join(", ")}`, ...rangeOf(node) };
+/** The receiver of a comprehension is at the depth of the call, so a chain of comprehensions is not nested. */
+function callRefusal({ node, name, receiver, args }: Call, depth: number): CelProblem | undefined {
+	if (!allowed.has(name)) {
+		return { message: `${name} is not allowed in a net; use ${[...allowed].join(", ")}`, ...rangeOf(node) };
 	}
-	const inner = depth + (comprehensions.has(called) ? 1 : 0);
+	const inner = depth + (comprehensions.has(name) ? 1 : 0);
 	return inner > maxComprehensionDepth
 		? { message: "a comprehension holds at most one more comprehension", ...rangeOf(node) }
-		: firstRefusal(node, inner);
+		: (firstRefusal(receiver, depth) ?? firstRefusal(args, inner));
 }
 
-function firstRefusal(node: ASTNode, depth: number): CelProblem | undefined {
-	return children(node)
-		.map((child) => refusal(child, depth))
-		.find((problem) => problem !== undefined);
+function firstRefusal(nodes: readonly ASTNode[], depth: number): CelProblem | undefined {
+	return nodes.map((child) => refusal(child, depth)).find((problem) => problem !== undefined);
 }
 
 function rangeOf(node: ASTNode): { readonly start: number; readonly end: number } {
@@ -192,7 +220,7 @@ function fromCelObject(value: unknown): Result<Token, string> {
 			(tokens) => Object.fromEntries(entries.map(([key], index) => [key, tokens[index] ?? null])),
 		);
 	}
-	return err(`the value ${Object.prototype.toString.call(value)} is not JSON`);
+	return err("the result is not JSON: CEL bytes, uint, timestamp and duration values have no JSON form");
 }
 
 function allOf(

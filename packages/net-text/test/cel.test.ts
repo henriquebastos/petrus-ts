@@ -77,7 +77,7 @@ describe("examples", () => {
 		});
 		expect(fromCel(new Uint8Array([1]))).toStrictEqual({
 			ok: false,
-			error: "the value [object Uint8Array] is not JSON",
+			error: "the result is not JSON: CEL bytes, uint, timestamp and duration values have no JSON form",
 		});
 		expect(run("a / 0", { a: 1 })).toStrictEqual({ ok: false, error: "division by zero" });
 		expect(run("[1.0 / double(a)]", { a: 0 })).toStrictEqual({
@@ -127,15 +127,47 @@ describe("examples", () => {
 		expect(problem('!a.matches("x")', ["a"])?.message).toMatch(/^matches is not allowed/);
 		const list = Array.from({ length: 101 }, (_value, index) => String(index)).join(", ");
 		expect(problem(`[${list}].size() > 0`, [])?.message).toBe("Exceeded maxListElements (100)");
+		expect(problem("[1, 2].filter(x, x > 0).map(x, x).all(x, x > 0)", [])).toBeUndefined();
+		expect(problem("[1].map(i, [2].filter(j, [3].exists(k, k > j)).size())", [])?.message).toBe(
+			"a comprehension holds at most one more comprehension",
+		);
 	});
 
-	test("lists the variables that the expression reads, not those of a comprehension", () => {
+	test("a variable with a name that CEL keeps for itself is a problem of the expression, not a throw", () => {
+		for (const name of ["type", "map", "for", "__proto__"]) {
+			expect(problem("true", ["n", name])).toStrictEqual({
+				message: `the transition has a variable ${name}, a name that CEL keeps for itself; rename the variable`,
+				start: 0,
+				end: 4,
+			});
+		}
+	});
+
+	test("lists the transition's variables that the expression reads", () => {
 		const compiled = compileCel("[1, 2].exists(k, k == a)", ["a", "b"]);
 		expect(compiled.ok && compiled.value.variables).toStrictEqual(["a"]);
 	});
 });
 
 describe("properties", () => {
+	test.prop([
+		fc.string({
+			unit: fc.oneof(
+				fc.constantFrom(...Array.from("abn01.()[]{},:+-*/%<>=!&|?\"' ")),
+				fc.constantFrom("map", "all", "exists", "size", "matches", "type", "true", "null", "1u", "b'x'"),
+			),
+			maxLength: 30,
+		}),
+	])(
+		"any source gives an expression or a problem, never a throw, and the expression a result or a failure",
+		(source) => {
+			const compiled = compileCel(source, ["a", "b"]);
+			if (compiled.ok) {
+				expect(typeof compiled.value.evaluate({ a: 1, b: "x" }).ok).toBe("boolean");
+			}
+		},
+	);
+
 	test.prop([tokenArbitrary])("a token goes into CEL and comes back equal", (token) => {
 		const back = fromCel(toCel(token));
 		expect(back.ok && tokenKey(back.value)).toBe(tokenKey(token));

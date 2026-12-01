@@ -315,7 +315,12 @@ describe("properties", () => {
 	);
 
 	test.prop([
-		fc.string({ unit: fc.constantFrom(...Array.from('()[]->< ,*\n"abt012')) }),
+		fc.string({
+			unit: fc.oneof(
+				fc.constantFrom(...Array.from('()[]->< ,*\n"abt012`')),
+				fc.constantFrom("guard [t] ", "type", " + 1", " < 2"),
+			),
+		}),
 		fc.integer({ min: 1, max: 50 }),
 	])("any text gives a report, never a throw, with each finding inside the text", (source, maxStates) => {
 		for (const { span } of checkNet(source, { maxStates }).diagnostics) {

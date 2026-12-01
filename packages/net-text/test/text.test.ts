@@ -557,6 +557,13 @@ describe("expressions", () => {
 		]);
 	});
 
+	test("a variable with a name that CEL keeps for itself is an error at the expression, not a throw", () => {
+		expect(errors("(p) -type-> [t] -> (p)\nguard [t] `true`\n")).toStrictEqual([
+			"f.pnet:2:12: error[PT210]: the expression is not valid: the transition has a variable type, a name that CEL keeps for itself; rename the variable",
+		]);
+		expect(readNet("(p) -type-> [t] -> (p)\n").ok).toBe(true);
+	});
+
 	test("an expression with more bindings than lowering checks is an error; one outside the colour sets throws", () => {
 		const values = Array.from({ length: 101 }, (_value, index) => String(index)).join(" | ");
 		expect(errors(`colour B = ${values}\nplace (p): B\n(p) -a, b-> [t]\nguard [t] \`a < b\`\n`)).toStrictEqual([
@@ -607,7 +614,35 @@ describe("expressions", () => {
 	});
 });
 
+/** CEL over the variable n of colour set N: numbers, n, and arithmetic. */
+const celNumber = fc.letrec<{ term: string }>((tie) => ({
+	term: fc.oneof(
+		{ depthSize: "small" },
+		fc.constantFrom("n", "0", "1", "2", "3"),
+		fc
+			.tuple(tie("term"), fc.constantFrom("+", "-", "*", "/", "%"), tie("term"))
+			.map(([one, operator, other]) => `(${one} ${operator} ${other})`),
+	),
+})).term;
+const celGuard = fc
+	.tuple(celNumber, fc.constantFrom("<", "<=", "==", "!=", ">"), celNumber)
+	.map(([one, operator, other]) => `${one} ${operator} ${other}`);
+
 describe("properties", () => {
+	test.prop([celGuard, celNumber])(
+		"in a net that lowers, each guard gives true or false, and where it is true the output lands in its colour set",
+		(guard, output) => {
+			const result = readNet(
+				`colour N = 0 | 1 | 2 | 3\nplace (p): N\n(p) -n-> [t] -\`${output}\`-> (p)\nguard [t] \`${guard}\`\n`,
+			);
+			const [t] = result.ok ? result.value.net.transitions : [];
+			const fired = [0, 1, 2, 3].filter((n) => t?.guard({ n }) === true);
+			for (const n of fired) {
+				expect([0, 1, 2, 3]).toContain(t?.outputs[0]?.expression({ n })[0]);
+			}
+		},
+	);
+
 	test.prop([fc.array(statementArbitrary, { maxLength: 8 })])(
 		"printing a document and parsing the text gives the same document",
 		(statements) => {
@@ -636,6 +671,7 @@ describe("properties", () => {
 			unit: fc.oneof(
 				fc.constantFrom(...Array.from('()[]-><,*+=|:"\\ \n/abxnet0123colourplacefinalinvariantmarking')),
 				fc.constantFrom("\u2028", "\t", "\r", "\uFEFF", "é", "🙂", "9999999", "1e999"),
+				fc.constantFrom("`", "guard", "type", "for", " n ", " + ", " < ", "`n + 1`", "`n < 3`"),
 			),
 		}),
 	])(
