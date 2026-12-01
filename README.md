@@ -74,8 +74,8 @@ merge-base with `main`, uncommitted files included. It fails when the change bri
 and when duplication exceeds 0.1% of the code. knip and dependency-cruiser cover dead code and architecture,
 so the audit skips those parts.
 
-`pnpm periodic` runs StrykerJS on `packages/petri-net/src`, `packages/net-analysis/src` and `packages/runtime/src`. It fails below a
-mutation score of 100: each surviving mutant needs a test, or a reasoned Stryker disable comment when it is equivalent.
+`pnpm periodic` runs StrykerJS on the `src` of `packages/petri-net`, `packages/net-analysis`, `packages/net-text`,
+`packages/net-check` and `packages/runtime`. It fails below a mutation score of 100: each surviving mutant needs a test, or a reasoned Stryker disable comment when it is equivalent.
 It keeps an incremental file in `reports/mutation/`, which git ignores. A full run, as on a fresh clone and its
 first push, takes about 30 to 50 minutes; a later run tests only the mutants that a change affects, in about a minute.
 In an orb, `.agents/setup` keeps that file current in the project snapshot, 10 minutes of Stryker per setup at most.

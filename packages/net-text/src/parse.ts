@@ -24,7 +24,10 @@ export function parseNet(source: string): ParsedNet {
 	};
 }
 
-/** The lexemes of one line, the next one to read, and the first error. After an error, nothing matches. */
+/**
+ * The lexemes of one line, the next one to read, and the first error. After an error the parse goes on to the end
+ * of the line, as each loop takes a lexeme, but it keeps only the first error, and the line gives no statement.
+ */
 type Cursor = { readonly lexemes: readonly Lexeme[]; index: number; failure: Diagnostic | undefined };
 
 function statementOf(lexemes: readonly Lexeme[]): Result<Statement, Diagnostic> {
@@ -57,7 +60,7 @@ function statement(cursor: Cursor): Statement {
 
 function netStatement(cursor: Cursor, start: Span): Statement {
 	const name = word(cursor, "the name of the net");
-	const title = peek(cursor)?.kind === "string" ? stringOf(cursor) : undefined;
+	const title = stringAt(cursor);
 	return { kind: "net", name, title, span: spanFrom(cursor, start) };
 }
 
@@ -106,8 +109,7 @@ function placeSum(cursor: Cursor): readonly Name[] {
 }
 
 function invariantStatement(cursor: Cursor, start: Span): Statement {
-	const name =
-		peek(cursor)?.kind === "string" ? stringOf(cursor) : fail(cursor, "the name of the invariant, a string").text;
+	const name = stringAt(cursor) ?? fail(cursor, "the name of the invariant, a string").text;
 	const sum = [weightedPlace(cursor, minus(cursor))];
 	for (let sign = signAhead(cursor); sign !== undefined; sign = signAhead(cursor)) {
 		sum.push(weightedPlace(cursor, sign));
@@ -229,9 +231,9 @@ const wordTokens = new Map<string, Token>([
 
 function literal(cursor: Cursor): Literal {
 	const start = hereSpan(cursor);
-	const first = peek(cursor);
-	if (first?.kind === "string") {
-		return { token: stringOf(cursor), span: start };
+	const text = stringAt(cursor);
+	if (text !== undefined) {
+		return { token: text, span: start };
 	}
 	if (accept(cursor, "(") !== undefined) {
 		expect(cursor, ")", "`)` of the unit token `()`");
@@ -269,14 +271,18 @@ function integer(cursor: Cursor, what: string): number {
 	return value;
 }
 
-function stringOf(cursor: Cursor): string {
-	const lexeme = take(cursor, "string", "a string");
+/** The value of the string lexeme that comes next, which it reads, or `undefined` when no string comes next. */
+function stringAt(cursor: Cursor): string | undefined {
+	const lexeme = peek(cursor);
+	if (lexeme?.kind !== "string") {
+		return undefined;
+	}
+	cursor.index += 1;
 	try {
-		const value: unknown = JSON.parse(lexeme.text);
-		return typeof value === "string" ? value : "";
+		// The lexer takes only text in quotes, so the parse gives a string or throws.
+		return String(JSON.parse(lexeme.text));
 	} catch {
-		fail(cursor, "a JSON string: an escape or a control character is not valid", lexeme);
-		return "";
+		return fail(cursor, "a JSON string: an escape or a control character is not valid", lexeme).text;
 	}
 }
 
@@ -286,12 +292,12 @@ function word(cursor: Cursor, what: string): Name {
 }
 
 function peek(cursor: Cursor, ahead = 0): Lexeme | undefined {
-	return cursor.failure === undefined ? cursor.lexemes[cursor.index + ahead] : undefined;
+	return cursor.lexemes[cursor.index + ahead];
 }
 
+/** Whether the next lexeme is the symbol or word `text`. A string lexeme has its quotes, so it never matches. */
 function isAt(cursor: Cursor, text: string): boolean {
-	const next = peek(cursor);
-	return next !== undefined && next.kind !== "string" && next.text === text;
+	return peek(cursor)?.text === text;
 }
 
 function accept(cursor: Cursor, text: string): Lexeme | undefined {
@@ -321,6 +327,7 @@ function take(cursor: Cursor, kind: LexemeKind, what: string): Lexeme {
 function fail(cursor: Cursor, what: string, found: Lexeme | undefined = peek(cursor)): Lexeme {
 	const span = found?.span ?? hereSpan(cursor);
 	cursor.failure ??= error("PT103", `expected ${what}, found ${described(found)}`, span);
+	// Stryker disable next-line StringLiteral: a line with an error gives no statement, so no one reads this text
 	return { kind: "symbol", text: "", span };
 }
 

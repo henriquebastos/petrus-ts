@@ -56,6 +56,7 @@ const unit: ColourSet = { name: "UNIT", contains: (token) => token === null };
  * The colour set of a place whose `place` line names an unknown colour set. That line has an error already, so the
  * checks that compare colour sets accept this one: an agent sees one error, at the line to fix.
  */
+// Stryker disable next-line StringLiteral: a net with this colour set has an error, so no net or message shows the name
 const unknownColour: ColourSet = { name: "unknown", contains: () => true };
 
 /** Whether a variable or token of colour set `one` fits a place of colour set `other`. */
@@ -112,7 +113,7 @@ export function lowerNet(document: NetDocument): Result<LoweredNet, readonly Dia
 	duplicates(
 		lowering,
 		"net line",
-		header.slice(1).map(({ name }) => name),
+		header.slice(1).map(({ name }) => name.span),
 	);
 	return lowering.problems.length === 0
 		? ok(lowered)
@@ -323,7 +324,7 @@ function inputArcs({ place, inscription }: ArcDraft): readonly InputArc[] {
 	const variables = inscription.flatMap(({ value, count }) =>
 		value.kind === "variable" ? repeat(value.name, count) : [],
 	);
-	const tokens = inscription.flatMap(({ value, count }) => (value.kind === "token" ? repeat(value.token, count) : []));
+	const tokens = literalTokens(inscription);
 	return [
 		...(variables.length > 0 ? [{ place, variables }] : []),
 		...(tokens.length > 0 ? [{ place, expression: () => tokens }] : []),
@@ -363,7 +364,7 @@ function lowerMarking(lowering: Lowering, statements: readonly Extract<Statement
 		markingVariables(lowering, tokens);
 		if (place !== undefined) {
 			checkTokens(lowering, place, tokens);
-			marking.set(place.id, [...(marking.get(place.id) ?? []), ...tokens.flatMap(markingTokens)]);
+			marking.set(place.id, [...(marking.get(place.id) ?? []), ...literalTokens(tokens)]);
 		}
 	}
 	return Object.fromEntries(marking);
@@ -377,8 +378,9 @@ function markingVariables(lowering: Lowering, terms: readonly Term[]): void {
 	}
 }
 
-function markingTokens({ value, count }: Term): readonly Token[] {
-	return value.kind === "token" ? repeat(value.token, count) : [];
+/** The tokens of the terms that are not variables, each as many times as its count. */
+function literalTokens(terms: readonly Term[]): readonly Token[] {
+	return terms.flatMap(({ value, count }) => (value.kind === "token" ? repeat(value.token, count) : []));
 }
 
 function lowerFinals(
@@ -388,7 +390,7 @@ function lowerFinals(
 	duplicates(
 		lowering,
 		"final line",
-		statements.slice(1).map(({ span }) => ({ text: "final", span })),
+		statements.slice(1).map(({ span }) => span),
 	);
 	const alternatives = statements.flatMap(({ alternatives: list }) => list);
 	const lowered = alternatives.map((names) => names.flatMap((name) => knownPlace(lowering, name)?.id ?? []));
@@ -421,8 +423,8 @@ function weightsOf(lowering: Lowering, sum: readonly WeightedPlace[]): Readonly<
 	return Object.fromEntries(weights);
 }
 
-function duplicates(lowering: Lowering, what: string, names: readonly Name[]): void {
-	for (const { span } of names) {
+function duplicates(lowering: Lowering, what: string, spans: readonly Span[]): void {
+	for (const span of spans) {
 		lowering.problems.push(error("PT201", `the file has a second ${what}`, span));
 	}
 }

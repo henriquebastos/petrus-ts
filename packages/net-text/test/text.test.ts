@@ -215,9 +215,77 @@ describe("examples", () => {
 	});
 
 	test("a place with an unknown colour set gives one error, at its place line, and no error at its arcs", () => {
-		expect(errors('colour C = "a"\nplace (q): Nope\n(q) -x-> [t] -x-> (q)\n(q) -"b"-> [t]\n')).toStrictEqual([
-			"f.pnet:2:12: error[PT202]: colour set Nope is not declared",
+		expect(
+			errors(
+				'colour C = "a"\nplace (q): Nope\nplace (p): C\n(q) -x-> [t] -x-> (q)\n(q) -"b"-> [t]\n(q) -y-> [u]\n(p) -y-> [u]\n',
+			),
+		).toStrictEqual(["f.pnet:2:12: error[PT202]: colour set Nope is not declared"]);
+	});
+
+	test("a variable on input arcs of two colour sets, and a marking token outside its colour set, are errors", () => {
+		expect(
+			errors(
+				'colour C = "a"\ncolour D = "b"\nplace (p): C\nplace (q): D\n(p) -x-> [t]\n(q) -x-> [t]\nmarking initial (p) <- "b"\n',
+			),
+		).toStrictEqual([
+			"f.pnet:6:6: error[PT204]: variable x takes C elsewhere, but place q holds D",
+			'f.pnet:7:24: error[PT207]: token "b" is not in C, the colour set of place p',
 		]);
+	});
+
+	test("names in each message what the parse expected, for each kind of line", () => {
+		const source = [
+			"foo",
+			'colour = "a"',
+			'colour C "a"',
+			"place (p): 1",
+			'marking initial (p) "a"',
+			'invariant "i" (p) (q) = 1',
+			'invariant "i" 1.5 (p) = 1',
+			"[1]",
+			"(p) -x [t]",
+			"place p: C",
+			"(1) -> [t]",
+			"(p -> [t]",
+			"marking initial (p) <- (",
+		].join("\n");
+		expect(parseNet(source).diagnostics.map((diagnostic) => formatDiagnostic("f.pnet", diagnostic))).toStrictEqual([
+			"f.pnet:1:1: error[PT103]: expected a statement (net, colour, place, marking, final or invariant), a place (name) or a transition [name], found `foo`",
+			"f.pnet:2:8: error[PT103]: expected the name of the colour set, found `=`",
+			'f.pnet:3:10: error[PT103]: expected `=` and the tokens of the colour set, found `"a"`',
+			"f.pnet:4:12: error[PT103]: expected the name of a colour set, found `1`",
+			'f.pnet:5:21: error[PT103]: expected `<-` and the tokens of the place, found `"a"`',
+			"f.pnet:6:19: error[PT103]: expected `+`, `-` or `=` and the constant, found `(`",
+			"f.pnet:7:15: error[PT103]: expected an integer weight, found `1.5`",
+			"f.pnet:8:2: error[PT103]: expected the name of the transition, found `1`",
+			"f.pnet:9:8: error[PT103]: expected `,` or `->`, found `[`",
+			"f.pnet:10:7: error[PT103]: expected a place: `(` name `)`, found `p`",
+			"f.pnet:11:2: error[PT103]: expected the name of a place, found `1`",
+			"f.pnet:12:4: error[PT103]: expected `)`, found `->`",
+			"f.pnet:13:25: error[PT103]: expected `)` of the unit token `()`, found the end of the line",
+		]);
+	});
+
+	test("an open string is one error whose span runs to the end of its line", () => {
+		const { diagnostics } = parseNet('(p) -"open ~ -> [t]\n(q) -> [u]\n');
+		expect(diagnostics.map(({ code, span }) => ({ code, span }))).toStrictEqual([
+			{ code: "PT101", span: { start: 5, end: 19, line: 1, column: 6 } },
+		]);
+	});
+
+	test("prints a title, a weight other than 1, and a sum of places as the text they came from", () => {
+		const source = 'net n "The title"\ninvariant "i" (p) + 2 (q) - (r) - 3 (s) = -1\n';
+		expect(printNet(parseNet(source).document)).toBe(source);
+	});
+
+	test("an input arc of variables only or of tokens only is one arc; an output given a binding without its variable throws", () => {
+		const { net } = lowered('colour C = "a"\nplace (p): C\n(p) -x-> [t] -x-> (p)\n(p) -"a"-> [u]\n(r) -> [v]\n');
+		expect(
+			net.transitions.map(({ inputs }) => inputs.map((arc) => arc.variables ?? arc.expression({}))),
+		).toStrictEqual([[["x"]], [["a"]], [[null]]]);
+		expect(() => net.transitions[0]?.outputs[0]?.expression({})).toThrow(
+			"variable x has no value, though lowering checked that an input arc binds it",
+		);
 	});
 
 	test("returns only the syntax errors when a line does not parse, so the rest gives no false errors", () => {

@@ -2,6 +2,8 @@ import { fc, test } from "@fast-check/vitest";
 import { describe, expect } from "vitest";
 import type { CheckReport } from "../src/index.ts";
 import { readNet } from "@petrus/net-text";
+import { placeId } from "@petrus/petri-net";
+import { markingLines } from "../src/counterexample.ts";
 import { checkNet, formatReport, netCheckCommand } from "../src/index.ts";
 
 const limits = { maxStates: 1000 };
@@ -129,6 +131,38 @@ describe("examples", () => {
 		]);
 	});
 
+	test("a final alternative needs a token on each of its places; a path names each variable of a binding", () => {
+		const report = checkNet(mutex("// the lock is never given back"), limits);
+		expect(lines(report).filter((line) => line.startsWith("  path"))).toStrictEqual([
+			'  path: [enter] p = "p1", l = "lock"',
+			'  path: [leave] p = "p1"',
+		]);
+		const partial = checkNet(
+			"(on) -> [go] -> (a)\n(b) -> [never]\nmarking initial (on) <- ()\nfinal (a) + (b)\n",
+			limits,
+		);
+		expect(lines(partial).filter((line) => line.includes("PA302") || line.startsWith("    "))).toStrictEqual([
+			"f.pnet:4:1: error[PA302]: the net stops in a marking that is not final",
+			"    marking initial (a) <- ()",
+		]);
+		const twice = checkNet("(go) -> [t] -> (p)\n[t] -> (p)\nmarking initial (go) <- ()\n", limits);
+		expect(lines(twice).filter((line) => line.startsWith("    "))).toStrictEqual([
+			"    marking initial (p) <- 2 * ()",
+		]);
+		const empty = checkNet("(p) -> [t]\nmarking initial (p) <- ()\n", limits);
+		expect(lines(empty).filter((line) => line.includes("marking after"))).toStrictEqual([
+			"  marking after the path: every place is empty",
+		]);
+	});
+
+	test("the marking after a path leaves out a place whose list of tokens is empty", () => {
+		expect(markingLines({ [placeId("p")]: [], [placeId("q")]: ["a"] })).toStrictEqual([
+			"marking after the path:",
+			'  marking initial (q) <- "a"',
+		]);
+		expect(markingLines({ [placeId("p")]: [] })).toStrictEqual(["marking after the path: every place is empty"]);
+	});
+
 	test("a file with errors gives only the errors of its text and fails", () => {
 		const report = checkNet("(p) -x-> [t]\nplace (q) C\n", limits);
 		expect(report).toStrictEqual({
@@ -163,14 +197,16 @@ describe("the command", () => {
 			"bad.pnet: failed (errors: 2, warnings: 0, notes: 2)",
 			"",
 		]);
-		expect(netCheckCommand(["good.pnet"], read).exitCode).toBe(0);
+		const good = netCheckCommand(["good.pnet"], read);
+		expect({ stderr: good.stderr, exitCode: good.exitCode }).toStrictEqual({ stderr: "", exitCode: 0 });
+		expect(stdout).toBe(good.stdout + netCheckCommand(["bad.pnet"], read).stdout);
 	});
 
 	test("says in the summary that a check did not decide, though the file passes", () => {
-		const { stdout, exitCode } = netCheckCommand(["--max-states", "2", "good.pnet"], read);
+		const { stdout, exitCode } = netCheckCommand(["--max-states", "4", "good.pnet"], read);
 		expect(exitCode).toBe(0);
 		expect(stdout.trimEnd().split("\n").at(-1)).toBe(
-			"good.pnet: passed, but a check did not decide; raise --max-states (errors: 0, warnings: 4, notes: 0)",
+			"good.pnet: passed, but a check did not decide; raise --max-states (errors: 0, warnings: 3, notes: 1)",
 		);
 	});
 
@@ -193,12 +229,15 @@ describe("the command", () => {
 			["--max-states"],
 			["--verbose", "good.pnet"],
 			["--max-states", "5", "--max-states", "6", "good.pnet"],
+			["--max-states", "05", "good.pnet"],
+			["--max-states", "5x", "good.pnet"],
+			["good.pnet", "--max-states"],
 		]) {
 			expect(netCheckCommand(args, read)).toStrictEqual(usage);
 		}
-		expect(netCheckCommand(["good.pnet", "missing.pnet"], read)).toStrictEqual({
+		expect(netCheckCommand(["good.pnet", "missing.pnet", "gone.pnet"], read)).toStrictEqual({
 			stdout: "",
-			stderr: "missing.pnet: error: cannot read the file\n",
+			stderr: "missing.pnet: error: cannot read the file\ngone.pnet: error: cannot read the file\n",
 			exitCode: 2,
 		});
 	});

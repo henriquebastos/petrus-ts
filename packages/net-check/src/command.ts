@@ -27,16 +27,16 @@ export function netCheckCommand(args: readonly string[], read: ReadFile): Comman
 		return { stdout: "", stderr: usage, exitCode: 2 };
 	}
 	const results = options.files.map((file) => ({ file, text: read(file) }));
-	const unread = results
-		.filter(({ text }) => text === undefined)
-		.map(({ file }) => `${file}: error: cannot read the file\n`);
-	if (unread.length > 0) {
-		return { stdout: "", stderr: unread.join(""), exitCode: 2 };
+	const texts = results.flatMap(({ file, text }) => (text === undefined ? [] : [{ file, text }]));
+	if (texts.length < results.length) {
+		const unread = results.filter(({ text }) => text === undefined);
+		return {
+			stdout: "",
+			stderr: unread.map(({ file }) => `${file}: error: cannot read the file\n`).join(""),
+			exitCode: 2,
+		};
 	}
-	const reports = results.map(({ file, text }) => ({
-		file,
-		...checkNet(text ?? "", { maxStates: options.maxStates }),
-	}));
+	const reports = texts.map(({ file, text }) => ({ file, ...checkNet(text, { maxStates: options.maxStates }) }));
 	const passed = reports.every((report) => report.passed);
 	return {
 		stdout: options.json ? `${JSON.stringify({ passed, files: reports })}\n` : reports.map(textOf).join(""),
@@ -74,7 +74,7 @@ function parseArguments(args: readonly string[]): Options | undefined {
 
 function isValid(args: readonly string[], files: readonly string[], limit: string | undefined): boolean {
 	const once = args.filter((arg) => arg === "--max-states").length <= 1;
-	return files.length > 0 && once && args.every(isKnown) && /^[1-9]\d*$/.test(limit ?? "");
+	return files.length > 0 && once && args.every(isKnown) && limit !== undefined && /^[1-9]\d*$/.test(limit);
 }
 
 function isKnown(arg: string): boolean {
