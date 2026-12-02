@@ -27,11 +27,15 @@ final (done)
 invariant "one holder" (mutex) + (busy) = 1
 ```
 
-- `colour C = v | ...` declares a finite colour set of plain JSON values: strings, numbers, `true`, `false` and
-  `null`. Objects and arrays are not tokens. `UNIT` is built in; its one value is `()`, the token `null`.
+- `colour C = v | ...` declares a finite colour set of JSON values: strings, numbers, `true`, `false`, `null`,
+  objects such as `{"id": 1, "tags": ["a"]}` and arrays. A key is a JSON string, once in each object. `UNIT` is
+  built in; its one value is `()`, the token `null`.
+- `colour Order = { id: Id, amount: Amount }` declares Jensen's record colour set: the objects with exactly these
+  fields, each value in the colour set of its field, in any order of keys. A field names a colour set of a line
+  above, which may be a record. Its values are the product of the field sets, at most 10,000 of them.
 - `place (p): C` gives a place its colour set. A place that only a chain names has colour set `UNIT`.
 - A chain joins places `(p)` and transitions `[t]` with arcs. An arc's inscription is a list of terms between `-`
-  and `->`. A term is a variable or such a value, with an optional count: `2 * x, "a"` is Jensen's multiset
+  and `->`. A term is a variable or a JSON value, with an optional count: `2 * x, "a"` is Jensen's multiset
   ``2`x ++ 1`"a"``. A count is from 1 to 10,000. A bare `->` carries one `()`. Numbers are finite, as JSON has
   no infinity.
 - A variable takes the colour set of the places it takes from; all of them must agree. An output arc may give only
@@ -44,24 +48,9 @@ invariant "one holder" (mutex) + (busy) = 1
 
 ## 2 Expressions
 
-An expression is CEL (Common Expression Language), as `@marcbachmann/cel-js` 8.0.0 reads it. Lowering does these
-things to keep the rules of `packages/petri-net/docs/spec.md`: guards and arc expressions are pure, deterministic
-and stop.
-
-- A token goes into CEL with the keys of each object sorted, so equal tokens give equal results. A safe integer is
-  a CEL `int` and any other number a `double`. CEL does not mix them: `n + 1` fails for `n = 1.5`, and `n / 2` is
-  integer division for `n = 7`. A result that JSON cannot hold, such as an integer above 2^53 − 1, infinity, bytes
-  or a timestamp, is a failure.
-- An expression may call only `has`, `size`, `contains`, `startsWith`, `endsWith`, `int`, `double`, `string`,
-  `bool` and the comprehensions `all`, `exists`, `exists_one`, `map` and `filter`. A comprehension may hold one
-  more, not two; a chain such as `l.filter(x, x > 0).map(x, x)` is not nested.
-  `matches` can backtrack for a very long time, and the time zone functions read data of the host.
-- A variable may not have a name that CEL keeps for itself, such as `type`, `map` or `for`, on a transition with an
-  expression.
-- Colour sets are finite, so lowering evaluates each expression for each binding of the variables that it and the
-  guard read, at most 10,000 of them. An output expression is evaluated only where the guard is true. A failure, a guard that does
-  not give true or false, or a token outside the colour set of the output place is an error at the expression. So a
-  net that lowers never fails in an expression at run time.
+A guard and a term of an output arc are CEL. `docs/expressions.md` gives the rules: the functions an expression may
+call, how a token goes into CEL, and how lowering checks each expression for each binding, so a net that lowers never
+fails in an expression at run time.
 
 ## 3 The functions
 
@@ -72,19 +61,22 @@ and stop.
 - `readNet(text)` does both. When a line does not parse, it returns only the syntax errors.
 - `printNet(document)` writes a document back as text. It drops comments and spacing.
 - The line reader (`readLines`, `readTerms`, `readPlace`, `readTransition` and the others of `src/reader.ts`)
-  reads lines of the same lexemes with the same PT101 to PT103 errors; `packages/net-play` reads plays with
+  reads lines of the same lexemes with the same PT101 to PT104 errors; `packages/net-play` reads plays with
   them. `printTerms(terms)` writes terms as a marking does.
+- `whyNotIn(colourSet, token)` of a `LoweredNet` says which field of a record token is wrong. net-play and the
+  errors of this package add it to "token … is not in C".
 - `formatDiagnostic(file, diagnostic)` gives `file:line:column: severity[code]: message` and the detail lines.
 
 A span holds offsets in UTF-16 code units, and a line and a column from 1. The codes are PT101 (an unclosed
-string), PT102 (a character with no meaning), PT103 (a lexeme the parser did not expect), PT201 (a name declared
-twice, or a colour set named `UNIT`), PT202 (an unknown colour set; its place gives no more errors), PT203 (an arc between two places or two transitions), PT204 (a variable with
+string), PT102 (a character with no meaning), PT103 (a lexeme the parser did not expect), PT104 (a key twice in an
+object, or a field twice in a record), PT201 (a name declared
+twice, or a colour set named `UNIT`), PT202 (an unknown colour set, or one that a record field names before its line; its place gives no more errors), PT203 (an arc between two places or two transitions), PT204 (a variable with
 two colour sets), PT205 (an output variable that no input takes), PT206 (an output variable of another colour
-set), PT207 (a token outside the colour set of its place), PT208 (an unknown place or transition), PT209 (a name in a
+set), PT207 (a token outside the colour set of its place; for a record, the field that is wrong), PT208 (an unknown place or transition), PT209 (a name in a
 marking), PT210 (an expression that is not valid CEL or calls a function that is not allowed), PT211 (an expression
 that fails or gives a wrong token for a binding), PT212 (more than 10,000 bindings to check), PT213 (an
-expression on an input arc or in a marking) and PT214 (weights of one place in an invariant that add up to more
-than a safe integer). PT101 is also an expression without its closing backtick.
+expression on an input arc or in a marking), PT214 (weights of one place in an invariant that add up to more
+than a safe integer), and PT215 (a record colour set with more than 10,000 values). PT101 is also an expression without its closing backtick.
 
 ## 4 Invariants
 
@@ -99,19 +91,24 @@ Paths are relative to this package.
   binding element fires. One `ColourSet` object stands for each declaration, because `netProblems` compares colour
   sets by identity. Test: `test/text.test.ts`
   "a valid file lowers to a well formed net of petri-net, with a marking of it, whose enabled elements all fire".
-- A token goes into CEL and comes back equal; CEL equality is token equality; equal tokens give equal results,
-  whatever the order of their keys. Tests: `test/cel.test.ts` "a token goes into CEL and comes back equal",
-  "CEL equality is token equality" and "equal tokens give equal results, whatever the order of their keys".
-- A net that lowers never fails in an expression for a binding of its colour sets. Tests: `test/text.test.ts`
-  "in a net that lowers, each guard gives true or false, and where it is true the output lands in its colour set"
-  and "an expression that fails, or gives a wrong value, for one binding is an error at the expression".
+- A record colour set holds a token exactly when the token has each field once, with a value of the field's set,
+  whatever the order of its keys, and the key order changes no binding or firing. Tests: `test/text.test.ts`
+  "a record colour set holds a token exactly when it has each field once, with a value of the field's set" and
+  "the order of the keys of a record token changes no guard, binding or firing".
 - Each error points at the text it is about. Tests: `test/text.test.ts`
   "reports each line that does not parse once, at the first lexeme it did not expect, and reads the others" and
-  "reports each error of the net at the text it is about, in source order".
+  "reports each error of the net at the text it is about, in source order", and for records
+  "a record colour set holds the objects with exactly its fields, each value in the set of its field" and
+  "a record names only colour sets of lines above it, has at most 10,000 values, and a name of its own".
+- `examples/classics/nets/order.pnet` is a workflow of record tokens with a guard on `o.amount`, an output that
+  builds a record, a `final` line and the play `order.play`. Tests: `examples/classics/test/net-text.test.ts`
+  "proves the order net of nets/order.pnet, whose tokens are records, bounded, free of deadlock and with its
+  invariant" and "plays the scenario of nets/order.play, which fires and expects record tokens".
 
 ## 5 Limits
 
-- The colour sets are finite lists of values. A record colour set, an expression on an input arc, and read or
-  inhibitor arcs are not in the format.
+- The colour sets are finite: lists of values, and records of them. Jensen's product (tuple), list, union and
+  subset colour sets are not in the format, nor is a colour set of all the values of a schema, as a proof needs a
+  finite state space. An expression on an input arc, and read or inhibitor arcs, are not in the format either.
 - A transition with handlers (`packages/runtime/docs/handlers.md`) is written as its expansion: a start
   transition, a busy place and an end transition.

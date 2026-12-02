@@ -7,6 +7,7 @@ export type {
 	Literal,
 	Name,
 	NetDocument,
+	RecordField,
 	Statement,
 	Term,
 	WeightedPlace,

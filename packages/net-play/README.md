@@ -22,7 +22,8 @@ expect (waiting) == "p1", "p2", "p3"
 - `net "file.pnet"` names the net, relative to the play. The command needs it.
 - `fire [t] x = "a", y = 1` fires one binding element of `t`. The values pick it among the enabled ones; the play
   fails when no enabled binding has them, or when more than one has them. A play does not guess.
-- `inject (p) <- terms` adds tokens to a place: the terms of a `.pnet` marking, such as `2 * "a", ()`.
+- `inject (p) <- terms` adds tokens to a place: the terms of a `.pnet` marking, such as `2 * "a", ()`. A token
+  may be an object or an array, such as `{"id": 1, "amount": 50}`; the order of its keys does not count.
 - `expect` checks one condition and changes nothing: `(p) == terms` (exactly these tokens, in any order),
   `(p) empty`, `(p) count N`, `enabled [a] [b]`, `not enabled [a] [b]`, or `quiescent` (no transition is enabled).
 
@@ -62,7 +63,7 @@ tokens are not in the net does not run, and it lists each problem:
 | PL201 | no `net` line, or a net file that cannot be read or has errors; the details are the errors of the net |
 | PL202 | a place that is not in the net |
 | PL203 | a transition that is not in the net |
-| PL207 | a token outside the colour set of its place or variable |
+| PL207 | a token outside the colour set of its place or variable; for a record, the field that is wrong |
 | PL209 | a variable that the transition does not have; the message lists its variables |
 | PL210 | a variable or an expression where a play needs a token |
 
@@ -86,12 +87,15 @@ Paths are relative to this package.
   "printing a play gives its text, and each statement parses to what it says".
 - A play is checked against the net before it runs. Test: `test/play.test.ts`
   "finds every name and token of the play in the net before it plays a step".
+  A record token is found with any order of keys, and a wrong one names its field. Test: `test/play.test.ts`
+  "plays a net of records, and a token with a wrong field names the field".
 - A failing step gives one error with what the net can do instead. Tests: `test/play.test.ts`
   "stops at a transition that is not enabled and lists what is",
   "refuses to guess between two bindings, and names a binding that is not enabled" and
   "reports each condition that does not hold with what the marking has".
-- The scenario of `examples/classics/nets/mutual-exclusion.play` passes. Test:
-  `examples/classics/test/net-text.test.ts` "plays the scenario of nets/mutual-exclusion.play on the net it names".
+- The scenarios of `examples/classics/nets/mutual-exclusion.play` and `order.play` pass. Tests:
+  `examples/classics/test/net-text.test.ts` "plays the scenario of nets/mutual-exclusion.play on the net it names" and
+  "plays the scenario of nets/order.play, which fires and expects record tokens".
 
 ## 5 Limits
 

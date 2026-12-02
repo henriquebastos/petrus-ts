@@ -96,7 +96,9 @@ expect quiescent
 			'net "n.pnet"',
 			"fire [t]",
 			'fire [t] x = 1, y = "a"',
+			'fire [t] x = {"a": [1, null], "b": {}}',
 			'inject (p) <- 2 * "a", ()',
+			'inject (p) <- {"k": "v"}, [true, []]',
 			'expect (p) == "a"',
 			"expect (p) empty",
 			"expect (p) count 2",
@@ -189,6 +191,30 @@ expect quiescent
 			"f.play:9:21: error[PL203]: transition missing is not in the net",
 			"f.play:10:9: error[PL202]: place gone is not in the net",
 			"f.play:11:1: error[PL104]: the file has a second play line",
+		]);
+	});
+
+	test("plays a net of records, and a token with a wrong field names the field", () => {
+		const orders = lowered(
+			[
+				"colour Id = 1 | 2",
+				"colour Amount = 50 | 500",
+				"colour Order = { id: Id, amount: Amount }",
+				"place (p): Order",
+				"place (big): Order",
+				'(p) -o-> [raise] -`{"id": o.id, "amount": 500}`-> (big)',
+				'marking initial (p) <- {"id": 1, "amount": 50}, {"id": 2, "amount": 50}',
+			].join("\n"),
+		);
+		const play = (text: string): PlayReport => runPlay(parsePlay(text).document, orders);
+		expect(play('fire [raise] o = {"amount": 50, "id": 2}\nexpect (big) == {"amount": 500, "id": 2}\n').passed).toBe(
+			true,
+		);
+		expect(
+			lines(play('inject (p) <- {"id": 1, "amount": 70}\nfire [raise] o = {"id": 3, "amount": 50}\n')),
+		).toStrictEqual([
+			'f.play:1:15: error[PL207]: token {"id": 1, "amount": 70} is not in Order, the colour set of place p: field amount holds 70, which is not in Amount',
+			'f.play:2:18: error[PL207]: token {"id": 3, "amount": 50} is not in Order, the colour set of variable o: field id holds 3, which is not in Id',
 		]);
 	});
 

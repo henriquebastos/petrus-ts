@@ -88,8 +88,10 @@ function isNumber(value: Term["value"]): boolean {
 
 /** A number followed by one of these most likely misses the `*` of a count. */
 function startsTerm(lexeme: Lexeme | undefined): boolean {
-	return lexeme?.text === "(" || termKinds.has(lexeme?.kind);
+	return openers.has(lexeme?.text) || termKinds.has(lexeme?.kind);
 }
+
+const openers: ReadonlySet<string | undefined> = new Set(["(", "{", "["]);
 
 const termKinds: ReadonlySet<LexemeKind | undefined> = new Set<LexemeKind>(["string", "number", "word", "cel"]);
 
@@ -135,8 +137,18 @@ const wordTokens = new Map<string, Token>([
 	["null", null],
 ]);
 
-/** A token: a JSON string, number, `true`, `false`, `null`, or `()` for `null`. */
+/**
+ * A token: a JSON string, number, `true`, `false`, `null`, `()` for `null`, an object `{"key": token, ...}` or an
+ * array `[token, ...]`.
+ */
 export function readLiteral(cursor: LineReader): Literal {
+	return literal(cursor, 0);
+}
+
+/** How deep objects and arrays may nest in a token. A deeper token would only exhaust the stack of the reader. */
+const maxDepth = 32;
+
+function literal(cursor: LineReader, depth: number): Literal {
 	const start = hereSpan(cursor);
 	const text = readString(cursor);
 	if (text !== undefined) {
@@ -146,7 +158,68 @@ export function readLiteral(cursor: LineReader): Literal {
 		expectSymbol(cursor, ")", "`)` of the unit token `()`");
 		return { token: null, span: spanSince(cursor, start) };
 	}
-	return wordOrNumber(cursor, start);
+	return aggregate(cursor, depth, start);
+}
+
+function aggregate(cursor: LineReader, depth: number, start: Span): Literal {
+	const reader = aggregateReaders.get(peek(cursor)?.text);
+	if (reader === undefined) {
+		return wordOrNumber(cursor, start);
+	}
+	if (depth >= maxDepth) {
+		failExpecting(cursor, `a token that nests objects and arrays at most ${String(maxDepth)} deep`);
+		return { token: null, span: start };
+	}
+	cursor.index += 1;
+	return { token: reader(cursor, depth + 1), span: spanSince(cursor, start) };
+}
+
+const aggregateReaders = new Map<string | undefined, (cursor: LineReader, depth: number) => Token>([
+	["{", objectEntries],
+	["[", arrayItems],
+]);
+
+/** The entries of an object after its `{`, to its `}`. A key is a JSON string, and an object has each key once. */
+function objectEntries(cursor: LineReader, depth: number): Token {
+	const entries = new Map<string, Token>();
+	if (acceptSymbol(cursor, "}") === undefined) {
+		do {
+			const key = objectKey(cursor, entries);
+			expectSymbol(cursor, ":", "`:` and the value of the key");
+			entries.set(key, literal(cursor, depth).token);
+		} while (acceptSymbol(cursor, ",") !== undefined);
+		expectSymbol(cursor, "}", "`,` or the `}` that closes the object");
+	}
+	return Object.fromEntries(entries);
+}
+
+function objectKey(cursor: LineReader, entries: ReadonlyMap<string, Token>): string {
+	const lexeme = peek(cursor);
+	const key = readString(cursor) ?? failExpecting(cursor, "a key of the object: a JSON string").text;
+	if (entries.has(key)) {
+		fail(
+			cursor,
+			error("PT104", `the object has the key ${JSON.stringify(key)} twice`, lexeme?.span ?? hereSpan(cursor)),
+		);
+	}
+	return key;
+}
+
+/** The items of an array after its `[`, to its `]`. */
+function arrayItems(cursor: LineReader, depth: number): Token {
+	const items: Token[] = [];
+	if (acceptSymbol(cursor, "]") === undefined) {
+		do {
+			items.push(literal(cursor, depth).token);
+		} while (acceptSymbol(cursor, ",") !== undefined);
+		expectSymbol(cursor, "]", "`,` or the `]` that closes the array");
+	}
+	return items;
+}
+
+/** Records the first error of the line. */
+export function fail(cursor: LineReader, diagnostic: Diagnostic): void {
+	cursor.failure ??= diagnostic;
 }
 
 function wordOrNumber(cursor: LineReader, start: Span): Literal {
@@ -163,7 +236,7 @@ function numberLiteral(cursor: LineReader, start: Span): Literal {
 	const lexeme = take(
 		cursor,
 		"number",
-		"a token, which is a JSON string, number, true, false or null, or (), but not an object or an array",
+		"a token: a JSON string, number, true, false, null, (), an object or an array",
 	);
 	const magnitude = Number(lexeme.text);
 	if (!Number.isFinite(magnitude)) {

@@ -12,7 +12,9 @@ import type {
 	Transition,
 	TransitionId,
 } from "@petrus/petri-net";
-import { err, ok, placeId, tokenKey, transitionId } from "@petrus/petri-net";
+import { err, ok, placeId, transitionId } from "@petrus/petri-net";
+import type { ColourSets } from "./colours.ts";
+import { declareColourSets, unit, unknownColour, withReason } from "./colours.ts";
 import type { Diagnostic, Span } from "./diagnostic.ts";
 import { error } from "./diagnostic.ts";
 import type { ChainArc, ChainNode, Expression, Name, NetDocument, Statement, Term, WeightedPlace } from "./document.ts";
@@ -49,17 +51,12 @@ export type LoweredNet = {
 	readonly finals: readonly (readonly PlaceId[])[] | undefined;
 	readonly invariants: readonly DeclaredInvariant[];
 	readonly sources: NetSources;
+	/**
+	 * Why a token is not in a colour set of the net, beyond "it is not in C": for a record colour set, the field that
+	 * is wrong. `undefined` when there is no more to say.
+	 */
+	readonly whyNotIn: (colourSet: ColourSet, token: Token) => string | undefined;
 };
-
-/** Jensen's colour set UNIT, with one value, `()`. A place that no `place` line declares has this colour set. */
-const unit: ColourSet = { name: "UNIT", contains: (token) => token === null };
-
-/**
- * The colour set of a place whose `place` line names an unknown colour set. That line has an error already, so the
- * checks that compare colour sets accept this one: an agent sees one error, at the line to fix.
- */
-// Stryker disable next-line StringLiteral: a net with this colour set has an error, so no net or message shows the name
-const unknownColour: ColourSet = { name: "unknown", contains: () => true };
 
 /** Whether a variable or token of colour set `one` fits a place of colour set `other`. */
 function agrees(one: ColourSet, other: ColourSet): boolean {
@@ -83,9 +80,8 @@ type TransitionDraft = {
 
 type Lowering = {
 	readonly problems: Diagnostic[];
-	readonly colours: Map<string, ColourSet>;
-	/** The values of each colour set, so lowering can evaluate each expression for each binding. */
-	readonly values: Map<ColourSet, readonly Token[]>;
+	/** The colour sets and their values, so lowering can evaluate each expression for each binding. */
+	readonly colours: ColourSets;
 	readonly places: Map<string, PlaceEntry>;
 	readonly transitions: Map<string, TransitionDraft>;
 };
@@ -96,15 +92,18 @@ type Lowering = {
  * from; all of them must agree. A guard and an expression on an output arc are CEL, checked for each binding.
  */
 export function lowerNet(document: NetDocument): Result<LoweredNet, readonly Diagnostic[]> {
+	const problems: Diagnostic[] = [];
+	const colourStatements = document.statements.filter(
+		(statement): statement is Extract<Statement, { kind: "colour" | "record" }> =>
+			statement.kind === "colour" || statement.kind === "record",
+	);
 	const lowering: Lowering = {
-		problems: [],
-		colours: new Map([["UNIT", unit]]),
-		values: new Map([[unit, [null]]]),
+		problems,
+		colours: declareColourSets(colourStatements, problems),
 		places: new Map(),
 		transitions: new Map(),
 	};
 	const header = statementsOf(document, "net");
-	declareColours(lowering, statementsOf(document, "colour"));
 	declarePlaces(lowering, statementsOf(document, "place"));
 	const chains = statementsOf(document, "chain");
 	for (const { nodes } of chains) {
@@ -122,6 +121,7 @@ export function lowerNet(document: NetDocument): Result<LoweredNet, readonly Dia
 		finals: lowerFinals(lowering, statementsOf(document, "final")),
 		invariants: lowerInvariants(lowering, statementsOf(document, "invariant")),
 		sources: sourcesOf(lowering, header, statementsOf(document, "final")),
+		whyNotIn: (colourSet, token) => lowering.colours.reasons.get(colourSet)?.(token),
 	};
 	duplicates(
 		lowering,
@@ -156,25 +156,9 @@ function sourcesOf(
 	};
 }
 
-function declareColours(lowering: Lowering, statements: readonly Extract<Statement, { kind: "colour" }>[]): void {
-	for (const { name, values } of statements) {
-		if (lowering.colours.has(name.text)) {
-			const twice = name.text === unit.name ? "is built in" : "is declared twice";
-			lowering.problems.push(error("PT201", `colour set ${name.text} ${twice}`, name.span));
-		}
-		const keys = new Set(values.map(({ token }) => tokenKey(token)));
-		const colourSet: ColourSet = { name: name.text, contains: (token) => keys.has(tokenKey(token)) };
-		lowering.colours.set(name.text, colourSet);
-		lowering.values.set(
-			colourSet,
-			values.map(({ token }) => token),
-		);
-	}
-}
-
 function declarePlaces(lowering: Lowering, statements: readonly Extract<Statement, { kind: "place" }>[]): void {
 	for (const { place, colour, span } of statements) {
-		const colourSet = lowering.colours.get(colour.text);
+		const colourSet = lowering.colours.byName.get(colour.text);
 		if (colourSet === undefined) {
 			lowering.problems.push(error("PT202", `colour set ${colour.text} is not declared`, colour.span));
 		}
@@ -273,7 +257,7 @@ function lowerTransition(lowering: Lowering, draft: TransitionDraft): Transition
 		checkOutputVariables(lowering, draft.name.text, variables, arc);
 	}
 	const values: VariableValues = new Map(
-		[...variables].map(([name, colourSet]) => [name, lowering.values.get(colourSet) ?? []]),
+		[...variables].map(([name, colourSet]) => [name, lowering.colours.values.get(colourSet) ?? []]),
 	);
 	const condition = lowerGuard(lowering, draft.guard, values);
 	return {
@@ -382,15 +366,17 @@ function checkTokens(lowering: Lowering, place: Place, terms: readonly Term[]): 
 	for (const term of terms) {
 		if (term.value.kind === "token" && !place.colourSet.contains(term.value.token)) {
 			const text = term.value.token === null ? "() (a bare `->` carries one)" : tokenText(term.value.token);
+			const message = `token ${text} is not in ${place.colourSet.name}, the colour set of place ${place.id}`;
 			lowering.problems.push(
-				error(
-					"PT207",
-					`token ${text} is not in ${place.colourSet.name}, the colour set of place ${place.id}`,
-					term.span,
-				),
+				error("PT207", because(lowering, message, place.colourSet, term.value.token), term.span),
 			);
 		}
 	}
+}
+
+/** The message, and after a colon the field that is wrong, when the colour set is a record. */
+function because(lowering: Lowering, message: string, colourSet: ColourSet, token: Token): string {
+	return withReason(message, lowering.colours.reasons.get(colourSet)?.(token));
 }
 
 function variableTerms(terms: readonly Term[]): readonly { readonly name: string; readonly span: Span }[] {
@@ -421,7 +407,12 @@ function outputArc(
 	const check: ResultCheck = (token) =>
 		place.colourSet.contains(token)
 			? undefined
-			: `it is not in ${place.colourSet.name}, the colour set of place ${place.id}`;
+			: because(
+					lowering,
+					`it is not in ${place.colourSet.name}, the colour set of place ${place.id}`,
+					place.colourSet,
+					token,
+				);
 	const producers = inscription.map((term) => ({
 		count: term.count,
 		produce: producer(lowering, term, { ...context, check }),

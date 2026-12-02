@@ -15,6 +15,8 @@ type StatementOf<K extends Kind> = Extract<Statement, { readonly kind: K }>;
 const printers: { readonly [K in Kind]: (statement: StatementOf<K>) => string } = {
 	net: ({ name, title }) => [`net ${name.text}`, ...(title === undefined ? [] : [JSON.stringify(title)])].join(" "),
 	colour: ({ name, values }) => `colour ${name.text} = ${values.map(({ token }) => tokenText(token)).join(" | ")}`,
+	record: ({ name, fields }) =>
+		`colour ${name.text} = { ${fields.map((field) => `${field.name.text}: ${field.colour.text}`).join(", ")} }`,
 	place: (statement) => `place ${place(statement.place)}: ${statement.colour.text}`,
 	chain: ({ nodes, arcs }) => chain(nodes, arcs),
 	marking: (statement) => `marking initial ${place(statement.place)} <- ${printTerms(statement.tokens)}`,

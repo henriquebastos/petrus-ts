@@ -18,7 +18,11 @@ export type ResolvedStep =
 	| { readonly kind: "inject"; readonly place: PlaceId; readonly tokens: readonly Token[]; readonly span: Span }
 	| { readonly kind: "expect"; readonly condition: ResolvedCondition; readonly span: Span };
 
-type Resolution = { readonly net: Net; readonly problems: Diagnostic[] };
+type Resolution = {
+	readonly net: Net;
+	readonly whyNotIn: LoweredNet["whyNotIn"];
+	readonly problems: Diagnostic[];
+};
 
 function problem(code: string, message: string, span: Span): Diagnostic {
 	return { code, severity: "error", message, span, details: [] };
@@ -32,9 +36,9 @@ function problem(code: string, message: string, span: Span): Diagnostic {
  */
 export function resolvePlay(
 	document: PlayDocument,
-	{ net }: LoweredNet,
+	{ net, whyNotIn }: LoweredNet,
 ): { readonly steps: readonly ResolvedStep[]; readonly problems: readonly Diagnostic[] } {
-	const resolution: Resolution = { net, problems: [] };
+	const resolution: Resolution = { net, whyNotIn, problems: [] };
 	for (const kind of ["play", "net"] as const) {
 		for (const { span } of document.statements.filter((statement) => statement.kind === kind).slice(1)) {
 			resolution.problems.push(problem("PL104", `the file has a second ${kind} line`, span));
@@ -217,9 +221,9 @@ function termTokens(
 function inColourSet(resolution: Resolution, { token, span }: Literal, colourSet: ColourSet, of: string): boolean {
 	const contains = colourSet.contains(token);
 	if (!contains) {
-		resolution.problems.push(
-			problem("PL207", `token ${tokenText(token)} is not in ${colourSet.name}, the colour set of ${of}`, span),
-		);
+		const reason = resolution.whyNotIn(colourSet, token);
+		const message = `token ${tokenText(token)} is not in ${colourSet.name}, the colour set of ${of}`;
+		resolution.problems.push(problem("PL207", reason === undefined ? message : `${message}: ${reason}`, span));
 	}
 	return contains;
 }

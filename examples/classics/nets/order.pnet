@@ -1,0 +1,25 @@
+// An order workflow (van der Aalst's workflow nets): an order of 100 or less is approved at once, a larger one
+// after a review, and shipping adds a fee of 10. Each order is a record token. Check it with:
+// pnpm net-check examples/classics/nets/order.pnet
+net order_workflow "An order with a review above a threshold"
+
+colour Id = 1 | 2
+colour Amount = 50 | 500
+colour Order = { id: Id, amount: Amount }
+colour Total = 60 | 510
+colour Shipment = { id: Id, total: Total }
+
+place (received): Order
+place (in_review): Order
+place (approved): Order
+place (shipped): Shipment
+
+(received) -o-> [auto_approve] -o-> (approved)
+(received) -o-> [send_to_review] -o-> (in_review) -o-> [review] -o-> (approved)
+(approved) -o-> [ship] -`{"id": o.id, "total": o.amount + 10}`-> (shipped)
+guard [auto_approve] `o.amount <= 100`
+guard [send_to_review] `o.amount > 100`
+
+marking initial (received) <- {"id": 1, "amount": 50}, {"id": 2, "amount": 500}
+final (shipped)
+invariant "each order in one stage" (received) + (in_review) + (approved) + (shipped) = 2

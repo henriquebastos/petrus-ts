@@ -74,7 +74,8 @@ export function compileCel(source: string, variables: readonly string[]): Result
  * with such a name is a problem of the whole expression, as the expression cannot read the transition's variables.
  */
 function environmentOf(source: string, variables: readonly string[]): Result<Environment, CelProblem> {
-	const environment = new Environment({ limits });
+	// A record token mixes types, as `{"id": o.id, "amount": 500}` does; with homogeneous literals, CEL refuses it.
+	const environment = new Environment({ limits, homogeneousAggregateLiterals: false });
 	for (const name of variables) {
 		try {
 			environment.registerVariable(name, "dyn");

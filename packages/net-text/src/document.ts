@@ -33,10 +33,15 @@ export type ChainArc = { readonly inscription: readonly Term[]; readonly span: S
 /** A place and a weight in a sum: `2 (p)`, or `- (p)` for the weight -1. */
 export type WeightedPlace = { readonly weight: number; readonly place: Name };
 
+/** A field of a record colour set: its name and the colour set of its values. */
+export type RecordField = { readonly name: Name; readonly colour: Name };
+
 /** One statement of a net file. Each one is on its own line. */
 export type Statement =
 	| { readonly kind: "net"; readonly name: Name; readonly title: string | undefined; readonly span: Span }
 	| { readonly kind: "colour"; readonly name: Name; readonly values: readonly Literal[]; readonly span: Span }
+	/** Jensen's record colour set, `colour C = { a: A, b: B }`: the objects with these fields, each in its set. */
+	| { readonly kind: "record"; readonly name: Name; readonly fields: readonly RecordField[]; readonly span: Span }
 	| { readonly kind: "place"; readonly place: Name; readonly colour: Name; readonly span: Span }
 	| {
 			readonly kind: "chain";

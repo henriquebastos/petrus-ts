@@ -8,6 +8,7 @@ Read `README.md` first. Then read the doc for the topic you change, in full:
 | Steps of a net, selection policies, allocation        | `packages/petri-net/docs/steps.md`                                                           |
 | State spaces, proofs: bounds, deadlocks, invariants   | `packages/net-analysis/README.md`                                                            |
 | The `.pnet` text format, its errors and lowering      | `packages/net-text/README.md`                                                                |
+| CEL guards and output expressions in a `.pnet` file   | `packages/net-text/docs/expressions.md`                                                      |
 | Checking a `.pnet` file, findings, `pnpm net-check`   | `packages/net-check/README.md`                                                               |
 | Plays: scenarios of a net, `pnpm net-play`            | `packages/net-play/README.md`                                                                |
 | Enqueues, commits, steps, crashes, concurrency        | `packages/runtime/docs/spec.md`                                                              |

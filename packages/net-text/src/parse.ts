@@ -1,10 +1,12 @@
 import type { Diagnostic, Span } from "./diagnostic.ts";
-import type { ChainArc, ChainNode, Name, NetDocument, Statement, WeightedPlace } from "./document.ts";
+import { error } from "./diagnostic.ts";
+import type { ChainArc, ChainNode, Name, NetDocument, RecordField, Statement, WeightedPlace } from "./document.ts";
 import type { LineReader } from "./reader.ts";
 import {
 	acceptSymbol,
 	expectSymbol,
 	expressionOf,
+	fail,
 	failExpecting,
 	hereSpan,
 	isAtSymbol,
@@ -63,6 +65,9 @@ function netStatement(reader: LineReader, start: Span): Statement {
 function colourStatement(reader: LineReader, start: Span): Statement {
 	const name = readWord(reader, "the name of the colour set");
 	expectSymbol(reader, "=", "`=` and the tokens of the colour set");
+	if (isRecordAhead(reader)) {
+		return recordStatement(reader, name, start);
+	}
 	const values = [readLiteral(reader)];
 	while (acceptSymbol(reader, "|") !== undefined) {
 		values.push(readLiteral(reader));
@@ -71,6 +76,27 @@ function colourStatement(reader: LineReader, start: Span): Statement {
 		failExpecting(reader, "`|` between the values of a colour set");
 	}
 	return { kind: "colour", name, values, span: spanSince(reader, start) };
+}
+
+/** `{` and a name start a record colour set; `{` and a string start an object token. */
+function isRecordAhead(reader: LineReader): boolean {
+	return isAtSymbol(reader, "{") && peek(reader, 1)?.kind === "word";
+}
+
+/** `{ a: A, b: B }`: each field once, with the name of a colour set. */
+function recordStatement(reader: LineReader, name: Name, start: Span): Statement {
+	reader.index += 1;
+	const fields: RecordField[] = [];
+	do {
+		const field = readWord(reader, "the name of a field");
+		if (fields.some((known) => known.name.text === field.text)) {
+			fail(reader, error("PT104", `the record has the field ${field.text} twice`, field.span));
+		}
+		expectSymbol(reader, ":", "`:` and the colour set of the field");
+		fields.push({ name: field, colour: readWord(reader, "the name of a colour set") });
+	} while (acceptSymbol(reader, ",") !== undefined);
+	expectSymbol(reader, "}", "`,` or the `}` that closes the record");
+	return { kind: "record", name, fields, span: spanSince(reader, start) };
 }
 
 function placeStatement(reader: LineReader, start: Span): Statement {

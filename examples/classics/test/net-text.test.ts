@@ -32,6 +32,25 @@ describe("the classical nets as text", () => {
 		);
 	});
 
+	test("proves the order net of nets/order.pnet, whose tokens are records, bounded, free of deadlock and with its invariant", () => {
+		const report = checkNet(readFileSync(join(import.meta.dirname, "..", "nets", "order.pnet"), "utf8"), {
+			maxStates: 10_000,
+		});
+		expect(report.passed).toBe(true);
+		expect(report.diagnostics.map(({ severity, code }) => `${severity}[${code}]`)).toStrictEqual([
+			"note[PA301]",
+			"note[PA302]",
+			"note[PA303]",
+			"note[PA304]",
+		]);
+	});
+
+	test("plays the scenario of nets/order.play, which fires and expects record tokens", () => {
+		const nets = join(import.meta.dirname, "..", "nets");
+		const output = netPlayCommand([join(nets, "order.play")], (file) => readFileSync(file, "utf8"));
+		expect(output.stdout).toBe(`${join(nets, "order.play")}: passed (10 steps played)\n`);
+	});
+
 	test("plays the scenario of nets/mutual-exclusion.play on the net it names", () => {
 		const nets = join(import.meta.dirname, "..", "nets");
 		const output = netPlayCommand([join(nets, "mutual-exclusion.play")], (file) => readFileSync(file, "utf8"));

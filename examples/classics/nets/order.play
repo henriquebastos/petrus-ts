@@ -1,0 +1,16 @@
+// A scenario of nets/order.pnet: the small order ships at once, and the large one after its review.
+// Run it with: pnpm net-play examples/classics/nets/order.play
+play two_orders "The small order ships at once, the large one after its review"
+net "order.pnet"
+
+expect enabled [auto_approve] [send_to_review]
+expect not enabled [review] [ship]
+fire [auto_approve] o = {"id": 1, "amount": 50}
+fire [send_to_review]
+expect (in_review) == {"amount": 500, "id": 2}
+
+fire [review]
+fire [ship] o = {"id": 1, "amount": 50}
+fire [ship]
+expect (shipped) == {"id": 1, "total": 60}, {"id": 2, "total": 510}
+expect quiescent

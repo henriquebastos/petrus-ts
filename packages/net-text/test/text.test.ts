@@ -1,9 +1,17 @@
 import { fc, test } from "@fast-check/vitest";
 import { describe, expect } from "vitest";
 import type { Binding, Marking, Net, Token } from "@petrus/petri-net";
-import { enabledElements, fire, markingProblems, netProblems, placeId, transitionId } from "@petrus/petri-net";
+import {
+	enabledElements,
+	fire,
+	markingProblems,
+	netProblems,
+	placeId,
+	tokenKey,
+	transitionId,
+} from "@petrus/petri-net";
 import type { Diagnostic, LoweredNet, NetDocument, Span, Statement, Term } from "../src/index.ts";
-import { formatDiagnostic, lowerNet, parseNet, printNet, readNet } from "../src/index.ts";
+import { formatDiagnostic, lowerNet, parseNet, printNet, readNet, tokenText } from "../src/index.ts";
 
 const mutualExclusion = `// Dijkstra's mutual exclusion
 net mutual_exclusion "Mutual exclusion"
@@ -133,7 +141,7 @@ describe("examples", () => {
 		const { document, diagnostics } = parseNet(source);
 		expect(diagnostics.map((diagnostic) => formatDiagnostic("f.pnet", diagnostic))).toStrictEqual([
 			"f.pnet:1:4: error[PT103]: expected the name of the net, found the end of the line",
-			"f.pnet:2:17: error[PT103]: expected a token, which is a JSON string, number, true, false or null, or (), but not an object or an array, found the end of the line",
+			"f.pnet:2:17: error[PT103]: expected a token: a JSON string, number, true, false, null, (), an object or an array, found the end of the line",
 			"f.pnet:3:12: error[PT103]: expected `]`, found the end of the line",
 			"f.pnet:4:6: error[PT101]: a string has no closing quote on its line",
 			'f.pnet:5:5: error[PT102]: the character "~" has no meaning here',
@@ -251,11 +259,20 @@ describe("examples", () => {
 			"(1) -> [t]",
 			"(p -> [t]",
 			"marking initial (p) <- (",
-			'colour O = {"id": 1}',
-			"colour A = [1]",
+			"colour O = {id 1}",
+			"colour A = [1 2]",
 			"marking initial (p) <- 2 ()",
 			'(p) -2 "a"-> [t]',
 			'marking initial (p) <- "a" "b"',
+			"marking initial (p) <- {a: 1}",
+			'marking initial (p) <- {"a" 1}',
+			'marking initial (p) <- {"a": 1, "b": 2, "a": 3}',
+			'marking initial (p) <- {"a": 1',
+			"colour R = { a: A, b: B, a: C }",
+			"colour R = { a: A",
+			"colour R = { a: 1 }",
+			`marking initial (p) <- ${"[".repeat(33)}`,
+			"marking initial (p) <- 2 [1]",
 		].join("\n");
 		expect(parseNet(source).diagnostics.map((diagnostic) => formatDiagnostic("f.pnet", diagnostic))).toStrictEqual([
 			"f.pnet:1:1: error[PT103]: expected a statement (net, colour, place, marking, final, invariant or guard), a place (name) or a transition [name], found `foo`",
@@ -271,11 +288,20 @@ describe("examples", () => {
 			"f.pnet:11:2: error[PT103]: expected the name of a place, found `1`",
 			"f.pnet:12:4: error[PT103]: expected `)`, found `->`",
 			"f.pnet:13:25: error[PT103]: expected `)` of the unit token `()`, found the end of the line",
-			"f.pnet:14:12: error[PT103]: expected a token, which is a JSON string, number, true, false or null, or (), but not an object or an array, found `{`",
-			"f.pnet:15:12: error[PT103]: expected a token, which is a JSON string, number, true, false or null, or (), but not an object or an array, found `[`",
+			"f.pnet:14:16: error[PT103]: expected `:` and the colour set of the field, found `1`",
+			"f.pnet:15:15: error[PT103]: expected `,` or the `]` that closes the array, found `2`",
 			"f.pnet:16:26: error[PT103]: expected `*` between a count and its token, as in `2 * ()`, or `,` between two terms, found `(`",
 			'f.pnet:17:8: error[PT103]: expected `*` between a count and its token, as in `2 * ()`, or `,` between two terms, found `"a"`',
 			'f.pnet:18:28: error[PT103]: expected the end of the line, found `"b"`',
+			"f.pnet:19:25: error[PT103]: expected a key of the object: a JSON string, found `a`",
+			"f.pnet:20:29: error[PT103]: expected `:` and the value of the key, found `1`",
+			'f.pnet:21:41: error[PT104]: the object has the key "a" twice',
+			"f.pnet:22:31: error[PT103]: expected `,` or the `}` that closes the object, found the end of the line",
+			"f.pnet:23:26: error[PT104]: the record has the field a twice",
+			"f.pnet:24:18: error[PT103]: expected `,` or the `}` that closes the record, found the end of the line",
+			"f.pnet:25:17: error[PT103]: expected the name of a colour set, found `1`",
+			"f.pnet:26:56: error[PT103]: expected a token that nests objects and arrays at most 32 deep, found `[`",
+			"f.pnet:27:26: error[PT103]: expected `*` between a count and its token, as in `2 * ()`, or `,` between two terms, found `[`",
 		]);
 	});
 
@@ -337,7 +363,7 @@ const variableArbitrary = fc
 	.stringMatching(/^[A-Za-z_][A-Za-z0-9_]{0,5}$/)
 	.filter((text) => !["true", "false", "null"].includes(text));
 const textArbitrary = fc.string({ unit: "binary" });
-const tokenArbitrary: fc.Arbitrary<Token> = fc.oneof(
+const scalarArbitrary: fc.Arbitrary<Token> = fc.oneof(
 	textArbitrary,
 	fc.integer({ min: -1000, max: 1000 }),
 	fc.constantFrom(Number.MAX_VALUE, -Number.MAX_VALUE, Number.MIN_VALUE, Number.MAX_SAFE_INTEGER, 1e21, 1.5e-7),
@@ -345,6 +371,15 @@ const tokenArbitrary: fc.Arbitrary<Token> = fc.oneof(
 	fc.boolean(),
 	fc.constant(null),
 );
+/** Scalars, and objects and arrays that nest them, with any keys. */
+const tokenArbitrary: fc.Arbitrary<Token> = fc.letrec<{ token: Token }>((tie) => ({
+	token: fc.oneof(
+		{ depthSize: "small", withCrossShrink: true },
+		scalarArbitrary,
+		fc.array(tie("token"), { maxLength: 3 }),
+		fc.dictionary(textArbitrary, tie("token"), { maxKeys: 3, noNullPrototype: true }),
+	),
+})).token;
 /** Any text without a backtick or a line end: the text of an expression need not be valid CEL to round-trip. */
 const expressionArbitrary = fc
 	.string({ unit: "binary" })
@@ -376,6 +411,16 @@ const statementArbitrary: fc.Arbitrary<Statement> = fc.oneof(
 			tokenArbitrary.map((token) => ({ token, span: nowhere })),
 			{ minLength: 1, maxLength: 3 },
 		),
+		span: fc.constant(nowhere),
+	}),
+	fc.record({
+		kind: fc.constant("record"),
+		name: nameArbitrary,
+		fields: fc.uniqueArray(fc.record({ name: nameArbitrary, colour: nameArbitrary }), {
+			minLength: 1,
+			maxLength: 3,
+			selector: (field) => field.name.text,
+		}),
 		span: fc.constant(nowhere),
 	}),
 	fc.record({ kind: fc.constant("place"), place: nameArbitrary, colour: nameArbitrary, span: fc.constant(nowhere) }),
@@ -527,6 +572,159 @@ guard [inc] \`n < 3\`
 guard [stop] \`n == 3\`
 marking initial (count) <- 0
 `;
+
+const orders = [
+	"colour Id = 1 | 2",
+	"colour Amount = 50 | 500",
+	"colour Order = { id: Id, amount: Amount }",
+	"place (p): Order",
+].join("\n");
+
+describe("records", () => {
+	test("a record colour set holds the objects with exactly its fields, each value in the set of its field", () => {
+		const source = [
+			orders,
+			"colour Line = { order: Order, ok: Flag }",
+			"colour Flag = true",
+			"colour Item = { order: Order, ok: UNIT }",
+			"place (q): Item",
+			'marking initial (p) <- {"id": 1, "amount": 50}, {"amount": 500, "id": 2}',
+			'marking initial (p) <- {"id": 1, "amount": 70}',
+			'marking initial (p) <- {"id": 1}',
+			'marking initial (p) <- {"id": 1, "amount": 50, "note": "x"}',
+			"marking initial (p) <- [1, 50], ()",
+			'marking initial (q) <- {"order": {"id": 3, "amount": 50}, "ok": ()}',
+		].join("\n");
+		expect(errors(source)).toStrictEqual([
+			"f.pnet:5:35: error[PT202]: colour set Flag is not declared before record Line",
+			'f.pnet:10:24: error[PT207]: token {"id": 1, "amount": 70} is not in Order, the colour set of place p: field amount holds 70, which is not in Amount',
+			'f.pnet:11:24: error[PT207]: token {"id": 1} is not in Order, the colour set of place p: field amount is missing',
+			'f.pnet:12:24: error[PT207]: token {"id": 1, "amount": 50, "note": "x"} is not in Order, the colour set of place p: Order has no field "note"',
+			"f.pnet:13:24: error[PT207]: token [1, 50] is not in Order, the colour set of place p: Order holds objects with the fields id, amount",
+			"f.pnet:13:33: error[PT207]: token () (a bare `->` carries one) is not in Order, the colour set of place p: Order holds objects with the fields id, amount",
+			'f.pnet:14:24: error[PT207]: token {"order": {"id": 3, "amount": 50}, "ok": null} is not in Item, the colour set of place q: field order holds {"id": 3, "amount": 50}, which is not in Order: field id holds 3, which is not in Id',
+		]);
+		const { initial, whyNotIn, net } = lowered(`${orders}\nmarking initial (p) <- {"amount": 50, "id": 1}\n`);
+		expect(initial).toStrictEqual({ p: [{ amount: 50, id: 1 }] });
+		const order = net.places[0]?.colourSet;
+		expect(order === undefined ? "" : whyNotIn(order, { id: 2 })).toBe("field amount is missing");
+		expect(order === undefined ? "" : whyNotIn(order, { id: 2, amount: 50 })).toBeUndefined();
+	});
+
+	test("a record names only colour sets of lines above it, has at most 10,000 values, and a name of its own", () => {
+		const many = Array.from({ length: 101 }, (_, index) => String(index)).join(" | ");
+		const source = [
+			`colour Big = ${many}`,
+			"colour Huge = { a: Big, b: Big }",
+			"colour Fine = { a: Big, b: UNIT }",
+			"colour Fine = { a: Nowhere }",
+			"place (p): Huge",
+			"(p) -h-> [t] -h-> (p)",
+			"guard [t] `h.a > 0`",
+		].join("\n");
+		expect(errors(source)).toStrictEqual([
+			"f.pnet:2:8: error[PT215]: colour set Huge has 10201 values, more than the 10000 that lowering can check; use smaller field sets",
+			"f.pnet:4:8: error[PT201]: colour set Fine is declared twice",
+			"f.pnet:4:20: error[PT202]: colour set Nowhere is not declared before record Fine",
+		]);
+	});
+
+	test("a guard reads a field, and an output expression builds a record, checked for each binding", () => {
+		const source = [
+			orders,
+			"place (big): Order",
+			'(p) -o-> [raise] -`{"id": o.id, "amount": 500}`-> (big)',
+			"guard [raise] `o.amount < 100`",
+			'marking initial (p) <- {"id": 2, "amount": 50}',
+		].join("\n");
+		const { net, initial } = lowered(source);
+		expect(enabledElements(net, initial).map(({ binding }) => binding)).toStrictEqual([{ o: { id: 2, amount: 50 } }]);
+		expect(fireNamed(net, "raise", { o: { id: 2, amount: 50 } }, initial)).toStrictEqual({
+			big: [{ id: 2, amount: 500 }],
+		});
+		const wrong = source.replace("`o.amount < 100`", "`true`").replace("500}`", "o.amount + 10}`");
+		expect(errors(wrong)).toStrictEqual([
+			'f.pnet:6:19: error[PT211]: the expression gives {"id": 1, "amount": 60} for o = {"id": 1, "amount": 50}; it is not in Order, the colour set of place big: field amount holds 60, which is not in Amount',
+		]);
+	});
+});
+
+const fieldPool: readonly Token[] = [0, 1, 2, "a", "b", true];
+
+/** One to three fields, each with a nonempty set of values of the pool. */
+const fieldsArbitrary = fc.array(fc.subarray([...fieldPool], { minLength: 1 }), { minLength: 1, maxLength: 3 });
+
+/** A candidate token: each field holds a value of the pool, one outside it, or is missing; maybe an extra key. */
+function candidateArbitrary(fieldCount: number): fc.Arbitrary<readonly (readonly [string, Token])[]> {
+	return fc
+		.tuple(
+			fc.array(fc.option(fc.constantFrom(...fieldPool, "out"), { nil: undefined }), {
+				minLength: fieldCount,
+				maxLength: fieldCount,
+			}),
+			fc.boolean(),
+		)
+		.chain(([values, extra]) =>
+			fc.shuffledSubarray(
+				[
+					...values.flatMap((value, index) =>
+						value === undefined ? [] : [[`f${String(index)}`, value] as const],
+					),
+					...(extra ? [["extra", 0] as const] : []),
+				],
+				{ minLength: values.filter((value) => value !== undefined).length + (extra ? 1 : 0) },
+			),
+		);
+}
+
+function recordNet(fields: readonly (readonly Token[])[]): string {
+	return [
+		...fields.map((values, index) => `colour F${String(index)} = ${values.map(tokenText).join(" | ")}`),
+		`colour R = { ${fields.map((_, index) => `f${String(index)}: F${String(index)}`).join(", ")} }`,
+		"place (p): R",
+	].join("\n");
+}
+
+describe("record properties", () => {
+	test.prop([fieldsArbitrary.chain((fields) => fc.tuple(fc.constant(fields), candidateArbitrary(fields.length)))])(
+		"a record colour set holds a token exactly when it has each field once, with a value of the field's set",
+		([fields, entries]) => {
+			const colourSet = lowered(recordNet(fields)).net.places[0]?.colourSet;
+			const member =
+				entries.length === fields.length &&
+				entries.every(([key, value]) => fields[Number(key.slice(1))]?.includes(value) === true);
+			expect(colourSet?.contains(Object.fromEntries(entries))).toBe(member);
+			const marked = errors(
+				`${recordNet(fields)}\nmarking initial (p) <- ${tokenText(Object.fromEntries(entries))}\n`,
+			);
+			expect(marked.map((line) => line.split(": error[")[1]?.slice(0, 5))).toStrictEqual(member ? [] : ["PT207"]);
+		},
+	);
+
+	test.prop([fc.constantFrom(1, 2), fc.constantFrom(50, 500), fc.boolean()])(
+		"the order of the keys of a record token changes no guard, binding or firing",
+		(id, amount, reversed) => {
+			const written = reversed
+				? `{"amount": ${String(amount)}, "id": ${String(id)}}`
+				: `{"id": ${String(id)}, "amount": ${String(amount)}}`;
+			const source = [
+				orders,
+				"place (big): Order",
+				'(p) -o-> [raise] -`{"amount": 500, "id": o.id}`-> (big)',
+				"guard [raise] `o.amount < 100`",
+				`marking initial (p) <- ${written}`,
+			].join("\n");
+			const { net, initial } = lowered(source);
+			const elements = enabledElements(net, initial);
+			expect(elements.map(({ binding }) => tokenKey(binding.o ?? null))).toStrictEqual(
+				amount < 100 ? [tokenKey({ id, amount })] : [],
+			);
+			for (const { binding } of elements) {
+				expect(tokenKey(fireNamed(net, "raise", binding, initial))).toBe(tokenKey({ big: [{ id, amount: 500 }] }));
+			}
+		},
+	);
+});
 
 describe("expressions", () => {
 	test("a guard and an output expression in CEL lower to closures that the net fires", () => {
@@ -685,6 +883,7 @@ describe("properties", () => {
 				fc.constantFrom(...Array.from('()[]-><,*+=|:"\\ \n/abxnet0123colourplacefinalinvariantmarking')),
 				fc.constantFrom("\u2028", "\t", "\r", "\uFEFF", "é", "🙂", "9999999", "1e999"),
 				fc.constantFrom("`", "guard", "type", "for", " n ", " + ", " < ", "`n + 1`", "`n < 3`"),
+				fc.constantFrom("{", "}", '{"k": ', "{ k: C", "[".repeat(40), "colour R = {"),
 			),
 		}),
 	])(

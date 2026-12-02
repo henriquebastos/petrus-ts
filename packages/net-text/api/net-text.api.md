@@ -4,6 +4,7 @@
 
 ```ts
 
+import type { ColourSet } from '@petrus/petri-net';
 import type { Marking } from '@petrus/petri-net';
 import type { Net } from '@petrus/petri-net';
 import type { PlaceId } from '@petrus/petri-net';
@@ -85,6 +86,7 @@ export type LoweredNet = {
     readonly finals: readonly (readonly PlaceId[])[] | undefined;
     readonly invariants: readonly DeclaredInvariant[];
     readonly sources: NetSources;
+    readonly whyNotIn: (colourSet: ColourSet, token: Token) => string | undefined;
 };
 
 // @public
@@ -161,6 +163,12 @@ export function readTransition(reader: LineReader): Name;
 export function readWord(cursor: LineReader, what: string): Name;
 
 // @public
+export type RecordField = {
+    readonly name: Name;
+    readonly colour: Name;
+};
+
+// @public
 export type Severity = "error" | "warning" | "note";
 
 // @public
@@ -184,6 +192,13 @@ export type Statement = {
     readonly kind: "colour";
     readonly name: Name;
     readonly values: readonly Literal[];
+    readonly span: Span;
+}
+/** Jensen's record colour set, `colour C = { a: A, b: B }`: the objects with these fields, each in its set. */
+| {
+    readonly kind: "record";
+    readonly name: Name;
+    readonly fields: readonly RecordField[];
     readonly span: Span;
 } | {
     readonly kind: "place";
