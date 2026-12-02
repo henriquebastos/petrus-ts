@@ -1,7 +1,8 @@
 # net-check
 
 The check that an agent runs after it writes a net: it reads a `.pnet` file with `@petrus/net-text`, proves facts
-on its state space with `@petrus/net-analysis`, and points each finding at a line of the file. The package is
+on its state space or its incidence matrix with `@petrus/net-analysis`, and points each finding at a line of the
+file. The package is
 pure; `scripts/net-check.ts` is the command that reads files from disk.
 
 ## 1 Use
@@ -66,7 +67,7 @@ next to the net, and `pnpm net-play` replays it. Paths to a deadlock and to a br
 
 Paths are relative to this package.
 
-- Each finding of the four checks points at its line, with the counterexample of the analysis. Tests:
+- Each finding of the checks points at its line, with the counterexample of the analysis. Tests:
   `test/check.test.ts` "a lock that is never given back gives the shortest path to the deadlock and to the broken
   invariant", "finds the deadlock of the philosophers who each hold one fork, without a final line" and
   "points an unbounded place and a dead transition at their lines".

@@ -92,7 +92,10 @@ function minimal(rows: readonly Row[]): readonly Row[] {
 	return rows.filter((row) => !rows.some((other) => other !== row && within(other.weights, row.weights)));
 }
 
-/** Whether each place of `inner` is a place of `outer`. Two distinct rows on the same places are both dropped. */
+/**
+ * Whether each place of `inner` is a place of `outer`. Two distinct rows on the same places are both dropped, which
+ * is safe: neither is minimal, as a difference of them is a semiflow on fewer places, and the rows hold that one.
+ */
 function within(inner: readonly bigint[], outer: readonly bigint[]): boolean {
 	return inner.every((weight, index) => weight === 0n || (outer[index] ?? 0n) !== 0n);
 }

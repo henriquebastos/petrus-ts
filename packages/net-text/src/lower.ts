@@ -47,7 +47,10 @@ export type LoweredNet = {
 	readonly name: string;
 	readonly net: Net;
 	readonly initial: Marking;
-	/** The final markings: each alternative lists places that all hold a token. `undefined` when the file has none. */
+	/**
+	 * The final markings: a marking meets an alternative when each of its places holds a token and every other place
+	 * is empty. `undefined` when the file has none.
+	 */
 	readonly finals: readonly (readonly PlaceId[])[] | undefined;
 	readonly invariants: readonly DeclaredInvariant[];
 	/**

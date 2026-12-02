@@ -43,9 +43,10 @@ export type CheckReport = { readonly passed: boolean; readonly diagnostics: read
 const maxSemiflowRows = 1000;
 
 /**
- * Reads a net file, builds its net and proves four facts on its state space: the net is bounded, it stops only in
- * a final marking, no transition is dead, and each declared invariant holds. Each finding points at the text it is
- * about, so an agent can correct the line and check again.
+ * Reads a net file, builds its net and proves four facts: the net is bounded, it stops only in a final marking, no
+ * transition is dead, and each declared invariant holds. The state space proves them; an invariant that each
+ * transition keeps is proved by the incidence matrix instead. It also lists each minimal invariant that the file
+ * does not declare. Each finding points at the text it is about, so an agent can correct the line and check again.
  */
 export function checkNet(source: string, options: CheckOptions): CheckReport {
 	const read = readNet(source);

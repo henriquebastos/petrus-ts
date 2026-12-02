@@ -13,6 +13,10 @@ import type { Unknown } from "./proof.ts";
  */
 export type Incidence = {
 	readonly places: readonly PlaceId[];
+	/**
+	 * One entry for every transition of the net: a missing one counts as changing no place, which would prove too
+	 * much. A net with an arc whose count depends on the binding has no incidence matrix; leave it to the state space.
+	 */
 	readonly changes: ReadonlyMap<TransitionId, ReadonlyMap<PlaceId, number>>;
 };
 

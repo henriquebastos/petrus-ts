@@ -99,5 +99,6 @@ Paths are relative to this package.
 - `boundedness` compares each state with its ancestors, so it costs the number of states times the depth.
 - An output token outside its place's colour set is a bug in the net: the search throws the `TypeError` of `fire`.
 - A structural proof is as sound as the incidence matrix: each occurrence of a transition must move exactly the
-  counts of its column, whatever the binding. An arc whose count depends on the binding has no column; leave such
-  a net to the state space.
+  counts of its column, whatever the binding, and `changes` must hold every transition of the net, as a missing one
+  counts as changing no place. Do not call `structuralInvariant` or `minimalSemiflows` for a net with an arc whose
+  count depends on the binding; leave it to the state space.
