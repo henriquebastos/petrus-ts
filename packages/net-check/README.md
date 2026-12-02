@@ -54,11 +54,11 @@ unbounded, each warning says that a larger limit cannot complete the search: the
 PA304 tries the incidence matrix first (`packages/net-analysis/README.md`): when each transition keeps the sum, the
 invariant holds whatever the size of the state space. Otherwise the state space decides, and its warning names a
 transition that changes the sum. PA305 lists each minimal P-semiflow that no invariant line declares in the same
-ratios, with the sum of the initial marking as its constant. Its name is the places, `"a + b"`, then
-`"a + b (2)"`, `"a + b (3)"` and so on when an invariant of the file or an earlier suggestion has it. It lists the
-semiflows on the fewest places first, then in the order of Farkas' algorithm, at most 10 in a file; one more note
-counts the others, which the next check shows once the lines are added. When Farkas' algorithm needs more than 1,000
-rows, one PA305 note says that it cannot list them; it is a note, as a larger `--max-states` does not help.
+ratios, with the sum of the initial marking as its constant. Its name is the places, `"a + b"`, then `"a + b (2)"`,
+`"a + b (3)"` and so on when an invariant of the file has it. It lists the semiflows on the fewest places first, then
+in the order of Farkas' algorithm, at most 10 in a file; one more note counts the others, which the next check shows
+once the lines are added. When Farkas' algorithm needs more than 1,000 rows, one PA305 note says that it cannot list
+them; it is a note, as a larger `--max-states` does not help.
 
 A `path` line is a binding element: `[transition] variable = token`. A play is the lines of a `.play` file of
 `packages/net-play/README.md`: it fires the path and expects the tokens of each place that holds any. A play to

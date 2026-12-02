@@ -296,16 +296,18 @@ function leftOut(count: number, span: Span): readonly Finding[] {
 }
 
 /**
- * The places of the semiflow, as `a + b`, with ` (2)`, ` (3)` and so on until no invariant has the name. It adds the
- * name to `names`, so a later suggestion does not take it.
+ * The places of the semiflow, as `a + b`, with ` (2)`, ` (3)` and so on until no declared invariant has the name.
+ * Two suggestions cannot take the same name, so `names` holds only the declared ones: no two minimal semiflows have
+ * the same places (`packages/net-analysis/test/analysis.test.ts` "Farkas' algorithm finds exactly the minimal
+ * semiflows: each keeps every transition, and no smaller one exists"), and a place name has no ` (`, so a name with
+ * a suffix is never the places of another semiflow.
  */
-function freshName(semiflow: Semiflow, names: Set<string>): string {
+function freshName(semiflow: Semiflow, names: ReadonlySet<string>): string {
 	const base = [...semiflow.keys()].join(" + ");
 	let name = base;
 	for (let suffix = 2; names.has(name); suffix += 1) {
 		name = `${base} (${String(suffix)})`;
 	}
-	names.add(name);
 	return name;
 }
 
@@ -325,11 +327,8 @@ function proportional(semiflow: Semiflow, weights: Readonly<Record<PlaceId, numb
 	);
 }
 
-/**
- * The `invariant` line of a semiflow, with a name that `names` does not hold, which it adds to `names`, and the sum
- * of the initial marking.
- */
-function invariantLine(semiflow: Semiflow, initial: Marking, names: Set<string>): string {
+/** The `invariant` line of a semiflow, with a name that `names` does not hold and the sum of the initial marking. */
+function invariantLine(semiflow: Semiflow, initial: Marking, names: ReadonlySet<string>): string {
 	const terms = [...semiflow].map(([place, weight]) =>
 		weight === 1n ? `(${place})` : `${String(weight)} (${place})`,
 	);
