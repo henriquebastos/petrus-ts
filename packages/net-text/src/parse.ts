@@ -93,7 +93,11 @@ function recordStatement(reader: LineReader, name: Name, start: Span): Statement
 			fail(reader, error("PT104", `the record has the field ${field.text} twice`, field.span));
 		}
 		expectSymbol(reader, ":", "`:` and the colour set of the field");
-		fields.push({ name: field, colour: readWord(reader, "the name of a colour set") });
+		const colour = readWord(
+			reader,
+			'the name of a colour set declared above, such as `Id`; an object token quotes its keys, as in `{"id": 1}`',
+		);
+		fields.push({ name: field, colour });
 	} while (acceptSymbol(reader, ",") !== undefined);
 	expectSymbol(reader, "}", "`,` or the `}` that closes the record");
 	return { kind: "record", name, fields, span: spanSince(reader, start) };

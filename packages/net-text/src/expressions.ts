@@ -32,7 +32,7 @@ export const always: Condition = { variables: [], holds: () => true };
  * Lowering evaluates an expression for each binding of the variables it reads, so a net that lowers never fails at
  * run time. More bindings than this are an error, not a check that is left out.
  */
-const maxBindings = 10_000;
+export const maxBindings = 10_000;
 
 /**
  * Compiles an expression of a transition and evaluates it for each binding of the variables it reads, where the

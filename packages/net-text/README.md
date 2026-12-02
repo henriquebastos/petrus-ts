@@ -67,16 +67,20 @@ fails in an expression at run time.
   errors of this package add it to "token … is not in C".
 - `formatDiagnostic(file, diagnostic)` gives `file:line:column: severity[code]: message` and the detail lines.
 
-A span holds offsets in UTF-16 code units, and a line and a column from 1. The codes are PT101 (an unclosed
-string), PT102 (a character with no meaning), PT103 (a lexeme the parser did not expect), PT104 (a key twice in an
-object, or a field twice in a record), PT201 (a name declared
-twice, or a colour set named `UNIT`), PT202 (an unknown colour set, or one that a record field names before its line; its place gives no more errors), PT203 (an arc between two places or two transitions), PT204 (a variable with
-two colour sets), PT205 (an output variable that no input takes), PT206 (an output variable of another colour
-set), PT207 (a token outside the colour set of its place; for a record, the field that is wrong), PT208 (an unknown place or transition), PT209 (a name in a
-marking), PT210 (an expression that is not valid CEL or calls a function that is not allowed), PT211 (an expression
-that fails or gives a wrong token for a binding), PT212 (more than 10,000 bindings to check), PT213 (an
-expression on an input arc or in a marking), PT214 (weights of one place in an invariant that add up to more
-than a safe integer), and PT215 (a record colour set with more than 10,000 values). PT101 is also an expression without its closing backtick.
+A span holds offsets in UTF-16 code units, and a line and a column from 1. The codes are:
+
+- PT101 an unclosed string or expression, PT102 a character with no meaning, PT103 a lexeme the parser did not
+  expect, PT104 a key twice in an object or a field twice in a record;
+- PT201 a name declared twice, or a colour set named `UNIT`; PT202 an unknown colour set (a place of it gives no
+  more errors), or one that a record field names before its line; PT203 an arc between two places or two
+  transitions; PT204 a variable with two colour sets; PT205 an output variable that no input takes; PT206 an
+  output variable of another colour set; PT207 a token outside the colour set of its place, with the field that is
+  wrong for a record; PT208 an unknown place or transition; PT209 a name in a marking;
+- PT210 an expression that is not valid CEL or calls a function that is not allowed, PT211 an expression that
+  fails or gives a wrong token for a binding, PT212 more than 10,000 bindings to check, PT213 an expression on an
+  input arc or in a marking;
+- PT214 weights of one place in an invariant that add up to more than a safe integer, PT215 a record colour set
+  with more than 10,000 values.
 
 ## 4 Invariants
 
@@ -95,6 +99,9 @@ Paths are relative to this package.
   whatever the order of its keys, and the key order changes no binding or firing. Tests: `test/text.test.ts`
   "a record colour set holds a token exactly when it has each field once, with a value of the field's set" and
   "the order of the keys of a record token changes no guard, binding or firing".
+- Lowering checks an expression for each value of a record colour set, and these values are the product of the
+  field sets. Test: `test/text.test.ts`
+  "lowering checks an expression for each value of a record colour set, which are the product of its fields".
 - Each error points at the text it is about. Tests: `test/text.test.ts`
   "reports each line that does not parse once, at the first lexeme it did not expect, and reads the others" and
   "reports each error of the net at the text it is about, in source order", and for records

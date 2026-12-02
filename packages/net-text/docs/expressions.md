@@ -12,6 +12,8 @@ are pure, deterministic and stop. Paths are relative to `packages/net-text`.
   or a timestamp, is a failure.
 - A guard reads a field of a record as `o.amount`. An output expression such as `{"id": o.id, "amount": 500}`
   builds an object, and its values may have different types.
+  CEL drops the keys `__proto__`, `constructor` and `prototype` from an object it builds, so a record with such a
+  field gets PT211 "field … is missing" for an output expression that writes it. Use another field name.
 - An expression may call only `has`, `size`, `contains`, `startsWith`, `endsWith`, `int`, `double`, `string`,
   `bool` and the comprehensions `all`, `exists`, `exists_one`, `map` and `filter`. A comprehension may hold one
   more, not two; a chain such as `l.filter(x, x > 0).map(x, x)` is not nested.

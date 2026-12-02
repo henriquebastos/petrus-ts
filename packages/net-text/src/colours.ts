@@ -3,6 +3,7 @@ import { tokenKey } from "@petrus/petri-net";
 import type { Diagnostic } from "./diagnostic.ts";
 import { error } from "./diagnostic.ts";
 import type { Name, RecordField, Statement } from "./document.ts";
+import { maxBindings } from "./expressions.ts";
 import { tokenText } from "./token-text.ts";
 
 /** Jensen's colour set UNIT, with one value, `()`. A place that no `place` line declares has this colour set. */
@@ -17,10 +18,10 @@ export const unit: ColourSet = { name: "UNIT", contains: (token) => token === nu
 export const unknownColour: ColourSet = { name: "unknown", contains: () => true };
 
 /**
- * The largest record colour set. Lowering checks each expression for each binding, at most 10,000 of them
- * (`src/expressions.ts`), so a larger set could never be checked.
+ * The largest record colour set. Lowering checks each expression for each binding, at most `maxBindings` of them,
+ * so a larger set could never be checked.
  */
-const maxValues = 10_000;
+const maxValues = maxBindings;
 
 /** Why a token is not in a colour set, beyond "it is not in C": the field that is wrong. */
 type Reason = (token: Token) => string | undefined;

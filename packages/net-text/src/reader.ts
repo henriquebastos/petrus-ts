@@ -75,8 +75,12 @@ function term(cursor: LineReader): Term {
 	const start = hereSpan(cursor);
 	const count = peek(cursor, 1)?.text === "*" ? countOf(cursor) : 1;
 	const value = termValue(cursor);
-	if (isNumber(value) && startsTerm(peek(cursor))) {
-		failExpecting(cursor, "`*` between a count and its token, as in `2 * ()`, or `,` between two terms");
+	const next = peek(cursor);
+	if (isNumber(value) && startsTerm(next)) {
+		failExpecting(
+			cursor,
+			`\`*\` between a count and its token, as in \`2 * ()\`, or \`,\` between two terms${arcEnd(next)}`,
+		);
 	}
 	return { count, value, span: spanSince(cursor, start) };
 }
@@ -92,6 +96,11 @@ function startsTerm(lexeme: Lexeme | undefined): boolean {
 }
 
 const openers: ReadonlySet<string | undefined> = new Set(["(", "{", "["]);
+
+/** A `[` after a number may be the transition after an arc that misses its `->`. */
+function arcEnd(next: Lexeme | undefined): string {
+	return next?.text === "[" ? ", or the `->` that ends an arc" : "";
+}
 
 const termKinds: ReadonlySet<LexemeKind | undefined> = new Set<LexemeKind>(["string", "number", "word", "cel"]);
 

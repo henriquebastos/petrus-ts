@@ -301,9 +301,9 @@ describe("examples", () => {
 			"f.pnet:22:31: error[PT103]: expected `,` or the `}` that closes the object, found the end of the line",
 			"f.pnet:23:26: error[PT104]: the record has the field a twice",
 			"f.pnet:24:18: error[PT103]: expected `,` or the `}` that closes the record, found the end of the line",
-			"f.pnet:25:17: error[PT103]: expected the name of a colour set, found `1`",
+			'f.pnet:25:17: error[PT103]: expected the name of a colour set declared above, such as `Id`; an object token quotes its keys, as in `{"id": 1}`, found `1`',
 			"f.pnet:26:56: error[PT103]: expected a token that nests objects and arrays at most 32 deep, found `[`",
-			"f.pnet:27:26: error[PT103]: expected `*` between a count and its token, as in `2 * ()`, or `,` between two terms, found `[`",
+			"f.pnet:27:26: error[PT103]: expected `*` between a count and its token, as in `2 * ()`, or `,` between two terms, or the `->` that ends an arc, found `[`",
 			"f.pnet:28:26: error[PT103]: expected `*` between a count and its token, as in `2 * ()`, or `,` between two terms, found `{`",
 			"f.pnet:29:20: error[PT103]: expected the name of a field, found `1`",
 		]);
@@ -710,6 +710,22 @@ describe("record properties", () => {
 				`${recordNet(fields)}\nmarking initial (p) <- ${tokenText(Object.fromEntries(entries))}\n`,
 			);
 			expect(marked.map((line) => line.split(": error[")[1]?.slice(0, 5))).toStrictEqual(member ? [] : ["PT207"]);
+		},
+	);
+
+	test.prop([
+		fieldsArbitrary.chain((fields) =>
+			fc.tuple(fc.constant(fields), fc.tuple(...fields.map((values) => fc.constantFrom(...values)))),
+		),
+	])(
+		"lowering checks an expression for each value of a record colour set, which are the product of its fields",
+		([fields, picked]) => {
+			const member = Object.fromEntries(picked.map((value, index) => [`f${String(index)}`, value]));
+			const net = `${recordNet(fields)}\n(p) -r-> [t] -\`r == ${tokenText(member)} ? "out" : r\`-> (p)\n`;
+			const found = errors(net);
+			expect(found).toHaveLength(1);
+			expect(found[0]).toContain(`error[PT211]: the expression gives "out" for r = ${tokenText(member)};`);
+			expect(errors(net.replace(' ? "out" : r', " ? r : r"))).toStrictEqual([]);
 		},
 	);
 
