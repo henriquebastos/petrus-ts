@@ -3,12 +3,21 @@ import { describe, expect } from "vitest";
 import type { BindingElement, ColourSet, Marking, Net, Place, PlaceId, Transition } from "@petrus/petri-net";
 import { enabledElements, fire, fireStep, placeId, tokensAt, transitionId } from "@petrus/petri-net";
 import type { StateSpace, Unbounded } from "../src/index.ts";
-import { boundedness, noDeadTransitions, deadlockFreedom, exploreStateSpace, placeInvariant } from "../src/index.ts";
+import {
+	boundedness,
+	deadlockFreedom,
+	exploreStateSpace,
+	minimalSemiflows,
+	noDeadTransitions,
+	placeInvariant,
+	structuralInvariant,
+} from "../src/index.ts";
 import { weightedSum } from "../src/invariant.ts";
 import { markingKey, pathTo } from "../src/state-space.ts";
 import type { ModelState, PtNet } from "./nets.ts";
 import {
 	countsOf,
+	incidenceOf,
 	leastDistance,
 	modelEnables,
 	modelReachable,
@@ -431,6 +440,233 @@ describe("properties on place/transition nets, against an independent model", ()
 			for (let step = 0; step < length; step += 1) {
 				marking = fireStep(net, marking, policy).marking;
 				expect(states.has(markingKey(marking))).toBe(true);
+			}
+		},
+	);
+});
+
+describe("structural invariants", () => {
+	const lockIncidence = {
+		places: [waiting.id, mutex.id, inside.id, finished.id],
+		changes: new Map([
+			[
+				transitionId("enter"),
+				new Map([
+					[waiting.id, -1],
+					[mutex.id, -1],
+					[inside.id, 1],
+				]),
+			],
+			[
+				transitionId("leave"),
+				new Map([
+					[inside.id, -1],
+					[finished.id, 1],
+					[mutex.id, 1],
+				]),
+			],
+		]),
+	};
+
+	test("proves an invariant that each transition keeps, from the initial marking alone, and decides nothing else", () => {
+		expect(structuralInvariant(lockIncidence, initial, lockOrInside)).toStrictEqual({ status: "proved" });
+		expect(structuralInvariant(lockIncidence, initial, { ...lockOrInside, constant: undefined })).toStrictEqual({
+			status: "proved",
+		});
+		expect(structuralInvariant(lockIncidence, initial, { ...lockOrInside, constant: 2 })).toStrictEqual({
+			status: "unknown",
+			reason: "the initial marking gives the sum 1",
+		});
+		expect(
+			structuralInvariant(lockIncidence, initial, { weights: { [mutex.id]: 1, [finished.id]: 2 }, constant: 1 }),
+		).toStrictEqual({ status: "unknown", reason: "transition enter changes the sum by -1" });
+		expect(() => structuralInvariant(lockIncidence, initial, { weights: {}, constant: 0.5 })).toThrow(RangeError);
+	});
+
+	test("lists the minimal semiflows of the lock net, and gives up past its limit of rows", () => {
+		expect(minimalSemiflows(lockIncidence, { maxRows: 10 })).toStrictEqual({
+			status: "proved",
+			semiflows: [
+				new Map([
+					[mutex.id, 1n],
+					[inside.id, 1n],
+				]),
+				new Map([
+					[waiting.id, 1n],
+					[inside.id, 1n],
+					[finished.id, 1n],
+				]),
+			],
+		});
+		// Three rows at enter: finished stays, and waiting and mutex each pair with inside.
+		expect(minimalSemiflows(lockIncidence, { maxRows: 2 })).toStrictEqual({
+			status: "unknown",
+			reason: "Farkas' algorithm needs more than 2 rows at transition enter",
+		});
+		expect(minimalSemiflows(lockIncidence, { maxRows: 3 }).status).toBe("proved");
+		const doubled = new Map([
+			[
+				transitionId("t"),
+				new Map([
+					[waiting.id, -2],
+					[mutex.id, 4],
+				]),
+			],
+		]);
+		expect(minimalSemiflows({ places: [waiting.id, mutex.id], changes: doubled }, { maxRows: 10 })).toStrictEqual({
+			status: "proved",
+			semiflows: [
+				new Map([
+					[waiting.id, 2n],
+					[mutex.id, 1n],
+				]),
+			],
+		});
+	});
+});
+
+/** Integer Gauss-Jordan elimination: each pivot row is zero in the pivot columns of the other rows. */
+function gaussJordan(rows: (readonly bigint[])[], width: number): readonly number[] {
+	const pivots: number[] = [];
+	for (let column = 0; column < width; column += 1) {
+		const at = rows.findIndex((row, index) => index >= pivots.length && row[column] !== 0n);
+		if (at >= 0) {
+			pivotOn(rows, at, column, pivots.length);
+			pivots.push(column);
+		}
+	}
+	return pivots;
+}
+
+function pivotOn(rows: (readonly bigint[])[], at: number, column: number, target: number): void {
+	const pivot = rows[at] ?? [];
+	rows.splice(at, 1);
+	rows.splice(target, 0, pivot);
+	for (const [index, row] of rows.entries()) {
+		rows[index] = index === target ? row : cancelled(row, pivot, column);
+	}
+}
+
+/** `row` times the pivot, less `pivot` times the entry of `row`, so its entry in `column` is 0. */
+function cancelled(row: readonly bigint[], pivot: readonly bigint[], column: number): readonly bigint[] {
+	const [factor, scale] = [pivot[column] ?? 1n, row[column] ?? 0n];
+	return row.map((value, k) => value * factor - (pivot[k] ?? 0n) * scale);
+}
+
+function sign(value: bigint): number {
+	return Number(value > 0n) - Number(value < 0n);
+}
+
+/**
+ * Whether `support` holds the places of a minimal semiflow of `matrix`: the null space of its rows is one ray, and
+ * that ray is above 0 on every place. Independent of Farkas' algorithm.
+ */
+function isMinimalSupport(matrix: readonly (readonly number[])[], support: readonly number[]): boolean {
+	const columns = matrix[0]?.length ?? 0;
+	// One equation for each transition, one unknown for each place of the support.
+	const rows = Array.from({ length: columns }, (_, column) =>
+		support.map((place) => BigInt(matrix[place]?.[column] ?? 0)),
+	);
+	const pivots = gaussJordan(rows, support.length);
+	const free = support.map((_, index) => index).find((index) => !pivots.includes(index)) ?? -1;
+	// With the free unknown at 1, a pivot row a·x + b·1 = 0 gives x the sign of -b/a.
+	const signs = pivots.map((column, index) => sign(-(rows[index]?.[free] ?? 0n)) * sign(rows[index]?.[column] ?? 0n));
+	return pivots.length === support.length - 1 && signs.every((value) => value > 0);
+}
+
+/** The supports of the minimal semiflows, each as its place indexes joined by commas. */
+function minimalSupports(matrix: readonly (readonly number[])[]): readonly string[] {
+	const places = Array.from({ length: matrix.length }, (_, place) => place);
+	const subsets = Array.from({ length: 2 ** places.length - 1 }, (_, index) =>
+		places.filter((place) => ((index + 1) >> place) % 2 === 1),
+	);
+	return subsets
+		.filter((support) => isMinimalSupport(matrix, support))
+		.map((support) => support.join(","))
+		.sort();
+}
+
+const matrixArbitrary = fc
+	.tuple(fc.integer({ min: 1, max: 5 }), fc.integer({ min: 0, max: 4 }))
+	.chain(([places, transitions]) =>
+		fc.array(fc.array(fc.integer({ min: -2, max: 2 }), { minLength: transitions, maxLength: transitions }), {
+			minLength: places,
+			maxLength: places,
+		}),
+	);
+
+/** Place names that are also properties of every plain object. */
+const placeNames = ["a", "constructor", "__proto__", "toString", "e"].map(placeId);
+
+function matrixIncidence(matrix: readonly (readonly number[])[]): Parameters<typeof minimalSemiflows>[0] {
+	const places = placeNames.slice(0, matrix.length);
+	const columns = matrix[0]?.length ?? 0;
+	return {
+		places,
+		changes: new Map(
+			Array.from({ length: columns }, (_, column) => [
+				transitionId(`t${String(column)}`),
+				new Map(places.map((place, row) => [place, matrix[row]?.[column] ?? 0])),
+			]),
+		),
+	};
+}
+
+function gcdOf(values: readonly bigint[]): bigint {
+	return values.reduce((one, other) => {
+		let [a, b] = [one, other];
+		while (b !== 0n) {
+			[a, b] = [b, a % b];
+		}
+		return a;
+	}, 0n);
+}
+
+describe("structural properties", () => {
+	test.prop([matrixArbitrary])(
+		"Farkas' algorithm finds exactly the minimal semiflows: each keeps every transition, and no smaller one exists",
+		(matrix) => {
+			const incidence = matrixIncidence(matrix);
+			const verdict = minimalSemiflows(incidence, { maxRows: 10_000 });
+			const semiflows = verdict.status === "proved" ? verdict.semiflows : [];
+			for (const semiflow of semiflows) {
+				for (const change of incidence.changes.values()) {
+					const sum = [...semiflow].reduce(
+						(total, [place, weight]) => total + weight * BigInt(change.get(place) ?? 0),
+						0n,
+					);
+					expect(sum).toBe(0n);
+				}
+				expect([...semiflow.values()].every((weight) => weight > 0n)).toBe(true);
+				expect(gcdOf([...semiflow.values()])).toBe(1n);
+			}
+			const supports = semiflows.map((semiflow) =>
+				[...semiflow.keys()].map((place) => incidence.places.indexOf(place)).join(","),
+			);
+			expect(supports.toSorted()).toStrictEqual(minimalSupports(matrix));
+		},
+	);
+
+	test.prop([ptNetArbitrary, fc.array(fc.integer({ min: -2, max: 2 }), { minLength: 4, maxLength: 4 })])(
+		"a structural proof is never refuted by the state space, for each minimal semiflow and for any weights",
+		(model, weightRow) => {
+			const { net, initial: start } = toNet(model);
+			const incidence = incidenceOf(model);
+			const space = exploreStateSpace(net, start, { maxStates: 200 });
+			const found = minimalSemiflows(incidence, { maxRows: 10_000 });
+			const semiflows = found.status === "proved" ? found.semiflows : [];
+			const candidates = [
+				Object.fromEntries(ptPlaces.map(({ id }, index) => [id, weightRow[index] ?? 0])),
+				...semiflows.map((semiflow) => Object.fromEntries([...semiflow].map(([place, w]) => [place, Number(w)]))),
+			];
+			for (const weights of candidates) {
+				const invariant = { weights, constant: undefined };
+				if (structuralInvariant(incidence, start, invariant).status === "proved") {
+					expect(placeInvariant(space, invariant).status).not.toBe("refuted");
+				}
+			}
+			for (const weights of candidates.slice(1)) {
+				expect(structuralInvariant(incidence, start, { weights, constant: undefined }).status).toBe("proved");
 			}
 		},
 	);

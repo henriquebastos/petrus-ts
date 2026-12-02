@@ -23,8 +23,9 @@ const budgets: Readonly<Record<string, Budget>> = {
 		forbid: [/^node:/, /node_modules\//, /^packages\/(?!petri-net\/)/],
 	},
 	// The petri-net root, the state space and one module for each of the four checks.
+	// The structural invariant and Farkas' semiflows add two.
 	"packages/net-analysis/src/index.ts": {
-		maxFiles: 21,
+		maxFiles: 23,
 		forbid: [/^node:/, /node_modules\//, /^packages\/(?!(petri-net|net-analysis)\/)/],
 	},
 	// The petri-net root, and the lexer, parser, document, lowering, printer, reader and diagnostics.
@@ -41,7 +42,7 @@ const budgets: Readonly<Record<string, Budget>> = {
 	},
 	// The roots of petri-net, net-analysis, net-text and net-play, the check, the command and the counterexample lines.
 	"packages/net-check/src/index.ts": {
-		maxFiles: 43,
+		maxFiles: 45,
 		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-analysis|net-text|net-play|net-check)\/)/],
 	},
 	// Native coordination replaces operation-run; execution and the pure adapter add two value modules.

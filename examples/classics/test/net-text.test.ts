@@ -23,11 +23,11 @@ describe("the classical nets as text", () => {
 		expect(report.passed).toBe(true);
 		expect(report.diagnostics.map(({ severity, code, message }) => `${severity}[${code}]: ${message}`)).toStrictEqual(
 			[
-				"note[PA301]: the net is bounded",
-				"note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold",
-				"note[PA303]: every transition can occur",
-				'note[PA304]: invariant "one holder" holds in every reachable marking',
-				'note[PA304]: invariant "each process in one stage" holds in every reachable marking',
+				"note[PA301]: the net is bounded (proved on the state space)",
+				"note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold (proved on the state space)",
+				"note[PA303]: every transition can occur (proved on the state space)",
+				'note[PA304]: invariant "one holder" holds in every reachable marking (proved structurally: each transition keeps the sum)',
+				'note[PA304]: invariant "each process in one stage" holds in every reachable marking (proved structurally: each transition keeps the sum)',
 			],
 		);
 	});

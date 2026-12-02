@@ -18,7 +18,7 @@ export type CheckOptions = {
 // @public
 export type CheckReport = {
     readonly passed: boolean;
-    readonly diagnostics: readonly Diagnostic[];
+    readonly diagnostics: readonly Finding[];
 };
 
 // @public
@@ -29,10 +29,18 @@ export type CommandOutput = {
 };
 
 // @public
+export type Finding = Diagnostic & {
+    readonly proof?: ProofMethod;
+};
+
+// @public
 export function formatReport(file: string, checked: CheckReport): string;
 
 // @public
 export function netCheckCommand(args: readonly string[], read: ReadFile): CommandOutput;
+
+// @public
+export type ProofMethod = "state-space" | "structural";
 
 // @public
 export type ReadFile = (file: string) => string | undefined;

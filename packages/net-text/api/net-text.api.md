@@ -85,6 +85,7 @@ export type LoweredNet = {
     readonly initial: Marking;
     readonly finals: readonly (readonly PlaceId[])[] | undefined;
     readonly invariants: readonly DeclaredInvariant[];
+    readonly incidence: ReadonlyMap<TransitionId, ReadonlyMap<PlaceId, number>>;
     readonly sources: NetSources;
     readonly whyNotIn: (colourSet: ColourSet, token: Token) => string | undefined;
 };

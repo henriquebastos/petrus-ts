@@ -50,6 +50,11 @@ export type LoweredNet = {
 	/** The final markings: each alternative lists places that all hold a token. `undefined` when the file has none. */
 	readonly finals: readonly (readonly PlaceId[])[] | undefined;
 	readonly invariants: readonly DeclaredInvariant[];
+	/**
+	 * The incidence matrix, with each token counted as 1: for each transition, how many tokens one occurrence adds to
+	 * each place it has an arc with, negative for the tokens it takes. `@petrus/net-analysis` proves invariants with it.
+	 */
+	readonly incidence: ReadonlyMap<TransitionId, ReadonlyMap<PlaceId, number>>;
 	readonly sources: NetSources;
 	/**
 	 * Why a token is not in a colour set of the net, beyond "it is not in C": for a record colour set, the field that
@@ -120,6 +125,9 @@ export function lowerNet(document: NetDocument): Result<LoweredNet, readonly Dia
 		initial: lowerMarking(lowering, statementsOf(document, "marking")),
 		finals: lowerFinals(lowering, statementsOf(document, "final")),
 		invariants: lowerInvariants(lowering, statementsOf(document, "invariant")),
+		incidence: new Map(
+			[...lowering.transitions.values()].map((draft) => [transitionId(draft.name.text), changes(draft)]),
+		),
 		sources: sourcesOf(lowering, header, statementsOf(document, "final")),
 		whyNotIn: (colourSet, token) => lowering.colours.reasons.get(colourSet)?.(token),
 	};
@@ -267,6 +275,28 @@ function lowerTransition(lowering: Lowering, draft: TransitionDraft): Transition
 		inputs: draft.inputs.flatMap(inputArcs),
 		outputs: draft.outputs.map((arc) => outputArc(lowering, arc, { values, condition })),
 	};
+}
+
+/**
+ * The tokens that one occurrence of the transition adds to each place, less the tokens it takes. Each arc moves a
+ * fixed number of tokens, whatever the binding: each term of an inscription is one token, `count` times. A variable
+ * binds one token, a literal is one token, and an output expression gives one token (`LoweredExpression`).
+ * `inputArcs` and `outputArc` lower each term to exactly `count` tokens, so the counts of the terms are the counts
+ * that the net moves; `test/text.test.ts` fires random nets and compares.
+ */
+function changes({ inputs, outputs }: TransitionDraft): ReadonlyMap<PlaceId, number> {
+	const change = new Map<PlaceId, number>();
+	const add = ({ place, inscription }: ArcDraft, sign: number): void => {
+		const count = inscription.reduce((sum, term) => sum + term.count, 0);
+		change.set(place.id, (change.get(place.id) ?? 0) + sign * count);
+	};
+	for (const arc of inputs) {
+		add(arc, -1);
+	}
+	for (const arc of outputs) {
+		add(arc, 1);
+	}
+	return change;
 }
 
 /**

@@ -940,4 +940,46 @@ describe("properties", () => {
 			}
 		},
 	);
+	/** A net whose output arcs hold CEL expressions, an input of a variable twice, and a self loop. */
+	const expressionNet = [
+		"colour N = 0 | 1 | 2",
+		"place (n): N",
+		"place (m): N",
+		"(n) -2 * x-> [t] -`x`, `x == 2 ? 0 : x + 1`-> (m)",
+		"(m) -y-> [back] -`y`, 0-> (n)",
+		"(u) -> [back] -2 * ()-> (u)",
+		"marking initial (n) <- 4 * 0, 2 * 1",
+		"marking initial (u) <- ()",
+	].join("\n");
+
+	/** Fires the enabled element at `pick`, modulo their number; `undefined` when none is enabled. */
+	function fireAt(
+		net: Net,
+		marking: Marking,
+		pick: number,
+	): { readonly id: string; readonly next: Marking } | undefined {
+		const enabled = enabledElements(net, marking);
+		const element = enabled[pick % Math.max(enabled.length, 1)];
+		const transition = net.transitions.find(({ id }) => id === element?.transition);
+		if (transition === undefined || element === undefined) {
+			return undefined;
+		}
+		const fired = fire(transition, element.binding, marking);
+		return fired.ok ? { id: transition.id, next: fired.value } : undefined;
+	}
+
+	test.prop([fc.oneof(validNetArbitrary, fc.constant(expressionNet)), fc.array(fc.nat(), { maxLength: 12 })])(
+		"each firing changes the number of tokens on each place by the incidence of its transition",
+		(source, picks) => {
+			const { net, initial, incidence } = lowered(source);
+			let marking = initial;
+			for (const pick of picks) {
+				const fired = fireAt(net, marking, pick) ?? { id: "", next: marking };
+				const change = incidence.get(transitionId(fired.id));
+				const counted = net.places.map(({ id }) => (fired.next[id] ?? []).length - (marking[id] ?? []).length);
+				expect(counted).toStrictEqual(net.places.map(({ id }) => change?.get(id) ?? 0));
+				marking = fired.next;
+			}
+		},
+	);
 });

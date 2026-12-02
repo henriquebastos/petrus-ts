@@ -49,7 +49,8 @@ export function placeInvariant(
 	return space.complete ? { status: "proved" } : { status: "unknown", reason: incompleteReason(space) };
 }
 
-function requireIntegers(invariant: PlaceInvariant): void {
+/** Throws a RangeError for a weight or a constant that is not a safe integer: a bug in the caller. */
+export function requireIntegers(invariant: PlaceInvariant): void {
 	const numbers = [...Object.values(invariant.weights), invariant.constant ?? 0];
 	if (!numbers.every((number) => Number.isSafeInteger(number))) {
 		throw new RangeError(`the weights and the constant of a place invariant must be integers: ${numbers.join(", ")}`);

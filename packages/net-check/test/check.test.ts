@@ -51,14 +51,16 @@ describe("examples", () => {
 		const report = checkNet(mutex('[leave] -"lock"-> (mutex)'), limits);
 		expect(report.passed).toBe(true);
 		expect(lines(report)).toStrictEqual([
-			"f.pnet:1:1: note[PA301]: the net is bounded",
+			"f.pnet:1:1: note[PA301]: the net is bounded (proved on the state space)",
 			"  (waiting) holds at most 2",
 			"  (mutex) holds at most 1",
 			"  (busy) holds at most 1",
 			"  (done) holds at most 2",
-			"f.pnet:13:1: note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold",
-			"f.pnet:1:1: note[PA303]: every transition can occur",
-			'f.pnet:14:1: note[PA304]: invariant "one holder" holds in every reachable marking',
+			"f.pnet:13:1: note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold (proved on the state space)",
+			"f.pnet:1:1: note[PA303]: every transition can occur (proved on the state space)",
+			'f.pnet:14:1: note[PA304]: invariant "one holder" holds in every reachable marking (proved structurally: each transition keeps the sum)',
+			"f.pnet:1:1: note[PA305]: an invariant holds that no line declares; the line below declares it (proved structurally: each transition keeps the sum)",
+			'  invariant "waiting + busy + done" (waiting) + (busy) + (done) = 2',
 		]);
 	});
 
@@ -66,7 +68,7 @@ describe("examples", () => {
 		const report = checkNet(mutex("(mutex) -l-> [stuck]"), limits);
 		expect(report.passed).toBe(false);
 		expect(lines(report)).toStrictEqual([
-			"f.pnet:1:1: note[PA301]: the net is bounded",
+			"f.pnet:1:1: note[PA301]: the net is bounded (proved on the state space)",
 			"  (waiting) holds at most 2",
 			"  (mutex) holds at most 1",
 			"  (busy) holds at most 1",
@@ -76,17 +78,19 @@ describe("examples", () => {
 			'    fire [stuck] l = "lock"',
 			'    expect (waiting) == "p1", "p2"',
 			"    expect quiescent",
-			"f.pnet:1:1: note[PA303]: every transition can occur",
+			"f.pnet:1:1: note[PA303]: every transition can occur (proved on the state space)",
 			'f.pnet:14:1: error[PA304]: invariant "one holder" does not hold: the sum is 0, not 1',
 			"  play:",
 			'    fire [stuck] l = "lock"',
 			'    expect (waiting) == "p1", "p2"',
+			"f.pnet:1:1: note[PA305]: an invariant holds that no line declares; the line below declares it (proved structurally: each transition keeps the sum)",
+			'  invariant "waiting + busy + done" (waiting) + (busy) + (done) = 2',
 		]);
 	});
 
 	test("finds the deadlock of the philosophers who each hold one fork, without a final line", () => {
 		const report = checkNet(philosophers, limits);
-		expect(lines(report).slice(-9)).toStrictEqual([
+		expect(lines(report).slice(-17, -8)).toStrictEqual([
 			"f.pnet:1:1: error[PA302]: the net stops in a marking that is not final",
 			"  play:",
 			"    fire [take_left0]",
@@ -95,7 +99,7 @@ describe("examples", () => {
 			"    expect (left1) == ()",
 			"    expect quiescent",
 			"  the file has no final line, so each dead marking is a deadlock",
-			"f.pnet:1:1: note[PA303]: every transition can occur",
+			"f.pnet:1:1: note[PA303]: every transition can occur (proved on the state space)",
 		]);
 	});
 
@@ -115,6 +119,8 @@ describe("examples", () => {
 			"    fire [tick]",
 			"    expect (on) == ()",
 			"    expect (count) == 2 * ()",
+			"f.pnet:1:1: note[PA305]: an invariant holds that no line declares; the line below declares it (proved structurally: each transition keeps the sum)",
+			'  invariant "on" (on) = 1',
 		]);
 		const dead = checkNet(
 			"(off) -> [never]\n(on) -> [go] -> (done)\nmarking initial (on) <- ()\nfinal (off), (done)\n",
@@ -124,7 +130,7 @@ describe("examples", () => {
 			"f.pnet:1:11: error[PA303]: transition never is dead: no reachable marking enables it",
 		]);
 		expect(lines(dead).filter((line) => line.includes("PA302"))).toStrictEqual([
-			"f.pnet:4:1: note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold",
+			"f.pnet:4:1: note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold (proved on the state space)",
 		]);
 	});
 
@@ -142,12 +148,65 @@ describe("examples", () => {
 	});
 
 	test("a check that cannot decide warns and still passes; an invariant it cannot decide says so", () => {
-		const report = checkNet(mutex('[leave] -"lock"-> (mutex)'), { maxStates: 2 });
+		// The dead transition ghost changes the sum of "one holder", so only the state space can prove it.
+		const ghost = mutex('[leave] -"lock"-> (mutex)\n(nowhere) -> [ghost] -"p1"-> (busy)');
+		const report = checkNet(ghost, { maxStates: 2 });
 		expect(report.passed).toBe(true);
 		expect(lines(report).filter((line) => line.includes("PA301") || line.includes("PA304"))).toStrictEqual([
 			"f.pnet:1:1: warning[PA301]: cannot decide whether the net is bounded: the search stopped at its limit of 2 states before it found every reachable marking",
-			'f.pnet:14:1: warning[PA304]: cannot decide invariant "one holder": the search stopped at its limit of 2 states before it found every reachable marking',
+			'f.pnet:15:1: warning[PA304]: cannot decide invariant "one holder": the search stopped at its limit of 2 states before it found every reachable marking, and it is not structural: transition ghost changes the sum by 1',
 		]);
+		expect(lines(checkNet(ghost, limits)).filter((line) => line.includes("PA304"))).toStrictEqual([
+			'f.pnet:15:1: note[PA304]: invariant "one holder" holds in every reachable marking (proved on the state space)',
+		]);
+	});
+
+	test("proves an invariant of an unbounded net by its incidence, which no state space can, and says how in the JSON", () => {
+		const report = checkNet(
+			'(on) -> [tick] -> (on)\n[tick] -> (count)\nmarking initial (on) <- ()\ninvariant "on" (on) = 1\n',
+			{
+				maxStates: 5,
+			},
+		);
+		expect(
+			report.diagnostics.map(({ code, severity, proof }) => `${code} ${severity} ${proof ?? "-"}`),
+		).toStrictEqual(["PA301 error -", "PA302 warning -", "PA303 note state-space", "PA304 note structural"]);
+	});
+
+	test("lists each minimal invariant that the file does not declare as a line to paste, which then proves it", () => {
+		const report = checkNet(mutex('[leave] -"lock"-> (mutex)'), limits);
+		const notes = report.diagnostics.filter(({ code }) => code === "PA305");
+		expect(notes.map(({ proof, details }) => ({ proof, details }))).toStrictEqual([
+			{ proof: "structural", details: ['invariant "waiting + busy + done" (waiting) + (busy) + (done) = 2'] },
+		]);
+		const pasted = checkNet(`${mutex('[leave] -"lock"-> (mutex)')}${notes[0]?.details[0] ?? ""}\n`, limits);
+		expect(lines(pasted).filter((line) => line.includes("PA304") || line.includes("PA305"))).toStrictEqual([
+			'f.pnet:14:1: note[PA304]: invariant "one holder" holds in every reachable marking (proved structurally: each transition keeps the sum)',
+			'f.pnet:15:1: note[PA304]: invariant "waiting + busy + done" holds in every reachable marking (proved structurally: each transition keeps the sum)',
+		]);
+		// A declared invariant with the same places in the same ratios is the same invariant; others are not.
+		const scaled = (weights: string): readonly string[] =>
+			lines(
+				checkNet(
+					`(a) -2 * ()-> [t] -> (b)\n(c) -> [u]\nmarking initial (a) <- 4 * ()\ninvariant "i" ${weights}\n`,
+					limits,
+				),
+			).filter((line) => line.startsWith("  invariant"));
+		expect(scaled("2 (a) + 4 (b) = 8")).toStrictEqual([]);
+		expect(scaled("(a) + 2 (b) = 4")).toStrictEqual([]);
+		expect(scaled("(a) + (b) = 4")).toStrictEqual(['  invariant "a + b" (a) + 2 (b) = 4']);
+		expect(scaled("(a) = 4")).toStrictEqual(['  invariant "a + b" (a) + 2 (b) = 4']);
+		expect(scaled("(a) + 2 (b) + (c) = 4")).toStrictEqual(['  invariant "a + b" (a) + 2 (b) = 4']);
+	});
+
+	test("cannot list the invariants of a net that needs more rows than Farkas' algorithm may keep", () => {
+		const sides = Array.from({ length: 32 }, (_, index) => String(index));
+		const source = [...sides.map((index) => `(in${index}) -> [t]`), ...sides.map((index) => `[t] -> (out${index})`)];
+		expect(lines(checkNet(source.join("\n"), limits)).filter((line) => line.includes("PA305"))).toStrictEqual([
+			"f.pnet:1:1: note[PA305]: cannot list the invariants of the net: Farkas' algorithm needs more than 1000 rows at transition t",
+		]);
+		const fewer = source.filter((line) => !line.includes("31)"));
+		expect(lines(checkNet(fewer.join("\n"), limits)).filter((line) => line.includes("PA305"))).toHaveLength(961);
 	});
 
 	test("a final alternative needs a token on each of its places; a path names each variable of a binding", () => {
@@ -167,7 +226,7 @@ describe("examples", () => {
 		]);
 		const ticking = checkNet("(on) -> [tick] -> (on)\nmarking initial (on) <- ()\n", limits);
 		expect(lines(ticking).filter((line) => line.includes("PA302"))).toStrictEqual([
-			"f.pnet:1:1: note[PA302]: the net never stops: every reachable marking enables a transition",
+			"f.pnet:1:1: note[PA302]: the net never stops: every reachable marking enables a transition (proved on the state space)",
 		]);
 		const twice = checkNet("(go) -> [t] -> (p)\n[t] -> (p)\nmarking initial (go) <- ()\n", limits);
 		expect(lines(twice).filter((line) => line.startsWith("    "))).toStrictEqual([
@@ -204,10 +263,10 @@ describe("examples", () => {
 			'invariant "one counter" (count) + (done) = 1',
 		].join("\n");
 		expect(lines(checkNet(counter, limits)).filter((line) => !line.startsWith("  "))).toStrictEqual([
-			"f.pnet:1:1: note[PA301]: the net is bounded",
-			"f.pnet:11:1: note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold",
+			"f.pnet:1:1: note[PA301]: the net is bounded (proved on the state space)",
+			"f.pnet:11:1: note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold (proved on the state space)",
 			"f.pnet:8:15: error[PA303]: transition skip is dead: no reachable marking enables it",
-			'f.pnet:12:1: note[PA304]: invariant "one counter" holds in every reachable marking',
+			'f.pnet:12:1: note[PA304]: invariant "one counter" holds in every reachable marking (proved structurally: each transition keeps the sum)',
 		]);
 	});
 
@@ -240,10 +299,10 @@ describe("the command", () => {
 		const { stdout, exitCode } = netCheckCommand(["good.pnet", "bad.pnet"], read);
 		expect(exitCode).toBe(1);
 		expect(stdout.split("\n").filter((line) => !line.startsWith(" ") && !line.includes("note["))).toStrictEqual([
-			"good.pnet: passed (errors: 0, warnings: 0, notes: 4)",
+			"good.pnet: passed (errors: 0, warnings: 0, notes: 5)",
 			"bad.pnet:13:1: error[PA302]: the net stops in a marking that is not final",
 			'bad.pnet:14:1: error[PA304]: invariant "one holder" does not hold: the sum is 0, not 1',
-			"bad.pnet: failed (errors: 2, warnings: 0, notes: 2)",
+			"bad.pnet: failed (errors: 2, warnings: 0, notes: 3)",
 			"",
 		]);
 		const good = netCheckCommand(["good.pnet"], read);
@@ -263,7 +322,7 @@ describe("the command", () => {
 		const { stdout, exitCode } = netCheckCommand(["--max-states", "4", "good.pnet"], read);
 		expect(exitCode).toBe(0);
 		expect(stdout.trimEnd().split("\n").at(-1)).toBe(
-			"good.pnet: passed, but a check did not decide; raise --max-states (errors: 0, warnings: 3, notes: 1)",
+			"good.pnet: passed, but a check did not decide; raise --max-states (errors: 0, warnings: 2, notes: 3)",
 		);
 	});
 

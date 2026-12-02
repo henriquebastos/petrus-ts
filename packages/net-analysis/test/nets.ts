@@ -1,5 +1,5 @@
 import fc from "fast-check";
-import type { ColourSet, Marking, Net, Place, Token, Transition } from "@petrus/petri-net";
+import type { ColourSet, Marking, Net, Place, PlaceId, Token, Transition, TransitionId } from "@petrus/petri-net";
 import { placeId, tokensAt, transitionId } from "@petrus/petri-net";
 
 /** Jensen's UNIT: one value. A place of this colour set is a place of a place/transition net. */
@@ -105,4 +105,20 @@ function modelSuccessors(model: PtNet, vector: readonly number[]): readonly (rea
 	return model.transitions
 		.filter(({ pre }) => modelEnables(vector, pre))
 		.map(({ pre, post }) => vector.map((count, place) => count - (pre[place] ?? 0) + (post[place] ?? 0)));
+}
+
+/** The incidence matrix of a model net: for each transition, `post - pre` on each place. */
+export function incidenceOf(model: PtNet): {
+	readonly places: readonly PlaceId[];
+	readonly changes: ReadonlyMap<TransitionId, ReadonlyMap<PlaceId, number>>;
+} {
+	return {
+		places: ptPlaces.map(({ id }) => id),
+		changes: new Map(
+			model.transitions.map(({ pre, post }, index) => [
+				transitionId(`t${String(index)}`),
+				new Map(ptPlaces.map(({ id }, place) => [id, (post[place] ?? 0) - (pre[place] ?? 0)])),
+			]),
+		),
+	};
 }

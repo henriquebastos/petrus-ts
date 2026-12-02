@@ -46,6 +46,12 @@ export type Edge = {
 export function exploreStateSpace(net: Net, initial: Marking, limits: StateSpaceLimits): StateSpace;
 
 // @public
+export type Incidence = {
+    readonly places: readonly PlaceId[];
+    readonly changes: ReadonlyMap<TransitionId, ReadonlyMap<PlaceId, number>>;
+};
+
+// @public
 export type InvariantBroken = {
     readonly status: "refuted";
     readonly path: readonly BindingElement[];
@@ -58,6 +64,9 @@ export type InvariantBroken = {
 export type InvariantHolds = {
     readonly status: "proved";
 };
+
+// @public
+export function minimalSemiflows(incidence: Incidence, limits: SemiflowLimits): Semiflows | Unknown;
 
 // @public
 export type NoDeadlock = {
@@ -82,6 +91,20 @@ export type PlaceInvariant = {
 export function placeInvariant(space: StateSpace, invariant: PlaceInvariant): InvariantHolds | InvariantBroken | Unknown;
 
 // @public
+export type Semiflow = ReadonlyMap<PlaceId, bigint>;
+
+// @public
+export type SemiflowLimits = {
+    readonly maxRows: number;
+};
+
+// @public
+export type Semiflows = {
+    readonly status: "proved";
+    readonly semiflows: readonly Semiflow[];
+};
+
+// @public
 export type StateId = number;
 
 // @public
@@ -98,6 +121,9 @@ export type StateSpace = {
 export type StateSpaceLimits = {
     readonly maxStates: number;
 };
+
+// @public
+export function structuralInvariant(incidence: Incidence, initial: Marking, invariant: PlaceInvariant): InvariantHolds | Unknown;
 
 // @public
 export type Unbounded = {

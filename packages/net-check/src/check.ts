@@ -1,10 +1,12 @@
-import type { StateSpace } from "@petrus/net-analysis";
+import type { Incidence, Semiflow, StateSpace } from "@petrus/net-analysis";
 import {
 	boundedness,
 	deadlockFreedom,
 	exploreStateSpace,
+	minimalSemiflows,
 	noDeadTransitions,
 	placeInvariant,
+	structuralInvariant,
 } from "@petrus/net-analysis";
 import type { DeclaredInvariant, Diagnostic, LoweredNet, NetSources, Severity, Span } from "@petrus/net-text";
 import { formatDiagnostic, readNet } from "@petrus/net-text";
@@ -20,10 +22,25 @@ import { pathLines } from "./counterexample.ts";
 export type CheckOptions = { readonly maxStates: number; readonly netFile?: string };
 
 /**
+ * How a check proved its fact: by the markings of the state space, or by the incidence matrix alone, which holds
+ * for every reachable marking however many there are.
+ */
+export type ProofMethod = "state-space" | "structural";
+
+/** A diagnostic, and for a proof, how the check found it. */
+export type Finding = Diagnostic & { readonly proof?: ProofMethod };
+
+/**
  * What a check found: the errors of the text, or else one finding for each proof. `passed` is true when no
  * finding is an error; a warning (a proof that could not decide) does not fail the check.
  */
-export type CheckReport = { readonly passed: boolean; readonly diagnostics: readonly Diagnostic[] };
+export type CheckReport = { readonly passed: boolean; readonly diagnostics: readonly Finding[] };
+
+/**
+ * The most rows that Farkas' algorithm may keep at one transition. Its rows can grow exponentially with the
+ * places; nets that an agent writes have far fewer.
+ */
+const maxSemiflowRows = 1000;
 
 /**
  * Reads a net file, builds its net and proves four facts on its state space: the net is bounded, it stops only in
@@ -40,23 +57,27 @@ export function formatReport(file: string, checked: CheckReport): string {
 	return checked.diagnostics.map((diagnostic) => `${formatDiagnostic(file, diagnostic)}\n`).join("");
 }
 
-function report(diagnostics: readonly Diagnostic[]): CheckReport {
+function report(diagnostics: readonly Finding[]): CheckReport {
 	return { passed: diagnostics.every(({ severity }) => severity !== "error"), diagnostics };
 }
 
-function proofs(lowered: LoweredNet, options: CheckOptions): readonly Diagnostic[] {
+function proofs(lowered: LoweredNet, options: CheckOptions): readonly Finding[] {
 	const space = exploreStateSpace(lowered.net, lowered.initial, { maxStates: options.maxStates });
+	const incidence: Incidence = { places: lowered.net.places.map(({ id }) => id), changes: lowered.incidence };
 	const bounded = boundednessFinding(space, lowered.sources);
 	const others = [
 		deadlockFinding(space, lowered, options.netFile),
 		...deadTransitionFindings(space, lowered.sources),
-		...lowered.invariants.map((invariant) => invariantFinding(space, invariant, options.netFile)),
+		...lowered.invariants.map((invariant) =>
+			invariantFinding({ space, incidence, initial: lowered.initial }, invariant, options.netFile),
+		),
+		...semiflowFindings(incidence, lowered),
 	];
 	return [bounded, ...(bounded.severity === "error" ? others.map(noLimitCompletes) : others)];
 }
 
 /** An unbounded net has infinitely many markings, so no search of it is complete, whatever its limit. */
-function noLimitCompletes(diagnostic: Diagnostic): Diagnostic {
+function noLimitCompletes(diagnostic: Finding): Finding {
 	return diagnostic.severity === "warning"
 		? { ...diagnostic, message: `${diagnostic.message}; the net is unbounded, so a larger limit cannot complete it` }
 		: diagnostic;
@@ -68,15 +89,31 @@ function finding(
 	message: string,
 	span: Span,
 	details: readonly string[] = [],
-): Diagnostic {
+): Finding {
 	return { code, severity, message, span, details };
 }
 
-function boundednessFinding(space: StateSpace, sources: NetSources): Diagnostic {
+const proofTexts: Readonly<Record<ProofMethod, string>> = {
+	"state-space": "proved on the state space",
+	structural: "proved structurally: each transition keeps the sum",
+};
+
+/** A note of a proof, which says how it was found in its message and in its `proof` field. */
+function proved(
+	code: string,
+	proof: ProofMethod,
+	message: string,
+	span: Span,
+	details: readonly string[] = [],
+): Finding {
+	return { ...finding(code, "note", `${message} (${proofTexts[proof]})`, span, details), proof };
+}
+
+function boundednessFinding(space: StateSpace, sources: NetSources): Finding {
 	const verdict = boundedness(space);
 	switch (verdict.status) {
 		case "proved":
-			return finding("PA301", "note", "the net is bounded", sources.net, boundLines(verdict.bounds));
+			return proved("PA301", "state-space", "the net is bounded", sources.net, boundLines(verdict.bounds));
 		case "refuted":
 			return finding(
 				"PA301",
@@ -107,12 +144,12 @@ function playLines(
 	return ["play:", ...counterexamplePlay({ net, path, marking, quiescent }).map((line) => `  ${line}`)];
 }
 
-function deadlockFinding(space: StateSpace, { finals, sources }: LoweredNet, net: string | undefined): Diagnostic {
+function deadlockFinding(space: StateSpace, { finals, sources }: LoweredNet, net: string | undefined): Finding {
 	const span = sources.final ?? sources.net;
 	const verdict = deadlockFreedom(space, (marking) => isFinal(finals, marking));
 	switch (verdict.status) {
 		case "proved":
-			return finding("PA302", "note", stopsOnlyWhenFinal(finals), span);
+			return proved("PA302", "state-space", stopsOnlyWhenFinal(finals), span);
 		case "refuted":
 			return finding("PA302", "error", "the net stops in a marking that is not final", span, [
 				...playLines(net, verdict.path, verdict.marking, true),
@@ -143,11 +180,11 @@ function isFinal(finals: readonly (readonly PlaceId[])[] | undefined, marking: M
 	return (finals ?? []).some((places) => places.every((place) => tokensAt(marking, place).length > 0));
 }
 
-function deadTransitionFindings(space: StateSpace, sources: NetSources): readonly Diagnostic[] {
+function deadTransitionFindings(space: StateSpace, sources: NetSources): readonly Finding[] {
 	const verdict = noDeadTransitions(space);
 	switch (verdict.status) {
 		case "proved":
-			return [finding("PA303", "note", "every transition can occur", sources.net)];
+			return [proved("PA303", "state-space", "every transition can occur", sources.net)];
 		case "refuted":
 			return verdict.transitions.map((transition) =>
 				finding(
@@ -164,12 +201,26 @@ function deadTransitionFindings(space: StateSpace, sources: NetSources): readonl
 	}
 }
 
-function invariantFinding(space: StateSpace, invariant: DeclaredInvariant, net: string | undefined): Diagnostic {
-	const verdict = placeInvariant(space, invariant);
+type InvariantEvidence = { readonly space: StateSpace; readonly incidence: Incidence; readonly initial: Marking };
+
+/**
+ * An invariant is proved by the incidence matrix when each transition keeps its sum, so it holds whatever the size
+ * of the state space; otherwise the state space decides, and its warning says why the matrix did not.
+ */
+function invariantFinding(
+	{ space, incidence, initial }: InvariantEvidence,
+	invariant: DeclaredInvariant,
+	net: string | undefined,
+): Finding {
 	const name = JSON.stringify(invariant.name);
+	const structural = structuralInvariant(incidence, initial, invariant);
+	if (structural.status === "proved") {
+		return proved("PA304", "structural", `invariant ${name} holds in every reachable marking`, invariant.span);
+	}
+	const verdict = placeInvariant(space, invariant);
 	switch (verdict.status) {
 		case "proved":
-			return finding("PA304", "note", `invariant ${name} holds in every reachable marking`, invariant.span);
+			return proved("PA304", "state-space", `invariant ${name} holds in every reachable marking`, invariant.span);
 		case "refuted":
 			return finding(
 				"PA304",
@@ -179,6 +230,62 @@ function invariantFinding(space: StateSpace, invariant: DeclaredInvariant, net: 
 				playLines(net, verdict.path, verdict.marking, false),
 			);
 		case "unknown":
-			return finding("PA304", "warning", `cannot decide invariant ${name}: ${verdict.reason}`, invariant.span);
+			return finding(
+				"PA304",
+				"warning",
+				`cannot decide invariant ${name}: ${verdict.reason}, and it is not structural: ${structural.reason}`,
+				invariant.span,
+			);
 	}
+}
+
+/**
+ * A note for each minimal semiflow that no invariant line declares, with the line that declares it. Every place
+ * invariant with weights of 0 or more is a sum of minimal semiflows (Murata 1989), so these lines are the ones to add.
+ */
+function semiflowFindings(incidence: Incidence, { initial, invariants, sources }: LoweredNet): readonly Finding[] {
+	const verdict = minimalSemiflows(incidence, { maxRows: maxSemiflowRows });
+	if (verdict.status === "unknown") {
+		return [finding("PA305", "note", `cannot list the invariants of the net: ${verdict.reason}`, sources.net)];
+	}
+	return verdict.semiflows
+		.filter((semiflow) => !invariants.some(({ weights }) => proportional(semiflow, weights)))
+		.map((semiflow) =>
+			proved(
+				"PA305",
+				"structural",
+				"an invariant holds that no line declares; the line below declares it",
+				sources.net,
+				[invariantLine(semiflow, initial)],
+			),
+		);
+}
+
+/** Whether the declared weights are the semiflow times a number: the same places, in the same ratios. */
+function proportional(semiflow: Semiflow, weights: Readonly<Record<PlaceId, number>>): boolean {
+	const declared = new Map(
+		Object.entries(weights)
+			.filter(([, weight]) => weight !== 0)
+			.map(([place, weight]) => [place, BigInt(weight)]),
+	);
+	const [first] = semiflow;
+	const scale = first === undefined ? undefined : declared.get(first[0]);
+	return (
+		scale !== undefined &&
+		declared.size === semiflow.size &&
+		[...semiflow].every(([place, weight]) => (declared.get(place) ?? 0n) * (first?.[1] ?? 0n) === weight * scale)
+	);
+}
+
+/** The `invariant` line of a semiflow, with the sum of the initial marking as its constant. */
+function invariantLine(semiflow: Semiflow, initial: Marking): string {
+	const places = [...semiflow.keys()];
+	const terms = [...semiflow].map(([place, weight]) =>
+		weight === 1n ? `(${place})` : `${String(weight)} (${place})`,
+	);
+	const constant = [...semiflow].reduce(
+		(sum, [place, weight]) => sum + weight * BigInt(tokensAt(initial, place).length),
+		0n,
+	);
+	return `invariant ${JSON.stringify(places.join(" + "))} ${terms.join(" + ")} = ${String(constant)}`;
 }

@@ -56,8 +56,9 @@ fails in an expression at run time.
 
 - `parseNet(text)` gives a `NetDocument` and the syntax errors. A line with an error gives one error and is left
   out; the other lines are read.
-- `lowerNet(document)` builds a `LoweredNet`: the `Net`, its initial marking, the finals, the invariants and the
-  span of each place, transition and fact. Otherwise it lists every error, in source order.
+- `lowerNet(document)` builds a `LoweredNet`: the `Net`, its initial marking, the finals, the invariants, the
+  incidence matrix and the span of each place, transition and fact. Otherwise it lists every error, in source order.
+  The incidence matrix is built here, because a `Net`'s arcs are functions: each term moves `count` tokens.
 - `readNet(text)` does both. When a line does not parse, it returns only the syntax errors.
 - `printNet(document)` writes a document back as text. It drops comments and spacing.
 - The line reader (`readLines`, `readTerms`, `readPlace`, `readTransition` and the others of `src/reader.ts`)
@@ -99,8 +100,10 @@ Paths are relative to this package.
   whatever the order of its keys, and the key order changes no binding or firing. Tests: `test/text.test.ts`
   "a record colour set holds a token exactly when it has each field once, with a value of the field's set" and
   "the order of the keys of a record token changes no guard, binding or firing".
-- Lowering checks an expression for each value of a record colour set, and these values are the product of the
-  field sets. Test: `test/text.test.ts`
+- Each firing changes the token count of each place by the incidence matrix. Test: `test/text.test.ts`
+  "each firing changes the number of tokens on each place by the incidence of its transition".
+- Lowering checks an expression for each value of a record colour set, the product of the field sets.
+  Test: `test/text.test.ts`
   "lowering checks an expression for each value of a record colour set, which are the product of its fields".
 - Each error points at the text it is about. Tests: `test/text.test.ts`
   "reports each line that does not parse once, at the first lexeme it did not expect, and reads the others" and
@@ -115,7 +118,7 @@ Paths are relative to this package.
 ## 5 Limits
 
 - The colour sets are finite: lists of values, and records of them. Jensen's product (tuple), list, union and
-  subset colour sets are not in the format, nor is a colour set of all the values of a schema, as a proof needs a
-  finite state space. An expression on an input arc, and read or inhibitor arcs, are not in the format either.
+  subset colour sets, and a colour set of all the values of a schema, are not in the format: a proof needs a finite
+  state space. Nor are an expression on an input arc, and read or inhibitor arcs.
 - A transition with handlers (`packages/runtime/docs/handlers.md`) is written as its expansion: a start
   transition, a busy place and an end transition.

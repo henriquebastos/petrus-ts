@@ -23,7 +23,7 @@ bad.pnet:13:1: error[PA302]: the net stops in a marking that is not final
     fire [stuck] l = "lock"
     expect (waiting) == "p1", "p2"
     expect quiescent
-bad.pnet: failed (errors: 2, warnings: 0, notes: 2)
+bad.pnet: failed (errors: 2, warnings: 0, notes: 3)
 ```
 
 `checkNet(text, { maxStates, netFile })` gives the `CheckReport`, `formatReport(file, report)` gives its lines, and
@@ -32,7 +32,9 @@ bad.pnet: failed (errors: 2, warnings: 0, notes: 2)
 ## 2 Findings
 
 A file with errors gives only those errors (PT codes of `packages/net-text/README.md`). Otherwise there is one
-finding for each check. Proved is a note, refuted an error, and could not decide a warning. A warning does not fail
+finding for each check. Proved is a note, refuted an error, and could not decide a warning. A note of a proof ends
+with how it was found, `(proved on the state space)` or `(proved structurally: each transition keeps the sum)`, and
+its JSON has `proof: "state-space"` or `proof: "structural"`. A warning does not fail
 the file, but the summary line says `passed, but a check did not decide; raise --max-states`. When the net is
 unbounded, each warning says that a larger limit cannot complete the search: the net has infinitely many markings.
 
@@ -42,6 +44,13 @@ unbounded, each warning says that a larger limit cannot complete the search: the
 | PA302 | it stops only in a final marking, or never without a final line | the final line, or the net line | a play to the dead marking |
 | PA303 | no transition is dead | the net line; each dead transition | none: no reachable marking enables it |
 | PA304 | each invariant holds | the invariant line | a play to a marking with another sum |
+| PA305 | a minimal invariant that no line declares | the net line | none: the `invariant` line to paste |
+
+PA304 tries the incidence matrix first (`packages/net-analysis/README.md`): when each transition keeps the sum, the
+invariant holds whatever the size of the state space. Otherwise the state space decides, and its warning names a
+transition that changes the sum. PA305 lists each minimal P-semiflow that no invariant line declares in the same
+ratios, with the sum of the initial marking as its constant. When Farkas' algorithm needs more than 1,000 rows, one
+PA305 note says that it cannot list them; it is a note, as a larger `--max-states` does not help.
 
 A `path` line is a binding element: `[transition] variable = token`. A play is the lines of a `.play` file of
 `packages/net-play/README.md`: it fires the path and expects the tokens of each place that holds any. An agent pastes it into a file
@@ -58,6 +67,14 @@ Paths are relative to this package.
   "points an unbounded place and a dead transition at their lines".
 - An invariant's sums are exact for any weights the text accepts. Test: `test/check.test.ts`
   "an invariant with weights near 2^53 is refuted by its exact sum, and weights beyond them are an error".
+- An invariant that each transition keeps is proved structurally, even on an unbounded net, and the JSON says so.
+  Tests: `test/check.test.ts`
+  "proves an invariant of an unbounded net by its incidence, which no state space can, and says how in the JSON"
+  and "a check that cannot decide warns and still passes; an invariant it cannot decide says so".
+- Each minimal invariant that the file does not declare is a line that, pasted, proves it; past the row limit
+  one note says so. Tests: `test/check.test.ts`
+  "lists each minimal invariant that the file does not declare as a line to paste, which then proves it" and
+  "cannot list the invariants of a net that needs more rows than Farkas' algorithm may keep".
 - The play of a counterexample passes with net-play. Test: `test/check.test.ts`
   "the play of a counterexample names the net file and passes with net-play".
 - A file that reads gets one finding for each check and each invariant; a file that does not gets only its text
