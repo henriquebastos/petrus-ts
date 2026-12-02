@@ -273,6 +273,8 @@ describe("examples", () => {
 			"colour R = { a: 1 }",
 			`marking initial (p) <- ${"[".repeat(33)}`,
 			"marking initial (p) <- 2 [1]",
+			'marking initial (p) <- 2 {"a": 1}',
+			"colour R = { a: A, 1: B }",
 		].join("\n");
 		expect(parseNet(source).diagnostics.map((diagnostic) => formatDiagnostic("f.pnet", diagnostic))).toStrictEqual([
 			"f.pnet:1:1: error[PT103]: expected a statement (net, colour, place, marking, final, invariant or guard), a place (name) or a transition [name], found `foo`",
@@ -302,6 +304,8 @@ describe("examples", () => {
 			"f.pnet:25:17: error[PT103]: expected the name of a colour set, found `1`",
 			"f.pnet:26:56: error[PT103]: expected a token that nests objects and arrays at most 32 deep, found `[`",
 			"f.pnet:27:26: error[PT103]: expected `*` between a count and its token, as in `2 * ()`, or `,` between two terms, found `[`",
+			"f.pnet:28:26: error[PT103]: expected `*` between a count and its token, as in `2 * ()`, or `,` between two terms, found `{`",
+			"f.pnet:29:20: error[PT103]: expected the name of a field, found `1`",
 		]);
 	});
 
@@ -592,8 +596,10 @@ describe("records", () => {
 			'marking initial (p) <- {"id": 1, "amount": 70}',
 			'marking initial (p) <- {"id": 1}',
 			'marking initial (p) <- {"id": 1, "amount": 50, "note": "x"}',
-			"marking initial (p) <- [1, 50], ()",
+			"marking initial (p) <- [1, 50], (), 5",
 			'marking initial (q) <- {"order": {"id": 3, "amount": 50}, "ok": ()}',
+			"place (l): Line",
+			'marking initial (l) <- {"order": 1, "ok": 2}',
 		].join("\n");
 		expect(errors(source)).toStrictEqual([
 			"f.pnet:5:35: error[PT202]: colour set Flag is not declared before record Line",
@@ -602,6 +608,7 @@ describe("records", () => {
 			'f.pnet:12:24: error[PT207]: token {"id": 1, "amount": 50, "note": "x"} is not in Order, the colour set of place p: Order has no field "note"',
 			"f.pnet:13:24: error[PT207]: token [1, 50] is not in Order, the colour set of place p: Order holds objects with the fields id, amount",
 			"f.pnet:13:33: error[PT207]: token () (a bare `->` carries one) is not in Order, the colour set of place p: Order holds objects with the fields id, amount",
+			"f.pnet:13:37: error[PT207]: token 5 is not in Order, the colour set of place p: Order holds objects with the fields id, amount",
 			'f.pnet:14:24: error[PT207]: token {"order": {"id": 3, "amount": 50}, "ok": null} is not in Item, the colour set of place q: field order holds {"id": 3, "amount": 50}, which is not in Order: field id holds 3, which is not in Id',
 		]);
 		const { initial, whyNotIn, net } = lowered(`${orders}\nmarking initial (p) <- {"amount": 50, "id": 1}\n`);
@@ -615,6 +622,10 @@ describe("records", () => {
 		const many = Array.from({ length: 101 }, (_, index) => String(index)).join(" | ");
 		const source = [
 			`colour Big = ${many}`,
+			`colour Hundred = ${many.replace(" | 100", "")}`,
+			"colour Max = { a: Hundred, b: Hundred }",
+			"place (m): Max",
+			'marking initial (m) <- {"a": 0, "b": 99}, {"a": 0, "b": 100}',
 			"colour Huge = { a: Big, b: Big }",
 			"colour Fine = { a: Big, b: UNIT }",
 			"colour Fine = { a: Nowhere }",
@@ -623,9 +634,10 @@ describe("records", () => {
 			"guard [t] `h.a > 0`",
 		].join("\n");
 		expect(errors(source)).toStrictEqual([
-			"f.pnet:2:8: error[PT215]: colour set Huge has 10201 values, more than the 10000 that lowering can check; use smaller field sets",
-			"f.pnet:4:8: error[PT201]: colour set Fine is declared twice",
-			"f.pnet:4:20: error[PT202]: colour set Nowhere is not declared before record Fine",
+			'f.pnet:5:43: error[PT207]: token {"a": 0, "b": 100} is not in Max, the colour set of place m: field b holds 100, which is not in Hundred',
+			"f.pnet:6:8: error[PT215]: colour set Huge has 10201 values, more than the 10000 that lowering can check; use smaller field sets",
+			"f.pnet:8:8: error[PT201]: colour set Fine is declared twice",
+			"f.pnet:8:20: error[PT202]: colour set Nowhere is not declared before record Fine",
 		]);
 	});
 
