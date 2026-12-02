@@ -49,13 +49,16 @@ unbounded, each warning says that a larger limit cannot complete the search: the
 | PA302 | it stops only in a final marking, or never without a final line | the final line, or the net line | a play to the dead marking |
 | PA303 | no transition is dead | the net line; each dead transition | none: no reachable marking enables it |
 | PA304 | each invariant holds | the invariant line | a play to a marking with another sum |
-| PA305 | a minimal invariant that no line declares | the net line | none: the `invariant` line to paste |
+| PA305 | a minimal invariant that no line declares | the net line | none: the `invariant` line to paste, or a count of the others |
 
 PA304 tries the incidence matrix first (`packages/net-analysis/README.md`): when each transition keeps the sum, the
 invariant holds whatever the size of the state space. Otherwise the state space decides, and its warning names a
 transition that changes the sum. PA305 lists each minimal P-semiflow that no invariant line declares in the same
-ratios, with the sum of the initial marking as its constant. When Farkas' algorithm needs more than 1,000 rows, one
-PA305 note says that it cannot list them; it is a note, as a larger `--max-states` does not help.
+ratios, with the sum of the initial marking as its constant. Its name is the places, `"a + b"`, then
+`"a + b (2)"`, `"a + b (3)"` and so on when an invariant of the file or an earlier suggestion has it. It lists the
+semiflows on the fewest places first, then in the order of Farkas' algorithm, at most 10 in a file; one more note
+counts the others, which the next check shows once the lines are added. When Farkas' algorithm needs more than 1,000
+rows, one PA305 note says that it cannot list them; it is a note, as a larger `--max-states` does not help.
 
 A `path` line is a binding element: `[transition] variable = token`. A play is the lines of a `.play` file of
 `packages/net-play/README.md`: it fires the path and expects the tokens of each place that holds any. A play to
@@ -77,10 +80,13 @@ Paths are relative to this package.
   Tests: `test/check.test.ts`
   "proves an invariant of an unbounded net by its incidence, which no state space can, and says how in the JSON"
   and "a check that cannot decide warns and still passes; an invariant it cannot decide says so".
-- Each minimal invariant that the file does not declare is a line that, pasted, proves it; past the row limit
-  one note says so. Tests: `test/check.test.ts`
+- Each minimal invariant that the file does not declare is a line that, pasted, proves it; at most 10 are listed and
+  one note counts the others; past the row limit one note says so. Tests: `test/check.test.ts`
   "lists each minimal invariant that the file does not declare as a line to paste, which then proves it" and
-  "cannot list the invariants of a net that needs more rows than Farkas' algorithm may keep".
+  "cannot list the invariants past the row limit of Farkas' algorithm, and lists at most 10 just below it".
+- The suggestions come fewest places first, and each name is new, so all of them paste without an error. Tests:
+  `test/check.test.ts` "lists the suggestions on the fewest places first, each with a name that no invariant has"
+  and "every suggested invariant has a name that no other invariant has, so the file reads with all of them pasted".
 - A dead marking is final exactly when one alternative has each of its places marked and every other place empty.
   Tests: `test/check.test.ts` "the net stops only in a final marking exactly when each dead marking has one
   alternative's places marked and the others empty" and "a final alternative needs a token on each of its places

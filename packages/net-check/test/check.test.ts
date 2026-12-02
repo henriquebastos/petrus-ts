@@ -216,14 +216,36 @@ describe("examples", () => {
 		expect(scaled("(a) + 2 (b) = 4", doubling)).toStrictEqual(['  invariant "a + b" 2 (a) + (b) = 8']);
 	});
 
-	test("cannot list the invariants of a net that needs more rows than Farkas' algorithm may keep", () => {
+	test("cannot list the invariants past the row limit of Farkas' algorithm, and lists at most 10 just below it", () => {
 		const sides = Array.from({ length: 32 }, (_, index) => String(index));
 		const source = [...sides.map((index) => `(in${index}) -> [t]`), ...sides.map((index) => `[t] -> (out${index})`)];
 		expect(lines(checkNet(source.join("\n"), limits)).filter((line) => line.includes("PA305"))).toStrictEqual([
 			"f.pnet:1:1: note[PA305]: cannot list the invariants of the net: Farkas' algorithm needs more than 1000 rows at transition t",
 		]);
 		const fewer = source.filter((line) => !line.includes("31)"));
-		expect(lines(checkNet(fewer.join("\n"), limits)).filter((line) => line.includes("PA305"))).toHaveLength(961);
+		const listed = lines(checkNet(fewer.join("\n"), limits)).filter((line) => line.includes("PA305"));
+		expect(listed).toHaveLength(11);
+		expect(listed.at(-1)).toBe(
+			"f.pnet:1:1: note[PA305]: 951 more invariants hold that no line declares; add the lines above and check again to see them",
+		);
+		const eleven = ["(in) -> [t]", ...sides.slice(0, 11).map((index) => `[t] -> (out${index})`)];
+		expect(lines(checkNet(eleven.join("\n"), limits)).at(-1)).toBe(
+			"f.pnet:1:1: note[PA305]: 1 more invariant holds that no line declares; add the lines above and check again to see them",
+		);
+	});
+
+	test("lists the suggestions on the fewest places first, each with a name that no invariant has", () => {
+		const suggested = (source: string): readonly string[] =>
+			lines(checkNet(source, limits)).filter((line) => line.startsWith("  invariant"));
+		expect(suggested(philosophers)).toStrictEqual([
+			'  invariant "think0 + left0 + eat0" (think0) + (left0) + (eat0) = 1',
+			'  invariant "think1 + left1 + eat1" (think1) + (left1) + (eat1) = 1',
+			'  invariant "left0 + eat0 + fork0 + eat1" (left0) + (eat0) + (fork0) + (eat1) = 1',
+			'  invariant "eat0 + fork1 + left1 + eat1" (eat0) + (fork1) + (left1) + (eat1) = 1',
+		]);
+		const taken =
+			'(a) -> [t] -> (b)\nmarking initial (a) <- ()\ninvariant "a + b" (a) = 1\ninvariant "a + b (2)" (b) = 0\n';
+		expect(suggested(taken)).toStrictEqual(['  invariant "a + b (3)" (a) + (b) = 1']);
 	});
 
 	test("a final alternative needs a token on each of its places and none elsewhere; a path names each variable", () => {
@@ -482,6 +504,19 @@ function stopsOutsideFinal(model: FinalNet, source: string): boolean {
 	return (space?.markings ?? []).some((marking, state) => space?.successors[state]?.length === 0 && !final(marking));
 }
 
+/**
+ * Names that suggestions on the places of `finalNetArbitrary` would take, with and without a suffix. Each declared
+ * line weighs only (p0), so a semiflow on (p0) alone is declared and never suggested.
+ */
+const takenNames = ["p1", "p0 + p1", "p0 + p1 (2)", "p1 + p2", "p2 + p3", "p0 + p2 + p3", "p3", "p3 (2)"];
+
+const namedNetArbitrary = fc
+	.tuple(finalNetArbitrary, fc.subarray(takenNames))
+	.map(
+		([model, names]) =>
+			`${finalNetText({ ...model, finals: null })}\n${names.map((name) => `invariant ${JSON.stringify(name)} (p0) = 0`).join("\n")}\n`,
+	);
+
 describe("properties", () => {
 	test.prop([finalNetArbitrary])(
 		"the net stops only in a final marking exactly when each dead marking has one alternative's places marked and the others empty",
@@ -489,6 +524,20 @@ describe("properties", () => {
 			const source = finalNetText(model);
 			const finding = checkNet(source, { maxStates: 10_000 }).diagnostics.find(({ code }) => code === "PA302");
 			expect(finding?.severity).toBe(stopsOutsideFinal(model, source) ? "error" : "note");
+		},
+	);
+
+	test.prop([namedNetArbitrary])(
+		"every suggested invariant has a name that no other invariant has, so the file reads with all of them pasted",
+		(source) => {
+			const suggestions = checkNet(source, { maxStates: 50 })
+				.diagnostics.filter(({ code }) => code === "PA305")
+				.flatMap(({ details }) => details);
+			const pasted = `${source}${suggestions.map((line) => `${line}\n`).join("")}`;
+			const read = readNet(pasted);
+			expect(read.ok).toBe(true);
+			const names = read.ok ? read.value.invariants.map(({ name }) => name) : [];
+			expect(new Set(names).size).toBe(names.length);
 		},
 	);
 

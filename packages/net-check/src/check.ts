@@ -43,6 +43,12 @@ export type CheckReport = { readonly passed: boolean; readonly diagnostics: read
 const maxSemiflowRows = 1000;
 
 /**
+ * The most PA305 suggestions in one file. One transition with n inputs and m outputs has n·m minimal semiflows, and
+ * a list that long hides the errors; an agent adds a few lines and checks again, which shows the next ones.
+ */
+const maxSuggestions = 10;
+
+/**
  * Reads a net file, builds its net and proves four facts: the net is bounded, it stops only in a final marking, no
  * transition is dead, and each declared invariant holds. The state space proves them; an invariant that each
  * transition keeps is proved by the incidence matrix instead. It also lists each minimal invariant that the file
@@ -257,23 +263,50 @@ function invariantFinding(
 /**
  * A note for each minimal semiflow that no invariant line declares, with the line that declares it. Every place
  * invariant with weights of 0 or more is a sum of minimal semiflows (Murata 1989), so these lines are the ones to add.
+ * The notes list the semiflows on the fewest places first, then in the order of Farkas' algorithm, at most
+ * `maxSuggestions` of them; one more note counts the others.
  */
 function semiflowFindings(incidence: Incidence, { initial, invariants, sources }: LoweredNet): readonly Finding[] {
 	const verdict = minimalSemiflows(incidence, { maxRows: maxSemiflowRows });
 	if (verdict.status === "unknown") {
 		return [finding("PA305", "note", `cannot list the invariants of the net: ${verdict.reason}`, sources.net)];
 	}
-	return verdict.semiflows
+	const missing = verdict.semiflows
 		.filter((semiflow) => !invariants.some(({ weights }) => proportional(semiflow, weights)))
+		.toSorted((one, other) => one.size - other.size);
+	const names = new Set(invariants.map(({ name }) => name));
+	const notes = missing
+		.slice(0, maxSuggestions)
 		.map((semiflow) =>
 			proved(
 				"PA305",
 				"structural",
 				"an invariant holds that no line declares; the line below declares it",
 				sources.net,
-				[invariantLine(semiflow, initial)],
+				[invariantLine(semiflow, initial, names)],
 			),
 		);
+	return [...notes, ...leftOut(missing.length - notes.length, sources.net)];
+}
+
+function leftOut(count: number, span: Span): readonly Finding[] {
+	const more = count === 1 ? "1 more invariant holds" : `${String(count)} more invariants hold`;
+	const message = `${more} that no line declares; add the lines above and check again to see them`;
+	return count > 0 ? [finding("PA305", "note", message, span)] : [];
+}
+
+/**
+ * The places of the semiflow, as `a + b`, with ` (2)`, ` (3)` and so on until no invariant has the name. It adds the
+ * name to `names`, so a later suggestion does not take it.
+ */
+function freshName(semiflow: Semiflow, names: Set<string>): string {
+	const base = [...semiflow.keys()].join(" + ");
+	let name = base;
+	for (let suffix = 2; names.has(name); suffix += 1) {
+		name = `${base} (${String(suffix)})`;
+	}
+	names.add(name);
+	return name;
 }
 
 /** Whether the declared weights are the semiflow times a number: the same places, in the same ratios. */
@@ -292,9 +325,11 @@ function proportional(semiflow: Semiflow, weights: Readonly<Record<PlaceId, numb
 	);
 }
 
-/** The `invariant` line of a semiflow, with the sum of the initial marking as its constant. */
-function invariantLine(semiflow: Semiflow, initial: Marking): string {
-	const places = [...semiflow.keys()];
+/**
+ * The `invariant` line of a semiflow, with a name that `names` does not hold, which it adds to `names`, and the sum
+ * of the initial marking.
+ */
+function invariantLine(semiflow: Semiflow, initial: Marking, names: Set<string>): string {
 	const terms = [...semiflow].map(([place, weight]) =>
 		weight === 1n ? `(${place})` : `${String(weight)} (${place})`,
 	);
@@ -302,5 +337,5 @@ function invariantLine(semiflow: Semiflow, initial: Marking): string {
 		(sum, [place, weight]) => sum + weight * BigInt(tokensAt(initial, place).length),
 		0n,
 	);
-	return `invariant ${JSON.stringify(places.join(" + "))} ${terms.join(" + ")} = ${String(constant)}`;
+	return `invariant ${JSON.stringify(freshName(semiflow, names))} ${terms.join(" + ")} = ${String(constant)}`;
 }
