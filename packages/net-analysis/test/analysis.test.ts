@@ -481,6 +481,10 @@ describe("structural invariants", () => {
 			structuralInvariant(lockIncidence, initial, { weights: { [mutex.id]: 1, [finished.id]: 2 }, constant: 1 }),
 		).toStrictEqual({ status: "unknown", reason: "transition enter changes the sum by -1" });
 		expect(() => structuralInvariant(lockIncidence, initial, { weights: {}, constant: 0.5 })).toThrow(RangeError);
+		// BigInt takes 2^60 as it is, so only the check of safe integers refuses it.
+		expect(() =>
+			structuralInvariant(lockIncidence, initial, { weights: { [mutex.id]: 2 ** 60 }, constant: 1 }),
+		).toThrow("the weights and the constant of a place invariant must be integers");
 	});
 
 	test("lists the minimal semiflows of the lock net, and gives up past its limit of rows", () => {

@@ -12,7 +12,7 @@ import type { DeclaredInvariant, Diagnostic, LoweredNet, NetSources, Severity, S
 import { formatDiagnostic, readNet } from "@petrus/net-text";
 import { counterexamplePlay } from "@petrus/net-play";
 import type { BindingElement, Marking, PlaceId } from "@petrus/petri-net";
-import { placeId, tokensAt } from "@petrus/petri-net";
+import { tokensAt } from "@petrus/petri-net";
 import { pathLines } from "./counterexample.ts";
 
 /**
@@ -148,8 +148,8 @@ function deadlockFinding(
 	net: string | undefined,
 ): Finding {
 	const span = sources.final ?? sources.net;
-	const verdict = deadlockFreedom(space, (marking) => isFinal(finals, marking));
 	const places = lowered.places.map(({ id }) => id);
+	const verdict = deadlockFreedom(space, (marking) => isFinal(finals, places, marking));
 	switch (verdict.status) {
 		case "proved":
 			return proved("PA302", "state-space", stopsOnlyWhenFinal(finals), span);
@@ -184,16 +184,14 @@ function finalRule(finals: LoweredNet["finals"]): string {
  * A marking is final when, for one alternative, each of its places holds a token and every other place is empty:
  * van der Aalst's proper completion of a workflow net, with a list of places for its one sink place.
  */
-function isFinal(finals: readonly (readonly PlaceId[])[] | undefined, marking: Marking): boolean {
-	return (finals ?? []).some((places) => meets(places, marking));
-}
-
-function meets(places: readonly PlaceId[], marking: Marking): boolean {
-	const marked = Object.entries(marking).filter(([, tokens]) => tokens.length > 0);
-	return (
-		places.every((place) => tokensAt(marking, place).length > 0) &&
-		marked.every(([place]) => places.includes(placeId(place)))
-	);
+function isFinal(
+	finals: readonly (readonly PlaceId[])[] | undefined,
+	places: readonly PlaceId[],
+	marking: Marking,
+): boolean {
+	const meets = (alternative: readonly PlaceId[]): boolean =>
+		places.every((place) => alternative.includes(place) === tokensAt(marking, place).length > 0);
+	return finals?.some(meets) === true;
 }
 
 function deadTransitionFindings(space: StateSpace, sources: NetSources): readonly Finding[] {

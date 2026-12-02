@@ -74,8 +74,9 @@ function reduced(row: Row): Row {
 	return { weights: divide(row.weights), changes: divide(row.changes) };
 }
 
+/** The greatest common divisor of two numbers of 0 or more: the weights of a row and the factors are never below 0. */
 function gcd(one: bigint, other: bigint): bigint {
-	let [a, b] = [one < 0n ? -one : one, other < 0n ? -other : other];
+	let [a, b] = [one, other];
 	while (b !== 0n) {
 		[a, b] = [b, a % b];
 	}
@@ -83,7 +84,7 @@ function gcd(one: bigint, other: bigint): bigint {
 }
 
 function distinct(rows: readonly Row[]): readonly Row[] {
-	return [...new Map(rows.map((row) => [row.weights.join(","), row])).values()];
+	return [...new Map(rows.map((row) => [JSON.stringify(row.weights.map(String)), row])).values()];
 }
 
 /** The rows whose places include the places of no other row: a larger one is a sum of smaller ones. */

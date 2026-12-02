@@ -200,18 +200,19 @@ describe("examples", () => {
 			'f.pnet:15:1: note[PA304]: invariant "waiting + busy + done" holds in every reachable marking (proved structurally: each transition keeps the sum)',
 		]);
 		// A declared invariant with the same places in the same ratios is the same invariant; others are not.
-		const scaled = (weights: string): readonly string[] =>
+		const scaled = (weights: string, net = "(a) -2 * ()-> [t] -> (b)"): readonly string[] =>
 			lines(
-				checkNet(
-					`(a) -2 * ()-> [t] -> (b)\n(c) -> [u]\nmarking initial (a) <- 4 * ()\ninvariant "i" ${weights}\n`,
-					limits,
-				),
+				checkNet(`${net}\n(c) -> [u]\nmarking initial (a) <- 4 * ()\ninvariant "i" ${weights}\n`, limits),
 			).filter((line) => line.startsWith("  invariant"));
 		expect(scaled("2 (a) + 4 (b) = 8")).toStrictEqual([]);
 		expect(scaled("(a) + 2 (b) = 4")).toStrictEqual([]);
 		expect(scaled("(a) + (b) = 4")).toStrictEqual(['  invariant "a + b" (a) + 2 (b) = 4']);
 		expect(scaled("(a) = 4")).toStrictEqual(['  invariant "a + b" (a) + 2 (b) = 4']);
 		expect(scaled("(a) + 2 (b) + (c) = 4")).toStrictEqual(['  invariant "a + b" (a) + 2 (b) = 4']);
+		expect(scaled("(a) + 2 (b) + 0 (c) = 4")).toStrictEqual([]);
+		const doubling = "(a) -> [t] -2 * ()-> (b)";
+		expect(scaled("4 (a) + 2 (b) = 16", doubling)).toStrictEqual([]);
+		expect(scaled("(a) + 2 (b) = 4", doubling)).toStrictEqual(['  invariant "a + b" 2 (a) + (b) = 8']);
 	});
 
 	test("cannot list the invariants of a net that needs more rows than Farkas' algorithm may keep", () => {
