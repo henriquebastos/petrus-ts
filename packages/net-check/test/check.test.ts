@@ -1,8 +1,11 @@
 import { fc, test } from "@fast-check/vitest";
 import { describe, expect } from "vitest";
 import type { CheckReport } from "../src/index.ts";
+import { exploreStateSpace } from "@petrus/net-analysis";
 import { parsePlay, runPlay } from "@petrus/net-play";
 import { readNet } from "@petrus/net-text";
+import type { Marking } from "@petrus/petri-net";
+import { placeId, tokensAt } from "@petrus/petri-net";
 import { checkNet, formatReport, netCheckCommand } from "../src/index.ts";
 
 const limits = { maxStates: 1000 };
@@ -20,7 +23,7 @@ place (done): Process
 ${release}
 marking initial (waiting) <- "p1", "p2"
 marking initial (mutex) <- "lock"
-final (done)
+final (done) + (mutex)
 invariant "one holder" (mutex) + (busy) = 1
 `;
 }
@@ -56,7 +59,7 @@ describe("examples", () => {
 			"  (mutex) holds at most 1",
 			"  (busy) holds at most 1",
 			"  (done) holds at most 2",
-			"f.pnet:13:1: note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold (proved on the state space)",
+			"f.pnet:13:1: note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token and every other place is empty (proved on the state space)",
 			"f.pnet:1:1: note[PA303]: every transition can occur (proved on the state space)",
 			'f.pnet:14:1: note[PA304]: invariant "one holder" holds in every reachable marking (proved structurally: each transition keeps the sum)',
 			"f.pnet:1:1: note[PA305]: an invariant holds that no line declares; the line below declares it (proved structurally: each transition keeps the sum)",
@@ -77,7 +80,11 @@ describe("examples", () => {
 			"  play:",
 			'    fire [stuck] l = "lock"',
 			'    expect (waiting) == "p1", "p2"',
+			"    expect (mutex) empty",
+			"    expect (busy) empty",
+			"    expect (done) empty",
 			"    expect quiescent",
+			"  a final marking holds a token on each place of one final alternative and no token on any other place",
 			"f.pnet:1:1: note[PA303]: every transition can occur (proved on the state space)",
 			'f.pnet:14:1: error[PA304]: invariant "one holder" does not hold: the sum is 0, not 1',
 			"  play:",
@@ -90,13 +97,21 @@ describe("examples", () => {
 
 	test("finds the deadlock of the philosophers who each hold one fork, without a final line", () => {
 		const report = checkNet(philosophers, limits);
-		expect(lines(report).slice(-17, -8)).toStrictEqual([
+		const all = lines(report);
+		const from = all.findIndex((line) => line.includes("PA302"));
+		expect(all.slice(from, all.findIndex((line) => line.includes("PA303")) + 1)).toStrictEqual([
 			"f.pnet:1:1: error[PA302]: the net stops in a marking that is not final",
 			"  play:",
 			"    fire [take_left0]",
 			"    fire [take_left1]",
 			"    expect (left0) == ()",
 			"    expect (left1) == ()",
+			"    expect (think0) empty",
+			"    expect (eat0) empty",
+			"    expect (fork0) empty",
+			"    expect (fork1) empty",
+			"    expect (think1) empty",
+			"    expect (eat1) empty",
 			"    expect quiescent",
 			"  the file has no final line, so each dead marking is a deadlock",
 			"f.pnet:1:1: note[PA303]: every transition can occur (proved on the state space)",
@@ -130,7 +145,7 @@ describe("examples", () => {
 			"f.pnet:1:11: error[PA303]: transition never is dead: no reachable marking enables it",
 		]);
 		expect(lines(dead).filter((line) => line.includes("PA302"))).toStrictEqual([
-			"f.pnet:4:1: note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold (proved on the state space)",
+			"f.pnet:4:1: note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token and every other place is empty (proved on the state space)",
 		]);
 	});
 
@@ -209,9 +224,11 @@ describe("examples", () => {
 		expect(lines(checkNet(fewer.join("\n"), limits)).filter((line) => line.includes("PA305"))).toHaveLength(961);
 	});
 
-	test("a final alternative needs a token on each of its places; a path names each variable of a binding", () => {
+	test("a final alternative needs a token on each of its places and none elsewhere; a path names each variable", () => {
 		const report = checkNet(mutex("// the lock is never given back"), limits);
 		expect(lines(report).filter((line) => line.startsWith("    fire"))).toStrictEqual([
+			'    fire [enter] p = "p1", l = "lock"',
+			'    fire [leave] p = "p1"',
 			'    fire [enter] p = "p1", l = "lock"',
 			'    fire [leave] p = "p1"',
 		]);
@@ -222,7 +239,24 @@ describe("examples", () => {
 		expect(lines(partial).filter((line) => line.includes("PA302") || line.startsWith("    expect"))).toStrictEqual([
 			"f.pnet:4:1: error[PA302]: the net stops in a marking that is not final",
 			"    expect (a) == ()",
+			"    expect (on) empty",
+			"    expect (b) empty",
 			"    expect quiescent",
+		]);
+		// The trial's case: a token left on a place outside the alternative is no longer final.
+		const leftover = (final: string): readonly string[] =>
+			lines(checkNet(`(on) -> [go] -> (a)\n[go] -> (left)\nmarking initial (on) <- ()\n${final}\n`, limits)).filter(
+				(line) => line.includes("PA302") || line.startsWith("    expect"),
+			);
+		expect(leftover("final (a)")).toStrictEqual([
+			"f.pnet:4:1: error[PA302]: the net stops in a marking that is not final",
+			"    expect (a) == ()",
+			"    expect (left) == ()",
+			"    expect (on) empty",
+			"    expect quiescent",
+		]);
+		expect(leftover("final (left), (a) + (left)")).toStrictEqual([
+			"f.pnet:4:1: note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token and every other place is empty (proved on the state space)",
 		]);
 		const ticking = checkNet("(on) -> [tick] -> (on)\nmarking initial (on) <- ()\n", limits);
 		expect(lines(ticking).filter((line) => line.includes("PA302"))).toStrictEqual([
@@ -232,6 +266,7 @@ describe("examples", () => {
 		expect(lines(twice).filter((line) => line.startsWith("    "))).toStrictEqual([
 			"    fire [t]",
 			"    expect (p) == 2 * ()",
+			"    expect (go) empty",
 			"    expect quiescent",
 		]);
 	});
@@ -244,7 +279,7 @@ describe("examples", () => {
 		expect(play[0]).toBe('net "mutex.pnet"');
 		const net = readNet(source);
 		const parsed = parsePlay(`${play.join("\n")}\n`);
-		expect(net.ok && runPlay(parsed.document, net.value)).toStrictEqual({ passed: true, played: 3, diagnostics: [] });
+		expect(net.ok && runPlay(parsed.document, net.value)).toStrictEqual({ passed: true, played: 6, diagnostics: [] });
 	});
 
 	test("checks a net whose guards and output expressions are CEL, and finds the transition a guard kills", () => {
@@ -264,7 +299,7 @@ describe("examples", () => {
 		].join("\n");
 		expect(lines(checkNet(counter, limits)).filter((line) => !line.startsWith("  "))).toStrictEqual([
 			"f.pnet:1:1: note[PA301]: the net is bounded (proved on the state space)",
-			"f.pnet:11:1: note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold (proved on the state space)",
+			"f.pnet:11:1: note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token and every other place is empty (proved on the state space)",
 			"f.pnet:8:15: error[PA303]: transition skip is dead: no reachable marking enables it",
 			'f.pnet:12:1: note[PA304]: invariant "one counter" holds in every reachable marking (proved structurally: each transition keeps the sum)',
 		]);
@@ -388,7 +423,73 @@ const editedNetArbitrary = fc
 		return edit === null ? text : `${text.slice(0, offset)}${edit[1]}${text.slice(offset + 1)}`;
 	});
 
+const finalPlaces = ["p0", "p1", "p2", "p3"];
+
+type FinalNet = {
+	readonly transitions: readonly { readonly pre: readonly number[]; readonly post: readonly number[] }[];
+	readonly initial: readonly number[];
+	readonly finals: readonly (readonly string[])[] | null;
+};
+
+const countsArbitrary = fc.array(fc.integer({ min: 0, max: 2 }), { minLength: 4, maxLength: 4 });
+
+const sum = (counts: readonly number[]): number => counts.reduce((total, count) => total + count, 0);
+
+/**
+ * A place/transition net whose transitions each take at least one token and give no more than they take, so its
+ * state space is finite, with final alternatives of its places, or no final line.
+ */
+const finalNetArbitrary: fc.Arbitrary<FinalNet> = fc.record({
+	transitions: fc.array(
+		fc
+			.record({ pre: countsArbitrary, post: countsArbitrary })
+			.filter(({ pre, post }) => sum(pre) > 0 && sum(post) <= sum(pre)),
+		{ minLength: 1, maxLength: 3 },
+	),
+	initial: countsArbitrary,
+	finals: fc.option(fc.array(fc.subarray(finalPlaces, { minLength: 1 }), { minLength: 1, maxLength: 2 })),
+});
+
+/** One line for each count above 0. */
+function countLines(counts: readonly number[], line: (place: string, count: string) => string): readonly string[] {
+	return counts.flatMap((count, place) => (count > 0 ? [line(`p${String(place)}`, String(count))] : []));
+}
+
+function finalNetText({ transitions, initial, finals }: FinalNet): string {
+	const alternatives = (finals ?? []).map((alternative) => alternative.map((place) => `(${place})`).join(" + "));
+	return [
+		...finalPlaces.map((place) => `place (${place}): UNIT`),
+		...transitions.flatMap(({ pre, post }, index) => [
+			...countLines(pre, (place, count) => `(${place}) -${count} * ()-> [t${String(index)}]`),
+			...countLines(post, (place, count) => `[t${String(index)}] -${count} * ()-> (${place})`),
+		]),
+		...countLines(initial, (place, count) => `marking initial (${place}) <- ${count} * ()`),
+		...(finals === null ? [] : [`final ${alternatives.join(", ")}`]),
+	].join("\n");
+}
+
+/** Whether a dead marking of the net is not final, by the definition: no alternative has exactly its places marked. */
+function stopsOutsideFinal(model: FinalNet, source: string): boolean {
+	const read = readNet(source);
+	const space = read.ok ? exploreStateSpace(read.value.net, read.value.initial, { maxStates: 10_000 }) : undefined;
+	expect(space?.complete).toBe(true);
+	const final = (marking: Marking): boolean =>
+		(model.finals ?? []).some((alternative) =>
+			finalPlaces.every((place) => alternative.includes(place) === tokensAt(marking, placeId(place)).length > 0),
+		);
+	return (space?.markings ?? []).some((marking, state) => space?.successors[state]?.length === 0 && !final(marking));
+}
+
 describe("properties", () => {
+	test.prop([finalNetArbitrary])(
+		"the net stops only in a final marking exactly when each dead marking has one alternative's places marked and the others empty",
+		(model) => {
+			const source = finalNetText(model);
+			const finding = checkNet(source, { maxStates: 10_000 }).diagnostics.find(({ code }) => code === "PA302");
+			expect(finding?.severity).toBe(stopsOutsideFinal(model, source) ? "error" : "note");
+		},
+	);
+
 	test.prop([editedNetArbitrary, fc.integer({ min: 1, max: 50 })])(
 		"a file that reads gets one finding for each check and each invariant, each at a span of the file",
 		(source, maxStates) => {

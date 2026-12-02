@@ -1,7 +1,7 @@
 import type { Name } from "@petrus/net-text";
 import { printTerms, tokenText } from "@petrus/net-text";
-import type { BindingElement, Marking, Token } from "@petrus/petri-net";
-import { tokenKey } from "@petrus/petri-net";
+import type { BindingElement, Marking, PlaceId, Token } from "@petrus/petri-net";
+import { tokenKey, tokensAt } from "@petrus/petri-net";
 import type { Condition, PlayDocument, PlayStatement } from "./document.ts";
 import { elementText } from "./run.ts";
 
@@ -54,19 +54,26 @@ export type Counterexample = {
 	readonly marking: Marking;
 	/** Whether the play ends with `expect quiescent`: the path reaches a dead marking. */
 	readonly quiescent: boolean;
+	/**
+	 * Places for which the play expects `empty` when they hold no token at the end. Whether a dead marking is final
+	 * depends on its empty places, so a play to a deadlock lists every place of the net; other plays list none.
+	 */
+	readonly empty: readonly PlaceId[];
 };
 
 /**
- * The lines of a play that replays a counterexample: a `net` line, a `fire` step for each binding element, and an
- * `expect` step for each place that holds tokens at the end. A play next to the net file passes with net-play.
+ * The lines of a play that replays a counterexample: a `net` line, a `fire` step for each binding element, an
+ * `expect` step for each place that holds tokens at the end, and one for each place of `empty` that holds none. A
+ * play next to the net file passes with net-play.
  */
-export function counterexamplePlay({ net, path, marking, quiescent }: Counterexample): readonly string[] {
+export function counterexamplePlay({ net, path, marking, quiescent, empty }: Counterexample): readonly string[] {
 	return [
 		...(net === undefined ? [] : [`net ${JSON.stringify(net)}`]),
 		...path.map((element) => `fire ${elementText(element)}`),
 		...Object.entries(marking)
 			.filter(([, tokens]) => tokens.length > 0)
 			.map(([place, tokens]) => `expect (${place}) == ${multisetText(tokens)}`),
+		...empty.filter((place) => tokensAt(marking, place).length === 0).map((place) => `expect (${place}) empty`),
 		...(quiescent ? ["expect quiescent"] : []),
 	];
 }

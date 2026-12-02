@@ -23,7 +23,7 @@ place (done): Process
 [leave] -"lock"-> (mutex)
 marking initial (waiting) <- "p1", "p2"
 marking initial (mutex) <- "lock"
-final (done)
+final (done) + (mutex)
 invariant "one holder" (mutex) + (busy) = 1
 ```
 
@@ -43,7 +43,8 @@ invariant "one holder" (mutex) + (busy) = 1
 - A term of an output arc may be a CEL expression in backticks: ``-`n + 1`->``. It computes one token from the
   variables of the transition. A line ``guard [t] `n < 3` `` gives a transition a guard, also in CEL.
 - `marking initial (p) <- terms` adds tokens to the initial marking.
-- `final (a) + (b), (c)` lists final markings: one alternative is met when each of its places holds a token.
+- `final (a) + (b), (c)` lists final markings: one alternative is met when each of its places holds a token and
+  every other place is empty, as in van der Aalst's proper completion.
 - `invariant "name" (a) + 2 (b) - (c) = N` claims that the weighted token count is `N` in every reachable marking.
 
 ## 2 Expressions

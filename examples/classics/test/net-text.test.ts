@@ -24,7 +24,7 @@ describe("the classical nets as text", () => {
 		expect(report.diagnostics.map(({ severity, code, message }) => `${severity}[${code}]: ${message}`)).toStrictEqual(
 			[
 				"note[PA301]: the net is bounded (proved on the state space)",
-				"note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold (proved on the state space)",
+				"note[PA302]: the net stops only in a final marking: one where each place of a final alternative holds a token and every other place is empty (proved on the state space)",
 				"note[PA303]: every transition can occur (proved on the state space)",
 				'note[PA304]: invariant "one holder" holds in every reachable marking (proved structurally: each transition keeps the sum)',
 				'note[PA304]: invariant "each process in one stage" holds in every reachable marking (proved structurally: each transition keeps the sum)',
@@ -43,6 +43,34 @@ describe("the classical nets as text", () => {
 			"note[PA303]",
 			"note[PA304]",
 		]);
+	});
+
+	test("an order net without auto_approve leaves the small order in (received), which is not final, and plays it", () => {
+		// The trial's case: before `final` was exact, a token left in (received) still counted as final.
+		const nets = join(import.meta.dirname, "..", "nets");
+		const stuck = readFileSync(join(nets, "order.pnet"), "utf8")
+			.split("\n")
+			.filter((line) => !line.includes("auto_approve"))
+			.join("\n");
+		const report = checkNet(stuck, { maxStates: 10_000, netFile: "order.pnet" });
+		const deadlock = report.diagnostics.find(({ code }) => code === "PA302");
+		expect(report.passed).toBe(false);
+		expect(deadlock?.severity).toBe("error");
+		const play = (deadlock?.details ?? []).filter((line) => line.startsWith("  ")).map((line) => line.slice(2));
+		expect(play.filter((line) => line.startsWith("expect"))).toStrictEqual([
+			'expect (received) == {"id": 1, "amount": 50}',
+			'expect (shipped) == {"id": 2, "total": 510}',
+			"expect (in_review) empty",
+			"expect (approved) empty",
+			"expect quiescent",
+		]);
+		const files = new Map([
+			[join(nets, "stuck.play"), `${play.join("\n")}\n`],
+			[join(nets, "order.pnet"), stuck],
+		]);
+		expect(netPlayCommand([join(nets, "stuck.play")], (file) => files.get(file)).stdout).toBe(
+			`${join(nets, "stuck.play")}: passed (8 steps played)\n`,
+		);
 	});
 
 	test("plays the scenario of nets/order.play, which fires and expects record tokens", () => {

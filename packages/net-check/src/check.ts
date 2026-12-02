@@ -12,7 +12,7 @@ import type { DeclaredInvariant, Diagnostic, LoweredNet, NetSources, Severity, S
 import { formatDiagnostic, readNet } from "@petrus/net-text";
 import { counterexamplePlay } from "@petrus/net-play";
 import type { BindingElement, Marking, PlaceId } from "@petrus/petri-net";
-import { tokensAt } from "@petrus/petri-net";
+import { placeId, tokensAt } from "@petrus/petri-net";
 import { pathLines } from "./counterexample.ts";
 
 /**
@@ -133,27 +133,30 @@ function boundLines(bounds: Readonly<Record<PlaceId, number>>): readonly string[
 
 /**
  * A counterexample as a play: indented lines that an agent can paste into a `.play` file next to the net, and run
- * with `pnpm net-play`. It fires the path and expects the tokens of each place that holds any.
+ * with `pnpm net-play`. It fires the path and expects the tokens of each place that holds any. A play to a dead
+ * marking also expects each other place to be empty, as a final marking must leave them empty.
  */
-function playLines(
-	net: string | undefined,
-	path: readonly BindingElement[],
-	marking: Marking,
-	quiescent: boolean,
-): readonly string[] {
-	return ["play:", ...counterexamplePlay({ net, path, marking, quiescent }).map((line) => `  ${line}`)];
+function playLines(net: string | undefined, path: readonly BindingElement[], end: PlayEnd): readonly string[] {
+	return ["play:", ...counterexamplePlay({ net, path, ...end }).map((line) => `  ${line}`)];
 }
 
-function deadlockFinding(space: StateSpace, { finals, sources }: LoweredNet, net: string | undefined): Finding {
+type PlayEnd = { readonly marking: Marking; readonly quiescent: boolean; readonly empty: readonly PlaceId[] };
+
+function deadlockFinding(
+	space: StateSpace,
+	{ finals, sources, net: lowered }: LoweredNet,
+	net: string | undefined,
+): Finding {
 	const span = sources.final ?? sources.net;
 	const verdict = deadlockFreedom(space, (marking) => isFinal(finals, marking));
+	const places = lowered.places.map(({ id }) => id);
 	switch (verdict.status) {
 		case "proved":
 			return proved("PA302", "state-space", stopsOnlyWhenFinal(finals), span);
 		case "refuted":
 			return finding("PA302", "error", "the net stops in a marking that is not final", span, [
-				...playLines(net, verdict.path, verdict.marking, true),
-				...noFinalLine(finals),
+				...playLines(net, verdict.path, { marking: verdict.marking, quiescent: true, empty: places }),
+				finalRule(finals),
 			]);
 		case "unknown":
 			return finding(
@@ -168,16 +171,29 @@ function deadlockFinding(space: StateSpace, { finals, sources }: LoweredNet, net
 function stopsOnlyWhenFinal(finals: LoweredNet["finals"]): string {
 	return finals === undefined
 		? "the net never stops: every reachable marking enables a transition"
-		: "the net stops only in a final marking: one where each place of a final alternative holds a token, whatever the other places hold";
+		: "the net stops only in a final marking: one where each place of a final alternative holds a token and every other place is empty";
 }
 
-function noFinalLine(finals: LoweredNet["finals"]): readonly string[] {
-	return finals === undefined ? ["the file has no final line, so each dead marking is a deadlock"] : [];
+function finalRule(finals: LoweredNet["finals"]): string {
+	return finals === undefined
+		? "the file has no final line, so each dead marking is a deadlock"
+		: "a final marking holds a token on each place of one final alternative and no token on any other place";
 }
 
-/** A marking is final when, for one alternative, each of its places holds a token. */
+/**
+ * A marking is final when, for one alternative, each of its places holds a token and every other place is empty:
+ * van der Aalst's proper completion of a workflow net, with a list of places for its one sink place.
+ */
 function isFinal(finals: readonly (readonly PlaceId[])[] | undefined, marking: Marking): boolean {
-	return (finals ?? []).some((places) => places.every((place) => tokensAt(marking, place).length > 0));
+	return (finals ?? []).some((places) => meets(places, marking));
+}
+
+function meets(places: readonly PlaceId[], marking: Marking): boolean {
+	const marked = Object.entries(marking).filter(([, tokens]) => tokens.length > 0);
+	return (
+		places.every((place) => tokensAt(marking, place).length > 0) &&
+		marked.every(([place]) => places.includes(placeId(place)))
+	);
 }
 
 function deadTransitionFindings(space: StateSpace, sources: NetSources): readonly Finding[] {
@@ -227,7 +243,7 @@ function invariantFinding(
 				"error",
 				`invariant ${name} does not hold: the sum is ${String(verdict.sum)}, not ${String(verdict.expected)}`,
 				invariant.span,
-				playLines(net, verdict.path, verdict.marking, false),
+				playLines(net, verdict.path, { marking: verdict.marking, quiescent: false, empty: [] }),
 			);
 		case "unknown":
 			return finding(

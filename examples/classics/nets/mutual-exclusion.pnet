@@ -17,6 +17,6 @@ place (finished): Process
 marking initial (waiting) <- "p1", "p2", "p3"
 marking initial (mutex) <- "lock"
 
-final (finished)
+final (finished) + (mutex)
 invariant "one holder" (mutex) + (critical_busy) = 1
 invariant "each process in one stage" (waiting) + (critical_busy) + (finished) = 3

@@ -22,7 +22,11 @@ bad.pnet:13:1: error[PA302]: the net stops in a marking that is not final
     net "bad.pnet"
     fire [stuck] l = "lock"
     expect (waiting) == "p1", "p2"
+    expect (mutex) empty
+    expect (busy) empty
+    expect (done) empty
     expect quiescent
+  a final marking holds a token on each place of one final alternative and no token on any other place
 bad.pnet: failed (errors: 2, warnings: 0, notes: 3)
 ```
 
@@ -53,7 +57,8 @@ ratios, with the sum of the initial marking as its constant. When Farkas' algori
 PA305 note says that it cannot list them; it is a note, as a larger `--max-states` does not help.
 
 A `path` line is a binding element: `[transition] variable = token`. A play is the lines of a `.play` file of
-`packages/net-play/README.md`: it fires the path and expects the tokens of each place that holds any. An agent pastes it into a file
+`packages/net-play/README.md`: it fires the path and expects the tokens of each place that holds any. A play to
+a dead marking also expects each other place to be empty, as a final marking needs. An agent pastes it into a file
 next to the net, and `pnpm net-play` replays it. Paths to a deadlock and to a broken invariant are shortest ones
 (`packages/net-analysis/README.md`).
 
@@ -75,6 +80,11 @@ Paths are relative to this package.
   one note says so. Tests: `test/check.test.ts`
   "lists each minimal invariant that the file does not declare as a line to paste, which then proves it" and
   "cannot list the invariants of a net that needs more rows than Farkas' algorithm may keep".
+- A dead marking is final exactly when one alternative has each of its places marked and every other place empty.
+  Tests: `test/check.test.ts` "the net stops only in a final marking exactly when each dead marking has one
+  alternative's places marked and the others empty" and "a final alternative needs a token on each of its places
+  and none elsewhere; a path names each variable", and `examples/classics/test/net-text.test.ts` "an order net
+  without auto_approve leaves the small order in (received), which is not final, and plays it".
 - The play of a counterexample passes with net-play. Test: `test/check.test.ts`
   "the play of a counterexample names the net file and passes with net-play".
 - A file that reads gets one finding for each check and each invariant; a file that does not gets only its text
@@ -93,7 +103,8 @@ Paths are relative to this package.
   a subset of those markings. So a proof of PA301, PA302 or PA304 holds for it, as these are claims about every
   reachable marking, and a PA303 refutation holds for it too. A PA303 proof may not: a policy can always choose
   another transition. A refutation of PA301, PA302 or PA304 may need an order that the policy never chooses.
-- A marking is final when each place of one `final` alternative holds a token; the other places may hold tokens
-  too. This is weaker than van der Aalst's proper completion, and the PA302 note says so.
+- A marking is final when each place of one `final` alternative holds a token and every other place is empty:
+  van der Aalst's proper completion, with a list of places for the sink place. A resource that stays at the end,
+  such as a lock, is a place of the alternative: `final (done) + (mutex)`.
 - A handler transition is analysed as written in the file: the start, the busy place and the end. The outside work
   that a handler does is not in the net.

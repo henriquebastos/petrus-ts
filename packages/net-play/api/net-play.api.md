@@ -10,6 +10,7 @@ import type { Literal } from '@petrus/net-text';
 import type { LoweredNet } from '@petrus/net-text';
 import type { Marking } from '@petrus/petri-net';
 import type { Name } from '@petrus/net-text';
+import type { PlaceId } from '@petrus/petri-net';
 import type { Span } from '@petrus/net-text';
 import type { Term } from '@petrus/net-text';
 
@@ -47,6 +48,7 @@ export type Counterexample = {
     readonly path: readonly BindingElement[];
     readonly marking: Marking;
     readonly quiescent: boolean;
+    readonly empty: readonly PlaceId[];
 };
 
 // @public

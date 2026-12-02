@@ -48,8 +48,9 @@ bad.play: failed (0 steps played)
 `parsePlay(text)` gives a document and the syntax errors. `runPlay(document, lowered)` plays it on a `LoweredNet`
 of net-text and gives a `PlayReport`. `netPlayCommand(args, read)` is the command: it reads each play and its
 net. `printPlay(document)` writes a document back as text.
-`counterexamplePlay({ net, path, marking, quiescent })` gives the lines of a play that replays a path and expects
-the tokens of each place that holds any; net-check writes each deadlock and broken invariant with it.
+`counterexamplePlay({ net, path, marking, quiescent, empty })` gives the lines of a play that replays a path and
+expects the tokens of each place that holds any, and `empty` for each place of `empty` that holds none; net-check
+writes each deadlock and broken invariant with it.
 
 ## 3 Diagnostics
 
@@ -85,6 +86,8 @@ Paths are relative to this package.
   `test/play.test.ts` "the play of any walk of the net passes, and printing and parsing it gives the same play".
   Every kind of statement prints as it parses. Test: `test/play.test.ts`
   "printing a play gives its text, and each statement parses to what it says".
+- A counterexample play expects `empty` for each place it is given that holds no token. Test: `test/play.test.ts`
+  "a counterexample play expects each place it is given that holds no token to be empty".
 - A play is checked against the net before it runs. Test: `test/play.test.ts`
   "finds every name and token of the play in the net before it plays a step".
   A record token is found with any order of keys, and a wrong one names its field. Test: `test/play.test.ts`

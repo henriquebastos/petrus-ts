@@ -244,11 +244,22 @@ expect quiescent
 describe("counterexamples", () => {
 	test("a counterexample play counts equal tokens and leaves out a place whose list of tokens is empty", () => {
 		const marking = { [placeId("p")]: [], [placeId("q")]: ["a", "b", "a"] };
-		expect(counterexamplePlay({ net: undefined, path: [], marking, quiescent: false })).toStrictEqual([
+		expect(counterexamplePlay({ net: undefined, path: [], marking, quiescent: false, empty: [] })).toStrictEqual([
 			'expect (q) == 2 * "a", "b"',
 		]);
-		expect(counterexamplePlay({ net: "n.pnet", path: [], marking: {}, quiescent: true })).toStrictEqual([
+		expect(counterexamplePlay({ net: "n.pnet", path: [], marking: {}, quiescent: true, empty: [] })).toStrictEqual([
 			'net "n.pnet"',
+			"expect quiescent",
+		]);
+	});
+
+	test("a counterexample play expects each place it is given that holds no token to be empty", () => {
+		const marking = { [placeId("p")]: [], [placeId("q")]: ["a"] };
+		const empty = ["p", "q", "r"].map(placeId);
+		expect(counterexamplePlay({ net: undefined, path: [], marking, quiescent: true, empty })).toStrictEqual([
+			'expect (q) == "a"',
+			"expect (p) empty",
+			"expect (r) empty",
 			"expect quiescent",
 		]);
 	});
@@ -355,7 +366,9 @@ describe("properties", () => {
 		(choices, withNet) => {
 			const { path, marking } = walk(choices);
 			const quiescent = enabledElements(net.net, marking).length === 0;
-			const text = `${counterexamplePlay({ net: withNet ? "mutex.pnet" : undefined, path, marking, quiescent }).join("\n")}\n`;
+			const empty = quiescent ? net.net.places.map(({ id }) => id) : [];
+			const play = counterexamplePlay({ net: withNet ? "mutex.pnet" : undefined, path, marking, quiescent, empty });
+			const text = `${play.join("\n")}\n`;
 			const { document, diagnostics } = parsePlay(text);
 			expect(diagnostics).toStrictEqual([]);
 			expect(printPlay(document)).toBe(text);
