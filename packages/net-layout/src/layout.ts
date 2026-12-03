@@ -228,12 +228,27 @@ function inscriptionPoints(
 }
 
 /**
+ * Throws for the first arc that names a node which is not in the graph, at its source and then at its target.
+ * ELK would reject such a graph too, with its own `JsonImportException` that names the node and not the arc.
+ */
+function checkArcEnds(graph: NetGraph): void {
+	const nodeIds = new Set(graph.nodes.map(({ id }) => id));
+	for (const { id, source, target } of graph.arcs) {
+		const missing = [source, target].find((node) => !nodeIds.has(node));
+		if (missing !== undefined)
+			throw new Error(`The arc "${id}" names the node "${missing}", which is not in the graph`);
+	}
+}
+
+/**
  * Lays a net out from left to right. ELK's layered algorithm places every node and routes every arc, whatever
  * the graph: branches, cycles, parallel arcs, components that are not connected. This package then places each
  * arc's inscription on or beside its route. In the result `positions` are top-left corners of the shapes and
  * `inscriptionPoints` are centres of the inscriptions: every arc has a route of two points or more and such a point.
+ * It rejects, before ELK runs, when an arc names a node that is not in the graph.
  */
 export async function layoutNet(graph: NetGraph): Promise<NetLayout> {
+	checkArcEnds(graph);
 	// The bundle is CommonJS, so its default import is the whole of `module.exports` and TypeScript types it as
 	// the module: the constructor is its `default`. The bundle sets that property on the class it exports.
 	const elk = new ELK.default();

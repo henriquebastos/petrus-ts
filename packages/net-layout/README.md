@@ -4,6 +4,9 @@
 It uses ELK's layered algorithm with a fixed seed. It handles cycles, parallel arcs, and disconnected nodes.
 The graph stays unchanged. This package has no React or runtime dependency.
 
+An arc must join two nodes of the graph. When an arc names a node that is not in the graph, `layoutNet` rejects
+before ELK runs, with an error that names the arc and the node.
+
 Every arc gets a route of two points or more and a position for its inscription. ELK gives a section to every
 arc of the shapes that the tests try: two arcs that join a pair of nodes, either way, an arc from a node to
 itself, an arc between two nodes that would share a layer, which ELK moves apart, and a net with a node that
@@ -32,5 +35,6 @@ Tests: `test/layout.test.ts` "lays out arbitrary names, cycles, parallel arcs, a
 "two parallel arcs between the same pair of nodes get a route and an inscription point each",
 "an arc between two nodes that share a layer without it moves its target a layer on and gets a route",
 "a net with a node that no arc touches gets a route and an inscription point for each arc",
-"every arc of an arbitrary graph, with arcs from a node to itself, gets a route and an inscription point" and
+"every arc of an arbitrary graph, with arcs from a node to itself, gets a route and an inscription point",
+"an arc that names a node not in the graph rejects with an error that names the arc and the node" and
 "an arc for which ELK gives no section is a bug of the layout, and the error names the arc".

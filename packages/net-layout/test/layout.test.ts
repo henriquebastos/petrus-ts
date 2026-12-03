@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import fc from "fast-check";
-import type { NetGraph } from "@petrus/net-view-model";
+import type { NetGraph, ViewArc } from "@petrus/net-view-model";
 import { layoutNet } from "../src/index.ts";
 import { routeOf } from "../src/layout.ts";
 
@@ -247,6 +247,18 @@ test("every arc of an arbitrary graph, with arcs from a node to itself, gets a r
 			expect(await arcsNotLaidOut(graph)).toStrictEqual([]);
 		}),
 		{ numRuns: 50 },
+	);
+});
+
+test("an arc that names a node not in the graph rejects with an error that names the arc and the node", async () => {
+	const p = { id: "p", name: "p", kind: "place" as const, detail: "" };
+	const t = { id: "t", name: "t", kind: "transition" as const, detail: "" };
+	const arc = (id: string, source: string, target: string): ViewArc => ({ id, source, target, label: "" });
+	await expect(layoutNet({ nodes: [p, t], arcs: [arc("a1", "p", "t"), arc("a2", "t", "ghost")] })).rejects.toThrow(
+		new Error('The arc "a2" names the node "ghost", which is not in the graph'),
+	);
+	await expect(layoutNet({ nodes: [p, t], arcs: [arc("a1", "ghost", "t")] })).rejects.toThrow(
+		new Error('The arc "a1" names the node "ghost", which is not in the graph'),
 	);
 });
 
