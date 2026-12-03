@@ -9,6 +9,7 @@
 		"packages/net-check/src/**/*.ts",
 		"packages/runtime/src/**/*.ts"
 	],
+	"concurrency": 3,
 	"testRunner": "vitest",
 	"vitest": { "configFile": "vitest.mutation.config.ts" },
 	"checkers": ["typescript"],

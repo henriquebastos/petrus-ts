@@ -72,8 +72,10 @@ so the audit skips those parts.
 
 `pnpm periodic` runs StrykerJS on the `src` of `packages/petri-net`, `packages/net-analysis`, `packages/net-text`,
 `packages/net-play`, `packages/net-check` and `packages/runtime`. It fails below a mutation score of 100: each surviving mutant needs a test, or a reasoned Stryker disable comment when it is equivalent.
+It runs 3 workers (`concurrency` in `stryker.config.json`): with Stryker's default of one less than the cores, each
+worker with its own Vitest pool, the load passed 50 on 11 cores and tests timed out before their assertions failed.
 It keeps an incremental file in `reports/mutation/`, which git ignores. A full run, as on a fresh clone and its
-first push, takes about 30 to 50 minutes; a later run tests only the mutants that a change affects, in about a minute.
+first push, takes about 30 minutes on 11 cores; a later run tests only the mutants that a change affects, in about a minute.
 In an orb, `.agents/setup` keeps that file current in the project snapshot, 10 minutes of Stryker per setup at most.
 
 `pnpm install` installs the Husky hooks in `.husky/`. `pre-commit` runs `pnpm feedback`. `pre-push` runs

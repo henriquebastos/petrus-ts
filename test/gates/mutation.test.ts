@@ -47,6 +47,11 @@ test("Stryker reports the untested boundary Survived, the untested function NoCo
 	expect(outcomes).toStrictEqual(readJson(join(repoRoot, "fixtures", "mutation", "expected.json"), arr(str())));
 });
 
+test("Stryker runs at most 3 workers, because more of them, each with its own Vitest pool, overload the machine and turn assertion kills into test timeouts", () => {
+	const config = readJson(join(repoRoot, "stryker.config.json"), obj({ concurrency: num() }, { open: true }));
+	expect(config.concurrency).toBeLessThanOrEqual(3);
+});
+
 test("the pre-push hook skips mutation testing only for commits that change no package, Stryker, Vitest, TypeScript or dependency file", () => {
 	const outside = ["README.md", "examples/pr-review/src/host.ts", "test/gates/docs.test.ts", "scripts/check-docs.ts"];
 	expect(mutationInputsChanged(outside)).toBe(false);
