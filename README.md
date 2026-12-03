@@ -86,7 +86,7 @@ no package and no Stryker, Vitest, TypeScript or dependency file (`scripts/mutat
 
 `tsc` is TypeScript 7 (package `@typescript/native`). The `typescript` package is an alias of TypeScript 6
 (`@typescript/typescript6`), because typescript-eslint, dependency-cruiser and the Stryker TypeScript checker need
-the compiler API, which TypeScript 7.0 does not have. api-extractor bundles TypeScript 5.9 and warns about it.
+the compiler API, which TypeScript 7.0 does not have. api-extractor 7.60 bundles its own TypeScript 6.
 Remove the alias when those tools support TypeScript 7.1.
 
 ## Documents
