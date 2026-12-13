@@ -30,7 +30,8 @@ except that a transition that occurred is not dead, whatever the search did not 
 invariants are safe integers, and each sum is a `bigint`, so it is exact however large it gets.
 
 The **incidence matrix** C gives, for each transition, the number of tokens that one occurrence adds to each place,
-less the tokens it takes; each token counts as 1. When the weights w of an invariant give w·C = 0, every occurrence
+less the tokens it takes. Each token counts as 1. Read and inhibitor arcs change no counts.
+When the weights w of an invariant give w·C = 0, every occurrence
 keeps the sum, so `structuralInvariant` proves it for every reachable marking without a state space, even of an
 unbounded net. When w·C ≠ 0 it decides nothing, because the transition that changes the sum may be dead. A
 **P-semiflow** is a w ≥ 0 with w·C = 0; a minimal one has no other semiflow on a part of its places, and every
@@ -47,6 +48,8 @@ Paths are relative to this package.
 
 - The search finds exactly the reachable markings, for generated place/transition nets, against an independent
   model of count vectors. Test: `test/analysis.test.ts` "finds exactly the reachable markings that the model finds".
+- A read alone adds no state. Test: `test/analysis.test.ts`
+  "a read without a token change loops back to the initial state".
 - Every edge is a firing, and the path to every state replays to its marking.
   Test: `test/analysis.test.ts` "every edge is a firing, and the path to every state replays to its marking".
 - Steps reach no marking that the search does not find: a step's elements fire one by one, in firing order
@@ -55,12 +58,13 @@ Paths are relative to this package.
   selection policy, and so does a `noDeadTransitions` refutation. A `noDeadTransitions` proof may not, because a
   policy can always choose another transition. The other refutations may need an order that a policy never chooses. Test: `test/analysis.test.ts`
   "every marking that steps of any policy reach is a state, so step semantics reach nothing more".
-- `boundedness` proves the bounds that the model gives. Its refutation is sound: firing in `petri-net` is monotone,
-  because a guard and an arc expression read only the binding and no arc tests for absence. So when a path leads
-  from a marking M to a marking M' that holds every token of M and more, the same path fires again from M' and adds
-  the same tokens (Karp and Miller). M is an ancestor of M' in the search tree.
-  Test: `test/analysis.test.ts`
-  "proves the model's bounds, and an unbounded verdict pumps: the pump fires again and adds tokens".
+- `boundedness` proves the model's bounds. For a refutation, it looks for a path from M to M' in the search tree.
+  M' must hold every token of M and more (Karp and Miller). Extra tokens preserve input and read tests.
+  An inhibitor on the path must not test any extra token on its place. Then the path fires again from M'
+  and adds the same tokens. Tests: `test/analysis.test.ts`
+  "proves the model's bounds, and an unbounded verdict pumps: the pump fires again and adds tokens",
+  "takes no pump whose added tokens an inhibitor arc of the pump tests" and
+  "a pump may add another key on the tested place, even if the prefix tests the added key".
 - `boundedness` compares tokens, not only counts: a marking with more tokens that does not hold every token of an
   ancestor is no pump. Test: `test/analysis.test.ts`
   "cannot decide tokens that grow in value: a larger marking that does not hold the tokens of an ancestor is no pump".
@@ -93,10 +97,9 @@ Paths are relative to this package.
   places get tokens from outside, so its end transitions look dead. Analyse the net before the expansion.
 - Guards and arc expressions must ignore the order of object keys (`tokenKey`), because a state stands for every
   order.
-- The cost is the number of states times the cost of `enabledElements`. A net whose colour sets are infinite, such
-  as a counter, has an infinite state space; `boundedness` refutes it only when one marking covers an ancestor.
-  Otherwise the checks are `unknown`.
-- `boundedness` compares each state with its ancestors, so it costs the number of states times the depth.
+- The search costs the number of states times the cost of `enabledElements`. On an incomplete search,
+  `boundedness` compares each state with its ancestors and checks each candidate path's inhibitors.
+  Without a pump the result is `unknown`.
 - An output token outside its place's colour set is a bug in the net: the search throws the `TypeError` of `fire`.
 - A structural proof is as sound as the incidence matrix: each occurrence of a transition must move exactly the
   counts of its column, whatever the binding, and `changes` must hold every transition of the net, as a missing one

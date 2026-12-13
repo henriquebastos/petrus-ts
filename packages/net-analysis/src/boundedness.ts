@@ -1,4 +1,4 @@
-import type { BindingElement, Marking, PlaceId, Token } from "@petrus/petri-net";
+import type { BindingElement, InhibitorArc, Marking, PlaceId, Token, TransitionId } from "@petrus/petri-net";
 import { emptyMarking, tokenKey, tokensAt } from "@petrus/petri-net";
 import type { Unknown } from "./proof.ts";
 import type { StateId, StateSpace } from "./state-space.ts";
@@ -9,8 +9,8 @@ export type Bounded = { readonly status: "proved"; readonly bounds: Readonly<Rec
 
 /**
  * The net is unbounded. `prefix` leads from the initial marking to a marking M, and `pump` leads from M to a
- * marking that holds every token of M and more, among them more on `place`. So `pump` stays enabled after itself,
- * and each repetition adds the same tokens again.
+ * marking that holds every token of M and more, among them more on `place`. No inhibitor of `pump` tests an
+ * added token, so each repetition adds the same tokens again.
  */
 export type Unbounded = {
 	readonly status: "refuted";
@@ -20,17 +20,21 @@ export type Unbounded = {
 };
 
 /**
- * Whether the number of tokens on each place has a bound. A complete state space proves the bounds. An incomplete
- * one refutes boundedness when the search tree holds a path from a marking M to a larger marking M' (Karp and Miller):
- * enabling in `petri-net` is monotone, because a guard and an arc expression read only the binding and no arc
- * tests for absence, so the path from M fires again from M' and adds the same tokens each time. A net whose tokens
- * grow without one covering another, such as a counter, stays unknown.
+ * A complete state space proves the bounds. An incomplete one refutes boundedness if a path adds tokens
+ * without losing any (Karp and Miller) and no inhibitor on the path tests an added token.
  */
 export function boundedness(space: StateSpace): Bounded | Unbounded | Unknown {
 	if (space.complete) {
 		return { status: "proved", bounds: bounds(space) };
 	}
-	return pumpingWitness(space) ?? { status: "unknown", reason: incompleteReason(space) };
+	let reason = incompleteReason(space);
+	for (const { state, ancestor, place, blocked } of covers(space)) {
+		if (blocked === undefined) {
+			return witness(space, ancestor, state, place);
+		}
+		reason = `${incompleteReason(space)}. The inhibitor arc from (${blocked.place}) to [${blocked.transition}] prevents a sequence that adds tokens from repeating`;
+	}
+	return { status: "unknown", reason };
 }
 
 function bounds(space: StateSpace): Readonly<Record<PlaceId, number>> {
@@ -43,18 +47,43 @@ function bounds(space: StateSpace): Readonly<Record<PlaceId, number>> {
 	);
 }
 
-/** The first state, in search order, whose marking strictly covers the marking of one of its tree ancestors. */
-function pumpingWitness(space: StateSpace): Unbounded | undefined {
+type InhibitorTest = { readonly place: PlaceId; readonly key: string; readonly transition: TransitionId };
+
+type Cover = {
+	readonly state: StateId;
+	readonly ancestor: StateId;
+	readonly place: PlaceId;
+	readonly blocked: InhibitorTest | undefined;
+};
+
+/** Walk back from each state, keeping just the tests between its current ancestor and the state. */
+function* covers(space: StateSpace): Generator<Cover> {
 	const places = space.net.places.map(({ id }) => id);
+	const arcs = new Map(space.net.transitions.map(({ id, inhibitors }) => [id, inhibitors]));
 	for (const [state, marking] of space.markings.entries()) {
+		const tests: InhibitorTest[] = [];
 		for (let edge = space.parents[state]; edge !== undefined; edge = space.parents[edge.from]) {
-			const place = growingPlace(places, space.markings[edge.from] ?? emptyMarking, marking);
+			addTests(tests, edge.element, arcs.get(edge.element.transition));
+			const smaller = space.markings[edge.from] ?? emptyMarking;
+			const place = growingPlace(places, smaller, marking);
 			if (place !== undefined) {
-				return witness(space, edge.from, state, place);
+				const blocked = tests.find((test) => count(marking, test) > count(smaller, test));
+				yield { state, ancestor: edge.from, place, blocked };
 			}
 		}
 	}
-	return undefined;
+}
+
+function addTests(tests: InhibitorTest[], element: BindingElement, arcs: readonly InhibitorArc[] | undefined): void {
+	for (const { place, expression } of arcs ?? []) {
+		for (const token of expression(element.binding)) {
+			tests.push({ place: place.id, key: tokenKey(token), transition: element.transition });
+		}
+	}
+}
+
+function count(marking: Marking, test: InhibitorTest): number {
+	return tokensAt(marking, test.place).filter((token) => tokenKey(token) === test.key).length;
 }
 
 function witness(space: StateSpace, ancestor: StateId, state: StateId, place: PlaceId): Unbounded {
