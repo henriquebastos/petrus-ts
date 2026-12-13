@@ -97,6 +97,32 @@ async function opened(
 const started = { kind: "occurrence", transition: work.id, binding: { j: "j1", s: "slot" }, at: 7 } as const;
 
 describe("withHandlers", () => {
+	test("the start keeps the read and inhibitor arcs", () => {
+		const checked: HandlerTransition<"j" | "s"> = {
+			...work,
+			inputs: [{ place: queue, variables: ["j"] }],
+			reads: [{ place: slots, variables: ["s"] }],
+			inhibitors: [{ place: refused, expression: ({ j }) => [j] }],
+		};
+		const net = withHandlers(jobsNet, [checked]);
+		expect(netProblems(net)).toStrictEqual([]);
+		const binding = { j: "j1", s: "slot" };
+		const initial = firstBatch(["j1"]).tokens;
+		expect(enabledElements(net, { [queue.id]: ["j1"] })).toStrictEqual([]);
+		expect(enabledElements(net, { ...initial, [refused.id]: ["j1"] })).toStrictEqual([]);
+		expect(enabledElements(net, initial)).toStrictEqual([{ transition: work.id, binding }]);
+		const [start, end] = net.transitions;
+		if (start === undefined || end === undefined) throw new Error("missing work transitions");
+		expect(fire(start, binding, initial)).toStrictEqual({
+			ok: true,
+			value: { [slots.id]: ["slot", "slot"], [busy]: [binding] },
+		});
+		const done = resultToken(binding, { variant: "done", value: "receipt 1" });
+		// Both tests now fail, but the work has already started.
+		const changed = { [busy]: [binding], [result]: [done], [refused.id]: ["j1"] };
+		expect(fire(end, { busy: binding, result: done }, changed).ok).toBe(true);
+	});
+
 	test("makes a handler transition a start transition, a busy place, a result place and an end per variant", () => {
 		expect(plainJobsNet.places.map((place) => place.id)).toStrictEqual([
 			...jobsNet.places.map((place) => place.id),

@@ -6,7 +6,7 @@ Internal start and end transitions do not create execution tasks of their own.
 
 ## 1a Authoring
 
-`HandlerTransition` in `src/handlers.ts` declares variables, a guard, input arcs, and result variants.
+`HandlerTransition` in `src/handlers.ts` declares variables, a guard, input, read and inhibitor arcs, and result variants.
 Each variant has a value colour set and output arcs that read the original binding and the result value.
 `HandlerResult` is `{ variant, value }`.
 
@@ -32,9 +32,14 @@ Plain transitions in `RuntimeOptions.net` also use this lifecycle. A minimal nat
 
 `withHandlers(net, transitions)` is a pure expansion. Each transition `t` becomes:
 
-- A start `t` with the original variables, guard, input arcs, and declared join keys. Its output stores the binding on `t:busy`.
+- A start `t` with the original variables, guard, input, read and inhibitor arcs, and join keys. Its output stores the binding on `t:busy`.
 - A place `t:result` for `{ binding, variant, value }`.
 - An end `t:v` for each declared variant `v`. It consumes the matching busy binding and result, then produces the variant's outputs.
+
+Read and inhibitor tests apply only at the start. A read does not reserve a token.
+Another operation can take it in the same step. To hold a token through the work, take it and give it back
+on completion. An inhibitor does not block a later arrival. Neither test runs again at settlement.
+Test: `test/handlers.test.ts` "the start keeps the read and inhibitor arcs".
 
 End transitions join busy bindings to results. Their occurrence bindings remain `{busy, result}`.
 The pure engine remains the replay oracle.
