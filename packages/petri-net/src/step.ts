@@ -4,7 +4,8 @@ import type { KeyedMarking, Marking } from "./marking.ts";
 import { keyedMarking, removeTokens } from "./marking.ts";
 import type { Binding, Net, Transition } from "./net.ts";
 import type { Token } from "./token.ts";
-import { tokenKey } from "./token.ts";
+import { countsOf, stepOrder, testsOf } from "./step-order.ts";
+import { difference, keyedTokens, tokenKey } from "./token.ts";
 
 /** A transition and a binding of its variables: what fires. */
 export type BindingElement = { readonly transition: TransitionId; readonly binding: Binding };
@@ -44,8 +45,8 @@ type Taken = {
 
 /**
  * Selects a step and fires it (Jensen: a step occurs). The policy orders and filters the enabled binding elements.
- * Allocation then walks that list and takes each element whose input tokens are still in what the elements before it
- * left, so no two elements share a token. The taken elements fire together: their input tokens come from `marking`,
+ * Allocation tests the original marking, reserves inputs in policy order, and rejects cycles in the replay order.
+ * The taken elements fire together: their input tokens come from `marking`,
  * and their output tokens are added after, in firing order, so no element uses a token that the same step produced.
  * An element that the policy names with a transition outside the net is a bug in the policy, so it throws an Error.
  */
@@ -62,7 +63,7 @@ export function fireStep(net: Net, marking: Marking, policy: SelectionPolicy): F
 	};
 }
 
-/** Walks the elements in order and takes each one whose input tokens the ones taken before it left free. */
+/** Test the original marking, then reserve inputs only if the step still has a replay order. */
 function allocate(net: Net, marking: KeyedMarking, elements: readonly BindingElement[]): readonly Taken[] {
 	const byId = new Map(net.transitions.map((transition) => [transition.id, transition]));
 	const free = new Map<PlaceId, Map<string, number>>();
@@ -71,18 +72,24 @@ function allocate(net: Net, marking: KeyedMarking, elements: readonly BindingEle
 		free.set(place, counts);
 		return counts;
 	};
-	const taken: Taken[] = [];
+	const order = stepOrder<Taken>(net.transitions);
 	for (const element of elements) {
 		const transition = transitionOf(byId, element);
-		if (whyNot(transition, element.binding, freeAt) === undefined) {
-			const demand = demandByPlace(transition, element.binding);
+		if (whyNot(transition, element.binding, marking.counts) !== undefined) continue;
+		const demand = demandByPlace(transition, element.binding);
+		if ([...demand].some(([place, tokens]) => difference(keyedTokens(tokens), freeAt(place)).length > 0)) continue;
+		if (
+			order.take({ element, transition, demand }, () => ({
+				inputs: countsOf(demand),
+				...testsOf(transition, element.binding),
+			}))
+		) {
 			demand.forEach((wanted, place) => {
 				takeFree(freeAt(place), wanted);
 			});
-			taken.push({ element, transition, demand });
 		}
 	}
-	return taken;
+	return order.ordered();
 }
 
 function transitionOf(byId: ReadonlyMap<TransitionId, Transition>, element: BindingElement): Transition {

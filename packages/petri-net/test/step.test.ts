@@ -1,6 +1,16 @@
 import { test } from "@fast-check/vitest";
 import { describe, expect } from "vitest";
-import type { BindingElement, ColourSet, Marking, Net, Place, SelectionPolicy, Transition } from "../src/index.ts";
+import type {
+	BindingElement,
+	InputArc,
+	OutputArc,
+	ColourSet,
+	Marking,
+	Net,
+	Place,
+	SelectionPolicy,
+	Transition,
+} from "../src/index.ts";
 import {
 	definitionOrder,
 	enabledBindings,
@@ -22,7 +32,7 @@ import {
 	policyArbitrary,
 } from "./arbitraries.ts";
 import type { Model } from "./model-property.ts";
-import { modelEnables, modelGive, modelTake, ownTokens } from "./model-property.ts";
+import { modelDemand, modelEnables, modelGive, modelTake, ownTokens } from "./model-property.ts";
 
 const text: ColourSet = { name: "Text", contains: (token) => typeof token === "string" };
 const comments: Place = { id: placeId("comments"), colourSet: text };
@@ -67,6 +77,117 @@ function element(c: string, r: string): BindingElement {
 }
 
 describe("fireStep, examples", () => {
+	const unit = (place: Place): OutputArc => ({ place, expression: () => ["x"] });
+	const take: Transition = {
+		id: transitionId("take"),
+		variables: {},
+		guard: () => true,
+		inputs: [unit(comments)],
+		outputs: [],
+	};
+	const read: Transition = { ...take, id: transitionId("read"), inputs: [], reads: [unit(comments)] };
+	const give: Transition = { ...take, id: transitionId("give"), inputs: [], outputs: [unit(replies)] };
+	const empty: Transition = { ...take, id: transitionId("empty"), inputs: [], inhibitors: [unit(replies)] };
+	const reverse: SelectionPolicy = (enabled) => [...enabled].reverse();
+	function run(transitions: readonly Transition[], policy: SelectionPolicy = definitionOrder): readonly string[] {
+		const step = fireStep({ ...net, transitions }, { [comments.id]: ["x"] }, policy);
+		return step.fired.map((item) => item.transition);
+	}
+	test("readers and a consumer of one token fire in one step, the readers first", () => {
+		const other = { ...read, id: transitionId("other") };
+		expect(run([take, read, other])).toStrictEqual([read.id, other.id, take.id]);
+		expect(run([take, read], (enabled) => [...enabled, ...enabled])).toStrictEqual([read.id, read.id, take.id]);
+	});
+	test("an element that tests a place empty fires in one step with one that produces into it, and comes first", () => {
+		expect(run([give, empty])).toStrictEqual([empty.id, give.id]);
+	});
+	test("of two elements whose order makes a cycle, the first in policy order fires", () => {
+		const first = { ...read, outputs: give.outputs };
+		const second = { ...empty, inputs: take.inputs };
+		expect(run([first, second, take])).toStrictEqual([first.id, take.id]);
+		expect(run([first, second], reverse)).toStrictEqual([second.id]);
+	});
+	test("a policy cannot invent a binding that the original marking inhibits", () => {
+		const blocked = { ...empty, inhibitors: [unit(comments)] };
+		expect(run([take, blocked], (enabled) => [...enabled, { transition: blocked.id, binding: {} }])).toStrictEqual([
+			take.id,
+		]);
+	});
+
+	test("an element can produce the token it tests absent, but a duplicate waits", () => {
+		const once = { ...empty, outputs: give.outputs };
+		expect(run([once], (enabled) => [...enabled, ...enabled])).toStrictEqual([once.id]);
+	});
+
+	test("a step appends outputs in replay order", () => {
+		const output = (value: string): OutputArc => ({ place: resource, expression: () => [value] });
+		const consumer = { ...take, outputs: [output("consumer")] };
+		const reader = { ...read, outputs: [output("reader")] };
+		const step = fireStep({ ...net, transitions: [consumer, reader] }, { [comments.id]: ["x"] }, definitionOrder);
+		expect(step.marking).toStrictEqual({ [resource.id]: ["reader", "consumer"] });
+	});
+
+	test("a step without tests evaluates each output only once", () => {
+		let calls = 0;
+		const produce = {
+			...give,
+			outputs: [
+				{
+					place: replies,
+					expression: () => {
+						calls++;
+						return ["x"];
+					},
+				},
+			],
+		};
+		expect(run([produce])).toStrictEqual([produce.id]);
+		expect(run([{ ...produce, reads: [], inhibitors: [] }])).toStrictEqual([produce.id]);
+		expect(calls).toBe(2);
+	});
+
+	test("without read and inhibitor arcs, the log keeps the policy order", () => {
+		expect(run([give, take], reverse)).toStrictEqual([take.id, give.id]);
+	});
+	test("the first ready element fires next, even when it was not ready before", () => {
+		const unrelated = {
+			...empty,
+			id: transitionId("other"),
+			inhibitors: [{ place: replies, expression: () => ["y"] }],
+		};
+		expect(run([give, empty, unrelated])).toStrictEqual([empty.id, give.id, unrelated.id]);
+	});
+	test("tests order only equal tokens of the same place", () => {
+		const other = { place: comments, expression: () => ["y"] };
+		const inspect = { ...read, reads: [other, unit(resource)] };
+		const start = { [comments.id]: ["x", "y"], [resource.id]: ["x"] };
+		expect(
+			fireStep({ ...net, transitions: [take, inspect] }, start, definitionOrder).fired.map((e) => e.transition),
+		).toStrictEqual([take.id, inspect.id]);
+	});
+	test("a chain of tests can reverse the policy order without a cycle", () => {
+		const middle = { ...take, inhibitors: [unit(replies)] };
+		expect(run([give, middle, read])).toStrictEqual([read.id, middle.id, give.id]);
+	});
+
+	test("an element cannot close a longer cycle or reserve tokens when it waits", () => {
+		const extra = { id: placeId("extra"), colourSet: text };
+		const first = { ...read, inputs: [unit(resource)] };
+		const second = { ...take, inhibitors: [unit(replies)] };
+		const last = { ...give, reads: [unit(resource)], inputs: [unit(extra)] };
+		const fallback = { ...take, id: transitionId("fallback"), inputs: last.inputs };
+		const step = fireStep(
+			{ places: [...net.places, extra], transitions: [first, second, last, fallback] },
+			{
+				[comments.id]: ["x"],
+				[resource.id]: ["x"],
+				[extra.id]: ["x"],
+			},
+			definitionOrder,
+		);
+		expect(step.fired.map((e) => e.transition)).toStrictEqual([first.id, second.id, fallback.id]);
+	});
+
 	test("lists the enabled binding elements: transitions in definition order, then their bindings", () => {
 		expect(enabledElements(net, marking)).toStrictEqual([
 			element("ana@pr-1", "pr-1"),
@@ -154,23 +275,55 @@ describe("fireStep, examples", () => {
 	});
 });
 
-/** The model's step: walk the policy's list, take what the remaining tokens allow, then give every output. */
-function modelStep(model: Model, testNet: Net, chosen: readonly BindingElement[]): readonly BindingElement[] {
-	const taken = chosen.flatMap((candidate) => {
-		const transition = testNet.transitions.find((each) => each.id === candidate.transition);
-		if (transition === undefined) {
-			throw new Error(`no transition ${candidate.transition}`);
-		}
-		if (!modelEnables(model.tokens, transition, candidate.binding)) {
-			return [];
-		}
-		modelTake(model, transition, candidate.binding);
-		return [{ candidate, transition }];
-	});
-	for (const { candidate, transition } of taken) {
-		modelGive(model, transition, candidate.binding);
+type Choice = { readonly candidate: BindingElement; readonly transition: Transition };
+
+function shares(left: Choice, tests: readonly InputArc[], right: Choice, effects: readonly InputArc[]): boolean {
+	const wanted = modelDemand({ ...left.transition, inputs: tests }, left.candidate.binding);
+	const changed = modelDemand({ ...right.transition, inputs: effects }, right.candidate.binding);
+	return [...wanted].some(([place, tokens]) =>
+		tokens.some((token) => (changed.get(place) ?? []).some((other) => canonical(other) === canonical(token))),
+	);
+}
+
+function before(left: Choice, right: Choice): boolean {
+	return (
+		left !== right &&
+		(shares(left, left.transition.reads ?? [], right, right.transition.inputs) ||
+			shares(left, left.transition.inhibitors ?? [], right, right.transition.outputs))
+	);
+}
+
+/** Try the whole order again after each choice, comparing pairs directly. */
+function replayOrder(choices: readonly Choice[]): Choice[] | undefined {
+	const left = [...choices];
+	const order: Choice[] = [];
+	while (left.length > 0) {
+		const ready = left.findIndex((choice) => !left.some((other) => before(other, choice)));
+		if (ready === -1) return undefined;
+		order.push(...left.splice(ready, 1));
 	}
-	return taken.map(({ candidate }) => candidate);
+	return order;
+}
+
+function modelStep(model: Model, testNet: Net, chosen: readonly BindingElement[]): readonly BindingElement[] {
+	// The policy chose only elements enabled before the step.
+	const taken: Choice[] = [];
+	let order: Choice[] = [];
+	for (const candidate of chosen) {
+		const transition = testNet.transitions.find((each) => each.id === candidate.transition);
+		if (transition === undefined) throw new Error(`no transition ${candidate.transition}`);
+		if (!modelEnables(model.tokens, { ...transition, reads: [], inhibitors: [] }, candidate.binding)) continue;
+		const choice = { candidate, transition };
+		const trial = replayOrder([...taken, choice]);
+		if (trial === undefined) continue;
+		order = trial;
+		taken.push(choice);
+		modelTake(model, transition, candidate.binding);
+	}
+	order.forEach(({ candidate, transition }) => {
+		modelGive(model, transition, candidate.binding);
+	});
+	return order.map(({ candidate }) => candidate);
 }
 
 describe("fireStep, properties", () => {

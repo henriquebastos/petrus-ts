@@ -18,45 +18,45 @@ const notCel = /^node_modules\/(?!\.pnpm\/@marcbachmann\+cel-js@[^/]+\/node_modu
 /** Budgets are the current graph sizes. Raise one on purpose, in the same change that grows the graph. */
 const budgets: Readonly<Record<string, Budget>> = {
 	"packages/petri-net/src/index.ts": {
-		// The indexed engine adds six value modules beside the unchanged pure oracle.
-		maxFiles: 15,
+		// Both engines use step-order for serializable steps. Its module counts in each root that imports petri-net.
+		maxFiles: 16,
 		forbid: [/^node:/, /node_modules\//, /^packages\/(?!petri-net\/)/],
 	},
 	// The petri-net root, the state space and one module for each of the four checks.
 	// The structural invariant and Farkas' semiflows add two.
 	"packages/net-analysis/src/index.ts": {
-		maxFiles: 23,
+		maxFiles: 24,
 		forbid: [/^node:/, /node_modules\//, /^packages\/(?!(petri-net|net-analysis)\/)/],
 	},
 	// The petri-net root, and the lexer, parser, document, lowering, printer, reader and diagnostics.
 	// CEL and the lowering of expressions add two modules; cel-js is the one npm package (its root counts as a file).
 	// The line reader, which net-play shares, adds one. The colour sets, with records, add one.
 	"packages/net-text/src/index.ts": {
-		maxFiles: 27,
+		maxFiles: 28,
 		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-text)\/)/],
 	},
 	// The net-text root, and the parser, resolver, runner, printer and command of plays.
 	"packages/net-play/src/index.ts": {
-		maxFiles: 33,
+		maxFiles: 34,
 		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-text|net-play)\/)/],
 	},
 	// The roots of petri-net, net-analysis, net-text and net-play, the check, the command and the counterexample lines.
 	"packages/net-check/src/index.ts": {
-		maxFiles: 45,
+		maxFiles: 46,
 		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-analysis|net-text|net-play|net-check)\/)/],
 	},
 	// Native coordination replaces operation-run; execution and the pure adapter add two value modules.
-	"packages/runtime/src/index.ts": { maxFiles: 30, forbid: [/^node:/] },
+	"packages/runtime/src/index.ts": { maxFiles: 31, forbid: [/^node:/] },
 	// Display roots reach the six indexed-engine modules through the public petri-net root.
 	// The live messages and the marking change add two value modules to the view model, and so to the roots above it.
-	"packages/net-view-model/src/index.ts": { maxFiles: 21, forbid: [/^node:/, /^packages\/runtime\//] },
+	"packages/net-view-model/src/index.ts": { maxFiles: 22, forbid: [/^node:/, /^packages\/runtime\//] },
 	"packages/net-layout/src/index.ts": { maxFiles: 2, forbid: [/^node:/, /^packages\/runtime\//] },
 	// The follower of a running instance adds one value module.
-	"packages/runtime-replay/src/index.ts": { maxFiles: 24, forbid: [/^node:/, /^packages\/runtime\//] },
+	"packages/runtime-replay/src/index.ts": { maxFiles: 25, forbid: [/^node:/, /^packages\/runtime\//] },
 	"packages/net-viewer-react/src/index.ts": {
 		// The rail (history, step inspector, log), the transport, navigation, keys and the theme are one module each.
 		// The clock text has its own module too, so that the log and the step inspector do not import the history.
-		maxFiles: 34,
+		maxFiles: 35,
 		forbid: [/^node:/, /^packages\/(runtime|runtime-replay|net-layout)\//],
 	},
 };

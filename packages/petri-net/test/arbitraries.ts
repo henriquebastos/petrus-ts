@@ -175,16 +175,17 @@ export const markingArbitrary: fc.Arbitrary<Marking> = fc
 	);
 
 /** One to three transitions over the shared places, with ids t1, t2, t3 in definition order. */
-export const netArbitrary: fc.Arbitrary<Net> = fc
-	.array(ordinaryTransition, { minLength: 1, maxLength: 3 })
-	.map((transitions) => ({
+export const ordinaryNetArbitrary: fc.Arbitrary<Net> = nets(ordinaryTransition);
+export const netArbitrary: fc.Arbitrary<Net> = nets(transitionArbitrary);
+function nets(transition: fc.Arbitrary<Transition>): fc.Arbitrary<Net> {
+	return fc.array(transition, { minLength: 1, maxLength: 3 }).map((transitions) => ({
 		places,
 		transitions: transitions.map((transition, index) => ({
 			...transition,
 			id: transitionId(`t${String(index + 1)}`),
 		})),
 	}));
-
+}
 /** Policies that keep, reverse, thin out, repeat, or drop the candidates. */
 export const policyArbitrary: fc.Arbitrary<SelectionPolicy> = fc.constantFrom<SelectionPolicy>(
 	definitionOrder,

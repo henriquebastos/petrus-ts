@@ -29,7 +29,7 @@ function count(tokens: readonly Token[], token: Token): number {
 }
 
 /** The tokens each input place must give, in arc order: a variable arc's values, or an expression arc's result. */
-function modelDemand(transition: Transition, binding: Binding): ReadonlyMap<PlaceId, readonly Token[]> {
+export function modelDemand(transition: Transition, binding: Binding): ReadonlyMap<PlaceId, readonly Token[]> {
 	const demand = new Map<PlaceId, Token[]>();
 	for (const arc of transition.inputs) {
 		const taken = demand.get(arc.place.id) ?? [];

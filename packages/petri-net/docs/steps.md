@@ -10,8 +10,12 @@ A step fires many binding elements of one net together. This file uses the terms
 - A **selection policy**, pure and deterministic, orders and filters the enabled binding elements.
   `enabledElements` lists transitions in definition order, then bindings. The default, `definitionOrder`, keeps
   that order; a policy that sorts stably keeps it as its tie-break.
-- **Allocation**, fixed in `fireStep`, walks the policy's list and takes each binding element whose input tokens
-  the earlier ones left free, so no two elements share a token.
+- **Allocation** uses **a priori tests, serializable steps**. It checks each element against the marking before
+  the step. In policy order it reserves only input tokens. An element waits if its inputs are no longer free
+  or if it would close a cycle in the firing order.
+- A reader precedes a consumer of the same token key on the same place. An inhibitor test precedes a producer
+  of that key there. Neither rule orders an element before itself. Kahn's algorithm picks the first ready
+  element in policy order. The log and the outputs follow this order.
 
 `fireStep(net, marking, policy)` selects and fires a whole step.
 
@@ -22,6 +26,12 @@ Each invariant names the test that proves it. Paths are relative to this package
 - `fireStep` fires the elements and gives the marking that an independent model of allocation gives, for generated
   nets, markings and policies.
   Test: `test/step.test.ts` "fires the elements and gives the marking that the model's allocation gives".
+- Tests do not reserve tokens. Test: `test/step.test.ts`
+  "readers and a consumer of one token fire in one step, the readers first",
+  "an element that tests a place empty fires in one step with one that produces into it, and comes first",
+  "of two elements whose order makes a cycle, the first in policy order fires",
+  "without read and inhibitor arcs, the log keeps the policy order" and
+  "a step appends outputs in replay order".
 - One resource token admits one binding element per step, and the policy's order decides who gets it.
   Tests: `test/step.test.ts` "fires each element whose tokens are still free, so one resource token admits one
   answer per step", "the policy's order decides which element gets a shared token".

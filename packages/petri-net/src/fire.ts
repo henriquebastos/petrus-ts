@@ -118,7 +118,7 @@ function candidates(transition: Transition, marking: KeyedMarking, variable: str
 	);
 }
 
-function inhibitorsByPlace(transition: Transition, binding: Binding): ReadonlyMap<PlaceId, readonly Token[]> {
+export function inhibitorsByPlace(transition: Transition, binding: Binding): ReadonlyMap<PlaceId, readonly Token[]> {
 	return demandByPlace(transition, binding, transition.inhibitors ?? [], "inhibitor");
 }
 
