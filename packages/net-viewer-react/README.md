@@ -88,6 +88,8 @@ when the system has them, and system fonts otherwise. The package downloads no f
 A place is a 50-unit circle with one dot per token up to four, and the count above that.
 A transition is a 20-by-50 bar: green when enabled, grey when not, with a ring in the firing colour on the last occurrence.
 Arcs into an enabled transition are solid and the others are dim. A node shows a tooltip on hover.
+Read arcs have no arrowhead. Inhibitor arcs end in circles. Neither carries dots.
+Test: `test/replay-edge.test.tsx` "projects and draws read and inhibitor arcs".
 The canvas opens at the zoom that fits the net, at most 1.2, with names of 13 units.
 `../../examples/classics/verify-viewer.ts` fails when a place is under 36 px or a name under 10 px at that zoom.
 

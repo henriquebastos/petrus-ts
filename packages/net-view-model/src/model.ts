@@ -20,6 +20,8 @@ export type ViewNode = {
  */
 export type ViewArc = {
 	readonly id: string;
+	/** Only arcs that test tokens have a kind. Ordinary input and output arcs omit it. */
+	readonly kind?: "read" | "inhibitor";
 	readonly source: string;
 	readonly target: string;
 	readonly label: string;

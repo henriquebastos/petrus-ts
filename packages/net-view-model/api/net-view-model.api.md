@@ -104,6 +104,7 @@ export type Recording = NetGraph & {
 // @public
 export type ViewArc = {
     readonly id: string;
+    readonly kind?: "read" | "inhibitor";
     readonly source: string;
     readonly target: string;
     readonly label: string;

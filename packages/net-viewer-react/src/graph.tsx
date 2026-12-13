@@ -1,9 +1,10 @@
 import type { ReactElement } from "react";
-import type { Edge, Node, NodeProps } from "@xyflow/react";
+import type { Node, NodeProps } from "@xyflow/react";
 import { Controls, Handle, Position, ReactFlow, useNodesState } from "@xyflow/react";
 import type { NetGraph, NetLayout, ViewArc, ViewFrame, ViewNode } from "@petrus/net-view-model";
 import { viewTokens } from "@petrus/net-view-model";
-import { ReplayEdge } from "./replay-edge.tsx";
+import type { ReplayArc } from "./replay-edge.tsx";
+import { ArcMarkers, ReplayEdge } from "./replay-edge.tsx";
 import type { ViewerTheme } from "./theme.tsx";
 
 type PlaceData = {
@@ -42,10 +43,6 @@ const dotLimit = 4;
 /** A small margin, so a wide net is not drawn smaller than it must be; a small net stops near its natural size. */
 const fitOptions = { padding: 0.08, maxZoom: 1.2 } as const;
 const colorModes = { system: "system", mocha: "dark", latte: "light" } as const;
-/** The ids of the two arrowheads that `ArcMarkers` defines. */
-const arrowheads = { plain: "petrus-arrow", selected: "petrus-arrow-selected" } as const;
-/** The arrowhead of each tone of an arc. Dimmed and enabled arcs differ in the opacity of the line, not in the head. */
-const arrowheadOf = { dimmed: arrowheads.plain, enabled: arrowheads.plain, selected: arrowheads.selected } as const;
 
 function counted(count: number, noun: string): string {
 	return `${String(count)} ${noun}${count === 1 ? "" : "s"}`;
@@ -182,32 +179,38 @@ function nodeState(node: NodeData, frame: ViewFrame, firedName: string | null, p
  * A selected node shows its arcs. An arc into an enabled transition is solid, and every other arc is dim.
  * `selectedId` and `enabledIds` are ids of nodes, as the ends of an arc are.
  */
-function arcTone(arc: ViewArc, selectedId: string, enabledIds: ReadonlySet<string>): keyof typeof arrowheadOf {
+function arcTone(arc: ViewArc, selectedId: string, enabledIds: ReadonlySet<string>): "dimmed" | "enabled" | "selected" {
 	if (arc.source === selectedId || arc.target === selectedId) return "selected";
 	return enabledIds.has(arc.target) ? "enabled" : "dimmed";
 }
 
-function ArcMarkers(): ReactElement {
-	return (
-		<svg className="arc-markers" aria-hidden="true">
-			<defs>
-				{Object.values(arrowheads).map((id) => (
-					<marker
-						key={id}
-						id={id}
-						viewBox="0 0 10 10"
-						refX="9"
-						refY="5"
-						markerWidth="7"
-						markerHeight="7"
-						orient="auto-start-reverse"
-					>
-						<path d="M 0 0 L 10 5 L 0 10 z" />
-					</marker>
-				))}
-			</defs>
-		</svg>
-	);
+/** Projects the frame's arc styles and routes into the edges that React Flow draws. */
+export function replayEdges(
+	arcs: readonly ViewArc[],
+	layout: NetLayout,
+	selected: string,
+	enabledIds: ReadonlySet<string>,
+	firedId: string | null,
+	pulse: number,
+): ReplayArc[] {
+	return arcs.map((arc) => {
+		const tone = arcTone(arc, selected, enabledIds);
+		return {
+			...arc,
+			...arcHandles(layout.positions, arc.source, arc.target),
+			type: "replay",
+			className: `arc-${tone}`,
+			data: {
+				kind: arc.kind,
+				highlighted: tone === "selected",
+				pulse,
+				firedId,
+				route: layout.routes[arc.id] ?? [],
+				inscriptionPoint: layout.inscriptionPoints[arc.id],
+			},
+			label: tone === "selected" ? arc.label : undefined,
+		};
+	});
 }
 
 /** A read-only canvas. Selection changes the node inspector, not the net. */
@@ -256,23 +259,7 @@ export function NetCanvas({
 	);
 	// An arc knows its ends by id, so the fired transition goes to the arcs as an id: that of the one node with a pulse.
 	const firedId = nodes.find(({ data }) => data.kind === "transition" && data.firedPulse > 0)?.id ?? null;
-	const edges: Edge[] = graph.arcs.map((arc) => {
-		const tone = arcTone(arc, selected, enabledIds);
-		return {
-			...arc,
-			...arcHandles(positions, arc.source, arc.target),
-			type: "replay",
-			className: `arc-${tone}`,
-			data: {
-				pulse,
-				firedId,
-				route: layout.routes[arc.id] ?? [],
-				inscriptionPoint: layout.inscriptionPoints[arc.id],
-			},
-			markerEnd: arrowheadOf[tone],
-			label: tone === "selected" ? arc.label : undefined,
-		};
-	});
+	const edges = replayEdges(graph.arcs, layout, selected, enabledIds, firedId, pulse);
 	return (
 		<>
 			<ArcMarkers />

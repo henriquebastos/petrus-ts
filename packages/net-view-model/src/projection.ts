@@ -1,6 +1,20 @@
-import type { Marking, Net } from "@petrus/petri-net";
+import type { InhibitorArc, InputArc, Marking, Net, TransitionId } from "@petrus/petri-net";
 import { enabledElements } from "@petrus/petri-net";
-import type { NetGraph, ViewFrame } from "./model.ts";
+import type { NetGraph, ViewArc, ViewFrame } from "./model.ts";
+
+function incoming(
+	id: TransitionId,
+	arcs: readonly (InputArc | InhibitorArc)[] = [],
+	kind?: ViewArc["kind"],
+): readonly ViewArc[] {
+	return arcs.map((arc, index) => ({
+		id: `${id}:${kind ?? "input"}:${String(index)}`,
+		source: `place:${arc.place.id}`,
+		target: `transition:${id}`,
+		label: arc.variables?.join(", ") ?? "expression",
+		...(kind === undefined ? {} : { kind }),
+	}));
+}
 
 /** Projects topology without serializing guards or merging parallel arcs. */
 export function projectNet(net: Net): NetGraph {
@@ -20,12 +34,9 @@ export function projectNet(net: Net): NetGraph {
 			})),
 		],
 		arcs: net.transitions.flatMap((transition) => [
-			...transition.inputs.map((arc, index) => ({
-				id: `${transition.id}:input:${String(index)}`,
-				source: `place:${arc.place.id}`,
-				target: `transition:${transition.id}`,
-				label: arc.variables?.join(", ") ?? "expression",
-			})),
+			...incoming(transition.id, transition.inputs),
+			...incoming(transition.id, transition.reads, "read"),
+			...incoming(transition.id, transition.inhibitors, "inhibitor"),
 			...transition.outputs.map((arc, index) => ({
 				id: `${transition.id}:output:${String(index)}`,
 				source: `transition:${transition.id}`,

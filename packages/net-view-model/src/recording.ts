@@ -1,4 +1,4 @@
-import { arr, compile, int, lit, map, nul, num, obj, str, union, unknown } from "@earendil-works/pi-schema";
+import { arr, compile, int, lit, map, nul, num, obj, oneOf, opt, str, union, unknown } from "@earendil-works/pi-schema";
 import type { LiveMessage } from "./live.ts";
 import type { Recording } from "./model.ts";
 
@@ -8,7 +8,7 @@ const node = obj({
 	name: str(),
 	detail: str(),
 });
-const arc = obj({ id: str(), source: str(), target: str(), label: str() });
+const arc = obj({ id: str(), source: str(), target: str(), label: str(), kind: opt(oneOf(["read", "inhibitor"])) });
 const marking = map(arr(unknown()));
 const binding = map(unknown());
 /** The binding of a frame that no occurrence made: an object without a key. */

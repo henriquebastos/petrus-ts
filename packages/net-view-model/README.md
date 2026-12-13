@@ -2,6 +2,9 @@
 
 `src/index.ts` exports the display contract. `projectNet` converts a Petrus net into nodes and directed arcs.
 Place IDs and transition IDs have separate prefixes. Parallel arcs keep separate IDs.
+`ViewArc.kind` is `read` or `inhibitor` for an arc that tests tokens. Input and output arcs omit `kind`.
+The reader accepts older recordings without this field.
+Test: `test/model.test.ts` "projects and reads parallel arcs with and without a kind".
 `inspectMarking` gives a marking with the enabled bindings that Petrus finds in it. It does not fire a transition.
 `initialFrame` gives the frame of a marking that no entry of a log made.
 `viewTokens` preserves token values and multiplicity, including places with prototype names.

@@ -1,9 +1,11 @@
 import type { ReactElement } from "react";
 import type { Edge, EdgeProps } from "@xyflow/react";
 import { BaseEdge, getBezierPath } from "@xyflow/react";
-import type { Point } from "@petrus/net-view-model";
+import type { Point, ViewArc } from "@petrus/net-view-model";
 
 type ArcData = {
+	readonly kind: ViewArc["kind"];
+	readonly highlighted: boolean;
 	readonly pulse: number;
 	/** The id of the transition that fired in the last forward step, or null after a jump. */
 	readonly firedId: string | null;
@@ -12,8 +14,50 @@ type ArcData = {
 	/** The layout's inscription point of the arc, or `undefined` when the layout gives none. */
 	readonly inscriptionPoint: Point | undefined;
 };
-type ReplayArc = Edge<ArcData> & { readonly data: ArcData };
+/** An edge with all the data the canvas supplies for replay. */
+export type ReplayArc = Edge<ArcData> & { readonly data: ArcData };
 type Role = "input" | "output";
+
+const heads = {
+	plain: { arrow: "petrus-arrow", circle: "petrus-circle" },
+	selected: { arrow: "petrus-arrow-selected", circle: "petrus-circle-selected" },
+};
+
+function markerEnd({ kind, highlighted }: ArcData): string {
+	if (kind === "read") return "none";
+	const { arrow, circle } = highlighted ? heads.selected : heads.plain;
+	return `url(#${kind === "inhibitor" ? circle : arrow})`;
+}
+
+/** SVG markers for ordinary arcs and inhibitor arcs, in both selection states. */
+export function ArcMarkers(): ReactElement {
+	return (
+		<svg className="arc-markers" aria-hidden="true">
+			<defs>
+				{Object.values(heads).flatMap(({ arrow, circle }) =>
+					[arrow, circle].map((id) => (
+						<marker
+							key={id}
+							id={id}
+							viewBox="0 0 10 10"
+							refX="9"
+							refY="5"
+							markerWidth="7"
+							markerHeight="7"
+							orient="auto-start-reverse"
+						>
+							{id === circle ? (
+								<circle cx="5" cy="5" r="4" strokeWidth="1.5" />
+							) : (
+								<path d="M 0 0 L 10 5 L 0 10 z" />
+							)}
+						</marker>
+					)),
+				)}
+			</defs>
+		</svg>
+	);
+}
 
 /** A lead dot and two fading dots behind it, in milliseconds after the start of their phase. */
 const trailDelays = [0, 36, 54] as const;
@@ -100,13 +144,13 @@ export function ReplayEdge(props: EdgeProps<ReplayArc>): ReactElement {
 		<>
 			<BaseEdge
 				path={path}
-				markerEnd={props.markerEnd ?? ""}
+				markerEnd={markerEnd(props.data)}
 				style={props.style}
 				label={props.label}
 				labelX={inscriptionPoint.x}
 				labelY={inscriptionPoint.y}
 			/>
-			<Travel {...props} path={path} />
+			{props.data.kind === undefined && <Travel {...props} path={path} />}
 		</>
 	);
 }
