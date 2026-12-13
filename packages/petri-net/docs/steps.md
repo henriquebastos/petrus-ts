@@ -64,6 +64,10 @@ Without a limit, all allocated elements fire. Tests: `test/indexed-step.test.ts`
 "a firing limit counts allocated elements rather than competing policy candidates".
 
 Each place keeps arrival numbers and FIFO copies per value key. Each transition caches candidates and their demands.
+Watchers track reads and inhibitor keys too. Allocation reserves only inputs and uses the same order graph as `fireStep`.
+Tests: `test/indexed-step.test.ts` "read and inhibitor watchers track counts without repeating expressions",
+"the journal appends in replay order and a cycle costs only one start", and `test/indexed-equivalence.test.ts`
+"P1: steps and additions preserve the oracle's enabled list, fired elements and exact marking".
 Rejected combinations retain front watchers. A different front representative replaces the cached guard and demand,
 including their watchers. Representation-sensitive join keys move values between buckets and create newly matching
 combinations. Notification updates every domain before it refreshes candidates. It discards changed candidates, then

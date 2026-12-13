@@ -1,5 +1,6 @@
 import type { Candidate, DomainValue, TransitionIndex } from "./candidate-binding.ts";
 import { bindingFor, candidateFor, combinations, updateDomain } from "./candidate-binding.ts";
+import type { Demand, Needs } from "./step-order.ts";
 import type { PlaceId } from "./ids.ts";
 import type { IndexState } from "./index-state.ts";
 import { countAt, placeIn, watchersAt } from "./index-state.ts";
@@ -43,7 +44,7 @@ function collectChange(
 	arrivals: Arrival[],
 ): void {
 	collectWatchers(state, place, key, affected);
-	for (const { owner, domain } of state.readers.get(place) ?? []) {
+	for (const { owner, domain } of state.domainsByPlace.get(place) ?? []) {
 		if (updateDomain(domain, key, frontAt(placeIn(state, place), key))) {
 			arrivals.push({ owner, domain, key });
 		}
@@ -80,11 +81,15 @@ function visitNeeds(candidate: Candidate, visit: (place: PlaceId, key: string) =
 		// Stryker disable next-line StringLiteral: combinations emits one key per domain in declaration order.
 		visit(domain.place, candidate.keys[index] ?? "");
 	}
-	visitDemand(candidate, visit);
+	if (candidate.needs !== undefined) {
+		visitDemand(candidate.needs.inputs, visit);
+		visitDemand(candidate.needs.reads, visit);
+		visitDemand(candidate.needs.inhibitors, visit);
+	}
 }
 
-function visitDemand(candidate: Candidate, visit: (place: PlaceId, key: string) => void): void {
-	for (const [place, counts] of candidate.demand ?? []) {
+function visitDemand(demand: Demand, visit: (place: PlaceId, key: string) => void): void {
+	for (const [place, counts] of demand) {
 		for (const key of counts.keys()) {
 			visit(place, key);
 		}
@@ -105,7 +110,7 @@ function refresh(state: IndexState, candidate: Candidate): void {
 		forget(state, candidate);
 		return;
 	}
-	if (ready(state, candidate)) {
+	if (ready(state, candidate.needs)) {
 		owner.enabled.add(candidate);
 	}
 }
@@ -115,11 +120,19 @@ function representativesChanged(candidate: Candidate): boolean {
 	return candidate.owner.domains.some(({ variable }) => !Object.is(binding[variable], candidate.binding[variable]));
 }
 
-function ready(state: IndexState, candidate: Candidate): boolean {
+export function ready(state: IndexState, needs: Needs | undefined): boolean {
 	return (
-		candidate.demand !== undefined &&
-		[...candidate.demand].every(([place, counts]) =>
+		needs !== undefined &&
+		[...needs.inputs].every(([place, counts]) =>
 			[...counts].every(([key, need]) => countAt(state, place, key) >= need),
+		) &&
+		[...needs.reads].every(([place, counts]) =>
+			[...counts].every(
+				([key, read]) => countAt(state, place, key) >= read + (needs.inputs.get(place)?.get(key) ?? 0),
+			),
+		) &&
+		[...needs.inhibitors].every(([place, counts]) =>
+			[...counts.keys()].every((key) => countAt(state, place, key) === 0),
 		)
 	);
 }

@@ -2,7 +2,7 @@ import fc from "fast-check";
 import { expect, test } from "vitest";
 import type { Marking, Net, SelectionPolicy } from "../src/index.ts";
 import { addTokens, enabledElements, fireStep, markingProblems, placeId, transitionId } from "../src/index.ts";
-import { markingArbitrary, ordinaryNetArbitrary as netArbitrary, policyArbitrary } from "./arbitraries.ts";
+import { markingArbitrary, netArbitrary, policyArbitrary } from "./arbitraries.ts";
 import { addTokensIndexed, enabledElementsIndexed, indexMarking, markingOfIndexed, stepIndexed } from "../src/index.ts";
 
 type Operation =

@@ -1,4 +1,4 @@
-import { bindingProblems } from "./binding.ts";
+import { bindingArcs, bindingProblems } from "./binding.ts";
 import { demandByPlace } from "./fire.ts";
 import type { PlaceId } from "./ids.ts";
 import type { Binding, Transition } from "./net.ts";
@@ -6,7 +6,8 @@ import type { PlaceIndex } from "./place-index.ts";
 import { frontAt } from "./place-index.ts";
 import type { BindingElement } from "./step.ts";
 import type { Token } from "./token.ts";
-import { countKeys, keyedTokens } from "./token.ts";
+import type { Needs } from "./step-order.ts";
+import { countsOf, testsOf } from "./step-order.ts";
 
 export type Domain = {
 	readonly variable: string;
@@ -21,7 +22,7 @@ export type Candidate = {
 	readonly owner: TransitionIndex;
 	readonly keys: readonly string[];
 	readonly binding: Binding;
-	readonly demand: ReadonlyMap<PlaceId, ReadonlyMap<string, number>> | undefined;
+	readonly needs: Needs | undefined;
 };
 
 export type TransitionIndex = {
@@ -43,9 +44,9 @@ export function transitionIndex(transition: Transition): TransitionIndex {
 }
 
 function domainOf(transition: Transition, variable: string): Domain {
-	const arc = transition.inputs.find((input) => input.variables?.includes(variable) === true);
+	const arc = bindingArcs(transition).find((input) => input.variables?.includes(variable) === true);
 	if (arc === undefined) {
-		throw new Error(`${transition.id}: variable ${variable} is on no variable input arc`);
+		throw new Error(`${transition.id}: variable ${variable} is on no variable input or read arc`);
 	}
 	return {
 		variable,
@@ -133,15 +134,12 @@ export function bindingFor(owner: TransitionIndex, keys: readonly string[]): Bin
 
 export function candidateFor(owner: TransitionIndex, keys: readonly string[]): Candidate {
 	const binding = bindingFor(owner, keys);
-	const demand =
-		bindingProblems(owner.transition, binding).length === 0 ? countsFor(owner.transition, binding) : undefined;
-	return { owner, keys, binding, demand };
+	return { owner, keys, binding, needs: needsFor(owner.transition, binding) };
 }
 
-export function countsFor(transition: Transition, binding: Binding): ReadonlyMap<PlaceId, ReadonlyMap<string, number>> {
-	return new Map(
-		[...demandByPlace(transition, binding)].map(([place, tokens]) => [place, countKeys(keyedTokens(tokens))]),
-	);
+export function needsFor(transition: Transition, binding: Binding): Needs | undefined {
+	if (bindingProblems(transition, binding).length > 0) return undefined;
+	return { inputs: countsOf(demandByPlace(transition, binding)), ...testsOf(transition, binding) };
 }
 
 export function compareCandidates(left: Candidate, right: Candidate, places: ReadonlyMap<PlaceId, PlaceIndex>): number {

@@ -1,10 +1,9 @@
-import { bindingProblems } from "./binding.ts";
 import type { Candidate, TransitionIndex } from "./candidate-binding.ts";
-import { compareCandidates, countsFor } from "./candidate-binding.ts";
+import { compareCandidates, needsFor } from "./candidate-binding.ts";
 import { expressionTokens } from "./fire.ts";
 import type { PlaceId } from "./ids.ts";
 import type { Changes } from "./index-notify.ts";
-import { changed, notify } from "./index-notify.ts";
+import { changed, notify, ready } from "./index-notify.ts";
 import type { IndexState } from "./index-state.ts";
 import { countAt, placeIn } from "./index-state.ts";
 import type { IndexedMarking } from "./indexed-marking.ts";
@@ -13,7 +12,8 @@ import type { Transition } from "./net.ts";
 import { removeIndexed } from "./place-index.ts";
 import type { BindingElement, SelectionPolicy } from "./step.ts";
 
-type Demand = ReadonlyMap<PlaceId, ReadonlyMap<string, number>>;
+import type { Demand, Needs } from "./step-order.ts";
+import { stepOrder } from "./step-order.ts";
 type Allocation = { readonly element: BindingElement; readonly transition: Transition; readonly demand: Demand };
 
 /** Lists enabled elements in the same order as the pure engine without consuming the owner. */
@@ -67,29 +67,36 @@ export function stepIndexed(
 function allocate(state: IndexState, elements: readonly BindingElement[]): readonly Allocation[] {
 	const byId = new Map(state.transitions.map((owner) => [owner.transition.id, owner]));
 	const reserved = new Map<PlaceId, Map<string, number>>();
-	const taken: Allocation[] = [];
+	const order = stepOrder<Allocation>(state.transitions.map((owner) => owner.transition));
 	for (const element of elements) {
 		const owner = byId.get(element.transition);
 		if (owner === undefined) {
 			throw new Error(`the policy chose ${element.transition}, which is not a transition of the net`);
 		}
-		const demand = demandFor(state, owner, element);
-		if (demand !== undefined && fits(state, reserved, demand)) {
-			mergeDemand(reserved, demand);
-			taken.push({ element, transition: owner.transition, demand });
+		const needs = requirements(state, owner, element, reserved);
+		if (needs === undefined) continue;
+		if (order.take({ element, transition: owner.transition, demand: needs.inputs }, () => needs)) {
+			mergeDemand(reserved, needs.inputs);
 		}
 	}
-	return taken;
+	return order.ordered();
 }
 
-function demandFor(state: IndexState, owner: TransitionIndex, element: BindingElement): Demand | undefined {
+function requirements(
+	state: IndexState,
+	owner: TransitionIndex,
+	element: BindingElement,
+	reserved: Demand,
+): Needs | undefined {
+	const needs = enabledNeeds(state, owner, element);
+	return needs !== undefined && fits(state, reserved, needs.inputs) ? needs : undefined;
+}
+
+function enabledNeeds(state: IndexState, owner: TransitionIndex, element: BindingElement): Needs | undefined {
 	const candidate = state.bindings.get(element.binding);
-	if (candidate?.owner === owner) {
-		return candidate.demand;
-	}
-	return bindingProblems(owner.transition, element.binding).length === 0
-		? countsFor(owner.transition, element.binding)
-		: undefined;
+	if (candidate?.owner === owner) return owner.enabled.has(candidate) ? candidate.needs : undefined;
+	const needs = needsFor(owner.transition, element.binding);
+	return ready(state, needs) ? needs : undefined;
 }
 
 function fits(state: IndexState, reserved: Demand, demand: Demand): boolean {
