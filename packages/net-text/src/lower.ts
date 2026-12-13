@@ -75,13 +75,13 @@ const startOfFile: Span = { start: 0, end: 0, line: 1, column: 1 };
 
 type PlaceEntry = { readonly place: Place; readonly span: Span };
 
-type ArcDraft = { readonly place: Place; readonly inscription: readonly Term[]; readonly span: Span };
+type ArcDraft = ChainArc & { readonly place: Place };
 
 type GuardStatement = Extract<Statement, { kind: "guard" }>;
 
 type TransitionDraft = {
 	readonly name: Name;
-	readonly inputs: ArcDraft[];
+	readonly incoming: ArcDraft[];
 	readonly outputs: ArcDraft[];
 	guard: GuardStatement | undefined;
 };
@@ -96,8 +96,8 @@ type Lowering = {
 
 /**
  * Builds the net of a parsed file, or lists every error in it. One colour set object stands for each declaration,
- * because `netProblems` compares colour sets by identity. Each variable gets the colour set of the places it takes
- * from; all of them must agree. A guard and an expression on an output arc are CEL, checked for each binding.
+ * because `netProblems` compares colour sets by identity. Each variable gets the colour set of the places that bind it.
+ * Lowering checks guards, output expressions and inhibitor expressions for each binding.
  */
 export function lowerNet(document: NetDocument): Result<LoweredNet, readonly Diagnostic[]> {
 	const problems: Diagnostic[] = [];
@@ -202,7 +202,7 @@ function declareUnitPlace(lowering: Lowering, name: Name): void {
 
 function declareTransition(lowering: Lowering, name: Name): void {
 	if (!lowering.transitions.has(name.text)) {
-		lowering.transitions.set(name.text, { name, inputs: [], outputs: [], guard: undefined });
+		lowering.transitions.set(name.text, { name, incoming: [], outputs: [], guard: undefined });
 	}
 }
 
@@ -217,24 +217,33 @@ function connectChain(lowering: Lowering, nodes: readonly ChainNode[], arcs: rea
 }
 
 function connect(lowering: Lowering, from: ChainNode, to: ChainNode, arc: ChainArc): void {
-	if (from.kind === to.kind) {
-		lowering.problems.push(
-			error("PT203", `an arc must join a place and a transition, not two ${from.kind}s`, arc.span),
-		);
+	const problem = directionProblem(from, to, arc);
+	if (problem !== undefined) {
+		lowering.problems.push(problem);
 		return;
 	}
 	if (from.kind === "place") {
-		addArc(lowering.places.get(from.name.text), lowering.transitions.get(to.name.text)?.inputs, arc);
+		addArc(lowering.places.get(from.name.text), lowering.transitions.get(to.name.text)?.incoming, arc);
 	} else {
 		addArc(lowering.places.get(to.name.text), lowering.transitions.get(from.name.text)?.outputs, arc);
 	}
 }
 
-/** Adds an arc of the place to a transition's inputs or outputs. Each node of a chain is declared before this runs. */
+function directionProblem(from: ChainNode, to: ChainNode, arc: ChainArc): Diagnostic | undefined {
+	if (arc.mode !== "ordinary" && (from.kind !== "place" || to.kind !== "transition")) {
+		return error("PT216", "a read or inhibitor arc goes from a place to a transition", arc.span);
+	}
+	if (from.kind === to.kind) {
+		return error("PT203", `an arc must join a place and a transition, not two ${from.kind}s`, arc.span);
+	}
+	return undefined;
+}
+
+/** Each node of a chain is declared before this runs. */
 function addArc(entry: PlaceEntry | undefined, arcs: ArcDraft[] | undefined, arc: ChainArc): void {
 	const inscription = arc.inscription.length === 0 ? [unitTerm(arc.span)] : arc.inscription;
 	if (entry !== undefined) {
-		arcs?.push({ place: entry.place, inscription, span: arc.span });
+		arcs?.push({ ...arc, place: entry.place, inscription });
 	}
 }
 
@@ -257,15 +266,21 @@ function declareGuards(lowering: Lowering, statements: readonly GuardStatement[]
 }
 
 function lowerTransition(lowering: Lowering, draft: TransitionDraft): Transition {
-	const variables = inputVariables(lowering, draft.inputs);
-	for (const arc of [...draft.inputs, ...draft.outputs]) {
+	const bindingArcs = draft.incoming.filter(({ mode }) => mode !== "inhibit");
+	const variables = inputVariables(lowering, bindingArcs);
+	for (const arc of [...draft.incoming, ...draft.outputs]) {
 		checkTokens(lowering, arc.place, arc.inscription);
 	}
-	for (const arc of draft.inputs) {
-		refuseExpressions(lowering, arc.inscription, "an input arc takes tokens or binds variables");
+	for (const arc of bindingArcs) {
+		const where =
+			arc.mode === "read"
+				? "a read arc tests tokens or binds variables"
+				: "an input arc takes tokens or binds variables";
+		refuseExpressions(lowering, arc.inscription, where);
 	}
-	for (const arc of draft.outputs) {
-		checkOutputVariables(lowering, draft.name.text, variables, arc);
+	const inhibitors = draft.incoming.filter(({ mode }) => mode === "inhibit");
+	for (const arc of [...draft.outputs, ...inhibitors]) {
+		checkExpressionArc(lowering, draft.name.text, variables, arc);
 	}
 	const values: VariableValues = new Map(
 		[...variables].map(([name, colourSet]) => [name, lowering.colours.values.get(colourSet) ?? []]),
@@ -275,26 +290,32 @@ function lowerTransition(lowering: Lowering, draft: TransitionDraft): Transition
 		id: transitionId(draft.name.text),
 		variables: Object.fromEntries(variables),
 		guard: condition.holds,
-		inputs: draft.inputs.flatMap(inputArcs),
+		inputs: draft.incoming.filter(({ mode }) => mode === "ordinary").flatMap(inputArcs),
+		reads: draft.incoming.filter(({ mode }) => mode === "read").flatMap(inputArcs),
+		inhibitors: inhibitors.map((arc) => outputArc(lowering, arc, { values, condition })),
 		outputs: draft.outputs.map((arc) => outputArc(lowering, arc, { values, condition })),
 	};
 }
 
-/**
- * The tokens that one occurrence of the transition adds to each place, less the tokens it takes. Each arc moves a
- * fixed number of tokens, whatever the binding: each term of an inscription is one token, `count` times. A variable
- * binds one token, a literal is one token, and an output expression gives one token (`LoweredExpression`).
- * `inputArcs` and `outputArc` lower each term to exactly `count` tokens, so the counts of the terms are the counts
- * that the net moves; `test/text.test.ts` fires random nets and compares.
- */
-function changes({ inputs, outputs }: TransitionDraft): ReadonlyMap<PlaceId, number> {
+function refuseCounts(lowering: Lowering, terms: readonly Term[]): void {
+	for (const term of terms) {
+		if (term.countSpan !== undefined || term.count !== 1) {
+			lowering.problems.push(
+				error("PT217", "an inhibitor arc tests whether a token is there, so a count has no meaning", term.span),
+			);
+		}
+	}
+}
+
+/** Each ordinary term moves `count` tokens. Read and inhibitor arcs move none. */
+function changes({ incoming, outputs }: TransitionDraft): ReadonlyMap<PlaceId, number> {
 	const change = new Map<PlaceId, number>();
 	const add = ({ place, inscription }: ArcDraft, sign: number): void => {
 		const count = inscription.reduce((sum, term) => sum + term.count, 0);
 		change.set(place.id, (change.get(place.id) ?? 0) + sign * count);
 	};
-	for (const arc of inputs) {
-		add(arc, -1);
+	for (const arc of incoming) {
+		add(arc, arc.mode === "ordinary" ? -1 : 0);
 	}
 	for (const arc of outputs) {
 		add(arc, 1);
@@ -303,8 +324,8 @@ function changes({ inputs, outputs }: TransitionDraft): ReadonlyMap<PlaceId, num
 }
 
 /**
- * A guard is true or false for each binding; a transition without one has `() => true`. The output expressions are
- * checked only for the bindings of a true guard, and not at all when the guard has an error.
+ * A guard is true or false for each binding; a transition without one has `() => true`. Output and inhibitor expressions
+ * run only for the bindings of a true guard, and not at all when the guard has an error.
  */
 function lowerGuard(lowering: Lowering, statement: GuardStatement | undefined, values: VariableValues): Condition {
 	if (statement === undefined) {
@@ -339,13 +360,13 @@ function refuseExpressions(lowering: Lowering, terms: readonly Term[], where: st
 	for (const { value, span } of terms) {
 		if (value.kind === "expression") {
 			lowering.problems.push(
-				error("PT213", `${where}; an expression computes a token only on an output arc or in a guard`, span),
+				error("PT213", `${where}; use CEL only in a guard or on an output or inhibitor arc`, span),
 			);
 		}
 	}
 }
 
-/** The colour set of each variable on an input arc: the colour set of the places it takes from. */
+/** Input and read arcs bind variables in source order. */
 function inputVariables(lowering: Lowering, inputs: readonly ArcDraft[]): ReadonlyMap<string, ColourSet> {
 	const variables = new Map<string, ColourSet>();
 	for (const { place, inscription } of inputs) {
@@ -366,24 +387,26 @@ function inputVariables(lowering: Lowering, inputs: readonly ArcDraft[]): Readon
 	return variables;
 }
 
-function checkOutputVariables(
+function checkExpressionArc(
 	lowering: Lowering,
 	transition: string,
 	variables: ReadonlyMap<string, ColourSet>,
-	{ place, inscription }: ArcDraft,
+	{ mode, place, inscription }: ArcDraft,
 ): void {
+	if (mode === "inhibit") {
+		refuseCounts(lowering, inscription);
+	}
 	for (const { name, span } of variableTerms(inscription)) {
 		const colourSet = variables.get(name);
 		if (colourSet === undefined) {
 			lowering.problems.push(
 				error(
 					"PT205",
-					`variable ${name} is on no input arc of ${transition}, so no binding gives it a value`,
+					`variable ${name} is on no input or read arc of ${transition}, so no binding gives it a value`,
 					span,
 				),
 			);
-		}
-		if (colourSet !== undefined && !agrees(colourSet, place.colourSet)) {
+		} else if (!agrees(colourSet, place.colourSet)) {
 			lowering.problems.push(
 				error(
 					"PT206",
@@ -398,7 +421,7 @@ function checkOutputVariables(
 function checkTokens(lowering: Lowering, place: Place, terms: readonly Term[]): void {
 	for (const term of terms) {
 		if (term.value.kind === "token" && !place.colourSet.contains(term.value.token)) {
-			const text = term.value.token === null ? "() (a bare `->` carries one)" : tokenText(term.value.token);
+			const text = term.value.token === null ? "() (a bare arc carries one)" : tokenText(term.value.token);
 			const message = `token ${text} is not in ${place.colourSet.name}, the colour set of place ${place.id}`;
 			lowering.problems.push(
 				error("PT207", because(lowering, message, place.colourSet, term.value.token), term.span),
@@ -420,7 +443,7 @@ function repeat<T>(value: T, count: number): readonly T[] {
 	return Array.from({ length: count }, () => value);
 }
 
-/** One arc for the variables, which bind, and one for the literal tokens, which the arc always takes. */
+/** One arc for the variables, which bind, and one for the literal tokens. */
 function inputArcs({ place, inscription }: ArcDraft): readonly InputArc[] {
 	const variables = inscription.flatMap(({ value, count }) =>
 		value.kind === "variable" ? repeat(value.name, count) : [],
@@ -470,7 +493,7 @@ function producer(lowering: Lowering, { value }: Term, context: ExpressionContex
 function boundValue(name: string, binding: Binding): Token {
 	const bound = binding[name];
 	if (bound === undefined) {
-		throw new Error(`variable ${name} has no value, though lowering checked that an input arc binds it`);
+		throw new Error(`variable ${name} has no value, though lowering checked that an input or read arc binds it`);
 	}
 	return bound;
 }

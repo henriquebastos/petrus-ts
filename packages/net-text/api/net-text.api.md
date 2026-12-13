@@ -17,6 +17,7 @@ export function acceptSymbol(cursor: LineReader, text: string): Lexeme | undefin
 
 // @public
 export type ChainArc = {
+    readonly mode: "ordinary" | "read" | "inhibit";
     readonly inscription: readonly Term[];
     readonly span: Span;
 };
@@ -236,6 +237,7 @@ export type Statement = {
 // @public
 export type Term = {
     readonly count: number;
+    readonly countSpan?: Span;
     readonly value: {
         readonly kind: "variable";
         readonly name: string;

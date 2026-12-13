@@ -40,11 +40,14 @@ function chain(nodes: readonly ChainNode[], arcs: readonly ChainArc[]): string {
 		.trimEnd();
 }
 
+const arrows: Readonly<Record<ChainArc["mode"], string>> = { ordinary: "->", read: "->?", inhibit: "->0" };
+
 function arc(chainArc: ChainArc | undefined): string {
 	if (chainArc === undefined) {
 		return "";
 	}
-	return chainArc.inscription.length === 0 ? "->" : `-${printTerms(chainArc.inscription)}->`;
+	const arrow = arrows[chainArc.mode];
+	return chainArc.inscription.length === 0 ? arrow : `-${printTerms(chainArc.inscription)}${arrow}`;
 }
 
 function place(name: Name): string {
@@ -54,9 +57,9 @@ function place(name: Name): string {
 /** Terms as an arc, a marking or a play writes them: `2 * x, "a", `n + 1``. */
 export function printTerms(list: readonly Term[]): string {
 	return list
-		.map(({ count, value }) => {
+		.map(({ count, countSpan, value }) => {
 			const text = valueText(value);
-			return count === 1 ? text : `${String(count)} * ${text}`;
+			return count === 1 && countSpan === undefined ? text : `${String(count)} * ${text}`;
 		})
 		.join(", ");
 }

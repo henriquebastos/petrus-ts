@@ -317,7 +317,7 @@ describe("command", () => {
 			"nets/lost.play:1:1: error[PL201]: cannot read the net nets/missing.pnet",
 			"nets/lost.play: failed (0 steps played)",
 			"nets/broken.play:1:1: error[PL201]: the net nets/broken.pnet has errors",
-			"  nets/broken.pnet:1:13: error[PT205]: variable x is on no input arc of t, so no binding gives it a value",
+			"  nets/broken.pnet:1:13: error[PT205]: variable x is on no input or read arc of t, so no binding gives it a value",
 			"nets/broken.play: failed (0 steps played)",
 			'nets/headless.play:1:1: error[PL201]: the play has no net line, such as net "file.pnet"',
 			"nets/headless.play: failed (0 steps played)",

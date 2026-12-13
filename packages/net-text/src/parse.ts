@@ -170,7 +170,7 @@ function chain(reader: LineReader): Statement {
 	do {
 		arcs.push(arc(reader));
 		nodes.push(node(reader));
-	} while (["->", "-"].some((text) => isAtSymbol(reader, text)));
+	} while (["->", "->?", "->0", "-"].some((text) => isAtSymbol(reader, text)));
 	return { kind: "chain", nodes, arcs, span: spanSince(reader, start ?? hereSpan(reader)) };
 }
 
@@ -188,12 +188,16 @@ function node(reader: LineReader): ChainNode {
 }
 
 function arc(reader: LineReader): ChainArc {
-	const bare = acceptSymbol(reader, "->");
-	if (bare !== undefined) {
-		return { inscription: [], span: bare.span };
-	}
-	const start = expectSymbol(reader, "-", "an arc: `->` or `-` inscription `->`");
-	const inscription = readTerms(reader);
-	expectSymbol(reader, "->", "`,` or `->`");
-	return { inscription, span: spanSince(reader, start) };
+	const start = hereSpan(reader);
+	const inscription = acceptSymbol(reader, "-") === undefined ? [] : readTerms(reader);
+	const mode = arrow(reader, inscription.length === 0 ? "an arc: `->` or `-` inscription `->`" : "`,` or `->`");
+	return { mode, inscription, span: spanSince(reader, start) };
+}
+
+function arrow(reader: LineReader, expected: string): ChainArc["mode"] {
+	const symbol = take(reader, "symbol", expected);
+	if (symbol.text === "->?") return "read";
+	if (symbol.text === "->0") return "inhibit";
+	if (symbol.text !== "->") failExpecting(reader, expected, symbol);
+	return "ordinary";
 }

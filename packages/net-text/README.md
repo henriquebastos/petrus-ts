@@ -1,10 +1,8 @@
 # net-text
 
-A text format for coloured nets of `@petrus/petri-net`, so an agent can write a net, read the errors at their line
-and column, and correct it. The package is pure: it imports `@petrus/petri-net` and one npm package,
-`@marcbachmann/cel-js`, which has no dependencies and reads no clock, disk or random source. Files use the extension
-`.pnet`. The surface follows Velocitron's `.petrinet` (chains of arcs, `marking`, `final`, `invariant`); the
-inscriptions follow Jensen and Kristensen, _Coloured Petri Nets_ (2009), chapter 2.
+The `.pnet` format describes coloured nets of `@petrus/petri-net` and reports errors by line and column.
+The package is pure. It imports only `@petrus/petri-net` and `@marcbachmann/cel-js`.
+The syntax follows Velocitron's `.petrinet` and Jensen and Kristensen, _Coloured Petri Nets_ (2009), chapter 2.
 
 ## 1 The format
 
@@ -35,13 +33,16 @@ invariant "one holder" (mutex) + (busy) = 1
   above, which may be a record. Its values are the product of the field sets, at most 10,000 of them.
 - `place (p): C` gives a place its colour set. A place that only a chain names has colour set `UNIT`.
 - A chain joins places `(p)` and transitions `[t]` with arcs. An arc's inscription is a list of terms between `-`
-  and `->`. A term is a variable or a JSON value, with an optional count: `2 * x, "a"` is Jensen's multiset
-  ``2`x ++ 1`"a"``. A count is from 1 to 10,000. A bare `->` carries one `()`. Numbers are finite, as JSON has
+  and an arrow (`->`, `->?` or `->0`). A term is a variable or a JSON value, with an optional count: `2 * x, "a"` is Jensen's multiset
+  ``2`x ++ 1`"a"``. A count is from 1 to 10,000. A bare arc denotes one `()`. Numbers are finite, as JSON has
   no infinity.
-- A variable takes the colour set of the places it takes from; all of them must agree. An output arc may give only
-  a variable that an input arc takes.
-- A term of an output arc may be a CEL expression in backticks: ``-`n + 1`->``. It computes one token from the
-  variables of the transition. A line ``guard [t] `n < 3` `` gives a transition a guard, also in CEL.
+- A read arc `(p) -x->? [t]` binds like an input arc but leaves its tokens in place.
+  Reads and inputs of one binding on one place add up.
+- An inhibitor arc `(p) -x->0 [t]` blocks a binding if the place holds any token the inscription gives.
+  No term may have a count. A bare `->0` tests for the absence of `()`, so it tests a `UNIT` place for emptiness.
+- Input and read arcs bind variables. Their places must agree on each variable's colour set.
+  Output and inhibitor arcs can use these variables or CEL expressions in backticks: ``-`n + 1`->``.
+  A line ``guard [t] `n < 3` `` gives a transition a guard.
 - `marking initial (p) <- terms` adds tokens to the initial marking.
 - `final (a) + (b), (c)` lists final markings: one alternative is met when each of its places holds a token and
   every other place is empty, as in van der Aalst's proper completion.
@@ -49,9 +50,7 @@ invariant "one holder" (mutex) + (busy) = 1
 
 ## 2 Expressions
 
-A guard and a term of an output arc are CEL. `docs/expressions.md` gives the rules: the functions an expression may
-call, how a token goes into CEL, and how lowering checks each expression for each binding, so a net that lowers never
-fails in an expression at run time.
+`docs/expressions.md` lists the CEL functions, token conversions and checks for each binding.
 
 ## 3 The functions
 
@@ -59,14 +58,11 @@ fails in an expression at run time.
   out; the other lines are read.
 - `lowerNet(document)` builds a `LoweredNet`: the `Net`, its initial marking, the finals, the invariants, the
   incidence matrix and the span of each place, transition and fact. Otherwise it lists every error, in source order.
-  The incidence matrix is built here, because a `Net`'s arcs are functions: each term moves `count` tokens.
+  In the incidence matrix, each ordinary term moves `count` tokens. Read and inhibitor arcs contribute zero.
 - `readNet(text)` does both. When a line does not parse, it returns only the syntax errors.
 - `printNet(document)` writes a document back as text. It drops comments and spacing.
-- The line reader (`readLines`, `readTerms`, `readPlace`, `readTransition` and the others of `src/reader.ts`)
-  reads lines of the same lexemes with the same PT101 to PT104 errors; `packages/net-play` reads plays with
-  them. `printTerms(terms)` writes terms as a marking does.
-- `whyNotIn(colourSet, token)` of a `LoweredNet` says which field of a record token is wrong. net-play and the
-  errors of this package add it to "token … is not in C".
+- `packages/net-play` shares the line reader in `src/reader.ts` and `printTerms(terms)` for markings.
+- `whyNotIn(colourSet, token)` names the incorrect field of a record token.
 - `formatDiagnostic(file, diagnostic)` gives `file:line:column: severity[code]: message` and the detail lines.
 
 A span holds offsets in UTF-16 code units, and a line and a column from 1. The codes are:
@@ -75,19 +71,23 @@ A span holds offsets in UTF-16 code units, and a line and a column from 1. The c
   expect, PT104 a key twice in an object or a field twice in a record;
 - PT201 a name declared twice, or a colour set named `UNIT`; PT202 an unknown colour set (a place of it gives no
   more errors), or one that a record field names before its line; PT203 an arc between two places or two
-  transitions; PT204 a variable with two colour sets; PT205 an output variable that no input takes; PT206 an
-  output variable of another colour set; PT207 a token outside the colour set of its place, with the field that is
-  wrong for a record; PT208 an unknown place or transition; PT209 a name in a marking;
+  transitions; PT204 a variable with two colour sets; PT205 an unbound variable on an output or inhibitor arc;
+  PT206 an output or inhibitor variable of another colour set; PT207 a token outside its place's colour set;
+  PT208 an unknown place or transition; PT209 a name in a marking;
 - PT210 an expression that is not valid CEL or calls a function that is not allowed, PT211 an expression that
   fails or gives a wrong token for a binding, PT212 more than 10,000 bindings to check, PT213 an expression on an
-  input arc or in a marking;
+  input or read arc or in a marking;
 - PT214 weights of one place in an invariant that add up to more than a safe integer, PT215 a record colour set
-  with more than 10,000 values.
+  with more than 10,000 values;
+- PT216 a read or inhibitor arc that does not go from a place to a transition, PT217 a count on an inhibitor arc.
 
 ## 4 Invariants
 
 Paths are relative to this package.
 
+- Only arcs from places to transitions can read or inhibit. Tests: `test/text.test.ts`
+  "reads `->?` and `->0` only from a place to a transition" and
+  "an inhibitor term with a count or an unbound variable is an error".
 - Printing a document and parsing the text gives the same document.
   Test: `test/text.test.ts` "printing a document and parsing the text gives the same document".
 - Any text gives a document or errors, never a throw, and each error's line and column match its offset.
@@ -118,8 +118,6 @@ Paths are relative to this package.
 
 ## 5 Limits
 
-- The colour sets are finite: lists of values, and records of them. Jensen's product (tuple), list, union and
-  subset colour sets, and a colour set of all the values of a schema, are not in the format: a proof needs a finite
-  state space. Nor are an expression on an input arc, and read or inhibitor arcs.
+- Colour sets are finite lists of values or records of them. Input and read arcs cannot use CEL.
 - A transition with handlers (`packages/runtime/docs/handlers.md`) is written as its expansion: a start
   transition, a busy place and an end transition.
