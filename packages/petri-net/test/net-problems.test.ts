@@ -20,6 +20,23 @@ function move(id: string): Transition<"x"> {
 const net: Net = { places: [a, b], transitions: [move("t1"), move("t2")] };
 
 describe("netProblems", () => {
+	test("checks read variables and the places of read and inhibitor arcs", () => {
+		const read = {
+			...move("t"),
+			inputs: [],
+			reads: move("t").inputs,
+			inhibitors: [{ place: b, expression: () => ["x"] }],
+			outputs: [],
+		};
+		expect(netProblems({ ...net, transitions: [read] })).toStrictEqual([]);
+		expect(netProblems({ places: [], transitions: [read] })).toStrictEqual([
+			"t: place a is not in the net",
+			"t: place b is not in the net",
+		]);
+		expect(
+			netProblems({ ...net, transitions: [{ ...read, reads: [{ place: b, variables: ["x"] }] }] }),
+		).toStrictEqual(["t: variable x has colour set Number, place b has Text"]);
+	});
 	test("a net with unique ids, declared places and consistent variables has no problem", () => {
 		expect(netProblems(net)).toStrictEqual([]);
 	});
@@ -49,7 +66,7 @@ describe("netProblems", () => {
 		]);
 	});
 
-	test("reports a variable that is undeclared, on no variable input arc, or of another colour set than its place", () => {
+	test("reports a variable that is undeclared, on no variable input or read arc, or of another colour set than its place", () => {
 		const wrong: Transition = {
 			id: transitionId("wrong"),
 			variables: { x: number, unused: number, y: number },
@@ -61,7 +78,7 @@ describe("netProblems", () => {
 			outputs: [],
 		};
 		expect(netProblems({ places: [a, b], transitions: [wrong] })).toStrictEqual([
-			"wrong: variable unused is on no variable input arc",
+			"wrong: variable unused is on no variable input or read arc",
 			"wrong: variable ghost on a is not declared",
 			"wrong: variable y has colour set Number, place b has Text",
 		]);
@@ -82,7 +99,7 @@ describe("netProblems", () => {
 		};
 		expect(netProblems({ places: [a, b], transitions: [computed] })).toStrictEqual([
 			"computed: place elsewhere is not in the net",
-			"computed: variable y is on no variable input arc",
+			"computed: variable y is on no variable input or read arc",
 		]);
 	});
 });

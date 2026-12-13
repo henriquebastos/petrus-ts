@@ -1,4 +1,4 @@
-import { bindingProblems, valueOf } from "./binding.ts";
+import { bindingArcs, bindingProblems, valueOf } from "./binding.ts";
 import type { PlaceId, TransitionId } from "./ids.ts";
 import type { KeyedMarking, Marking } from "./marking.ts";
 import { addTokens, keyedMarking, removeTokens } from "./marking.ts";
@@ -18,16 +18,18 @@ export type NotABinding = {
 	readonly problems: readonly string[];
 };
 
-/** The binding is right, but input places lack the tokens it takes. */
+/** The marking lacks required tokens or holds tokens that block the binding. */
 export type NotEnabled = {
 	readonly kind: "not-enabled";
 	readonly transition: TransitionId;
 	readonly shortfalls: readonly Shortfall[];
+	/** Present only when at least one token blocks the binding. */
+	readonly inhibited?: readonly { readonly place: PlaceId; readonly token: Token }[];
 };
 
 /**
  * Every enabled binding of `transition` in `marking`, each once. A variable takes its candidate values from the
- * places of the variable input arcs that list it. The order is fixed: variables in declaration order, then values in
+ * places of the variable input and read arcs that list it. The order is fixed: variables in declaration order, then values in
  * the order of those arcs and, within a place, in arrival order. An expression input arc's token outside its place's
  * colour set is a bug in the net, so it throws a TypeError. The transition must come from a net with no problems
  * (see `netProblems`).
@@ -96,39 +98,54 @@ export function whyNot(
 	if (problems.length > 0) {
 		return { kind: "not-a-binding", transition: transition.id, problems };
 	}
-	const shortfalls = [...demandByPlace(transition, binding)]
+	const shortfalls = [...demandByPlace(transition, binding, bindingArcs(transition))]
 		.map(([place, wanted]) => ({ place, missing: difference(keyedTokens(wanted), counts(place)) }))
 		.filter((shortfall) => shortfall.missing.length > 0);
+	const inhibited = [...inhibitorsByPlace(transition, binding)].flatMap(([place, tokens]) =>
+		tokens.filter((token) => counts(place).has(tokenKey(token))).map((token) => ({ place, token })),
+	);
+	if (inhibited.length > 0) {
+		return { kind: "not-enabled", transition: transition.id, shortfalls, inhibited };
+	}
 	return shortfalls.length > 0 ? { kind: "not-enabled", transition: transition.id, shortfalls } : undefined;
 }
 
 function candidates(transition: Transition, marking: KeyedMarking, variable: string): readonly Token[] {
 	return distinctTokens(
-		transition.inputs
+		bindingArcs(transition)
 			.filter((arc) => arc.variables?.includes(variable) === true)
 			.flatMap((arc) => marking.tokens(arc.place.id)),
 	);
 }
 
+function inhibitorsByPlace(transition: Transition, binding: Binding): ReadonlyMap<PlaceId, readonly Token[]> {
+	return demandByPlace(transition, binding, transition.inhibitors ?? [], "inhibitor");
+}
+
 /** Two arcs from the same place add up, so the check sees all the tokens the binding takes there. */
-export function demandByPlace(transition: Transition, binding: Binding): ReadonlyMap<PlaceId, readonly Token[]> {
+export function demandByPlace(
+	transition: Transition,
+	binding: Binding,
+	arcs: readonly InputArc[] = transition.inputs,
+	side: "input" | "inhibitor" = "input",
+): ReadonlyMap<PlaceId, readonly Token[]> {
 	const demand = new Map<PlaceId, readonly Token[]>();
-	for (const arc of transition.inputs) {
-		demand.set(arc.place.id, [...(demand.get(arc.place.id) ?? []), ...taken(transition, arc, binding)]);
+	for (const arc of arcs) {
+		demand.set(arc.place.id, [...(demand.get(arc.place.id) ?? []), ...taken(transition, arc, binding, side)]);
 	}
 	return demand;
 }
 
-function taken(transition: Transition, arc: InputArc, binding: Binding): readonly Token[] {
+function taken(transition: Transition, arc: InputArc, binding: Binding, side: "input" | "inhibitor"): readonly Token[] {
 	return arc.variables !== undefined
 		? arc.variables.map((variable) => valueOf(binding, variable))
-		: expressionTokens(transition, "input", arc, binding);
+		: expressionTokens(transition, side, arc, binding);
 }
 
 /** The tokens of an input or output arc expression. A token outside the place's colour set is a bug in the net. */
 export function expressionTokens(
 	transition: Transition,
-	side: "input" | "output",
+	side: "input" | "output" | "inhibitor",
 	arc: ExpressionInputArc | OutputArc,
 	binding: Binding,
 ): readonly Token[] {

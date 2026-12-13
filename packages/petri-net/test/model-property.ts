@@ -8,7 +8,7 @@ import {
 	chooseBinding,
 	markingArbitrary,
 	places,
-	transitionArbitrary,
+	ordinaryTransition,
 } from "./arbitraries.ts";
 
 /** Any function with the shape of `fire`. Gate fixtures pass broken versions here. */
@@ -62,8 +62,11 @@ export function modelEnables(
 ): boolean {
 	return (
 		modelIsBinding(transition, binding) &&
-		[...modelDemand(transition, binding)].every(([place, taken]) =>
-			taken.every((token) => count(tokens.get(place) ?? [], token) >= count(taken, token)),
+		(transition.inhibitors ?? []).every((arc) =>
+			arc.expression(binding).every((token) => count(tokens.get(arc.place.id) ?? [], token) === 0),
+		) &&
+		[...modelDemand({ ...transition, inputs: [...transition.inputs, ...(transition.reads ?? [])] }, binding)].every(
+			([place, taken]) => taken.every((token) => count(tokens.get(place) ?? [], token) >= count(taken, token)),
 		)
 	);
 }
@@ -142,10 +145,13 @@ class FireCommand implements fc.Command<Model, Real> {
 	}
 }
 
-/** Any sequence of firings gives the same tokens, in the same order, as the reference model. */
-export function modelProperty(fireUnderTest: Fire): fc.IProperty<[Marking, Iterable<fc.Command<Model, Real>>]> {
+/** The gate fixtures model ordinary arcs only. Test the real engine with all arc kinds. */
+export function modelProperty(
+	fireUnderTest: Fire,
+	transitions: fc.Arbitrary<Transition> = ordinaryTransition,
+): fc.IProperty<[Marking, Iterable<fc.Command<Model, Real>>]> {
 	const command = fc
-		.tuple(transitionArbitrary, choiceArbitrary)
+		.tuple(transitions, choiceArbitrary)
 		.map(([transition, choice]) => new FireCommand(fireUnderTest, transition, choice));
 	return fc.property(markingArbitrary, fc.commands([command], { maxCommands: 30 }), (initial, commands) => {
 		const setup = (): { model: Model; real: Real } => ({

@@ -1,6 +1,11 @@
-import type { Binding, Transition } from "./net.ts";
+import type { Binding, InputArc, Transition } from "./net.ts";
 import type { Token } from "./token.ts";
 import { tokenKey } from "./token.ts";
+
+/** Input arcs supply values first, then read arcs. */
+export function bindingArcs(transition: Transition): readonly InputArc[] {
+	return [...transition.inputs, ...(transition.reads ?? [])];
+}
 
 /**
  * Lists why `binding` is not a binding of `transition`: a variable with no value, a value for a name that is not

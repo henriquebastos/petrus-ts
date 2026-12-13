@@ -13,6 +13,7 @@ export type {
 	Binding,
 	ColourSet,
 	ExpressionInputArc,
+	InhibitorArc,
 	InputArc,
 	Net,
 	OutputArc,

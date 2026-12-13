@@ -20,7 +20,7 @@ function tokenMap(marking: Marking): ReadonlyMap<PlaceId, readonly Token[]> {
 
 describe("fire against a reference model", () => {
 	test("any sequence of firings matches the model", () => {
-		fc.assert(modelProperty(fire));
+		fc.assert(modelProperty(fire, transitionArbitrary));
 	});
 
 	test.prop([transitionArbitrary, markingArbitrary])(

@@ -49,7 +49,10 @@ export type OutputArc<V extends string = string> = {
 	readonly variables?: never;
 };
 
-/** A transition of a coloured net. `V` names its variables; each one occurs on a variable input arc. */
+/** An inhibitor arc blocks the binding if its place holds any token the expression returns. */
+export type InhibitorArc<V extends string = string> = OutputArc<V>;
+
+/** Each variable of a transition occurs on a variable input or read arc. */
 export type Transition<V extends string = string> = {
 	readonly id: TransitionId;
 	/** Each variable with its colour set. A variable's colour set is the colour set of each place it takes from. */
@@ -66,6 +69,9 @@ export type Transition<V extends string = string> = {
 	 */
 	readonly joinKeys?: Partial<Record<V, (value: Token) => string>>;
 	readonly inputs: readonly InputArc<V>[];
+	/** Read arcs bind like inputs but leave their tokens in place. */
+	readonly reads?: readonly InputArc<V>[];
+	readonly inhibitors?: readonly InhibitorArc<V>[];
 	readonly outputs: readonly OutputArc<V>[];
 };
 

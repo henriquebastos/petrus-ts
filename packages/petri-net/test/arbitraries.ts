@@ -98,7 +98,7 @@ const expressionArcArbitrary: fc.Arbitrary<ExpressionInputArc> = fc.record({
  * A transition whose variables are exactly the variables on its variable input arcs, all of colour set Value.
  * Some input arcs compute their tokens from the binding instead.
  */
-export const transitionArbitrary: fc.Arbitrary<Transition> = fc
+export const ordinaryTransition: fc.Arbitrary<Transition> = fc
 	.record({
 		id: fc.constantFrom("t1", "t2", "t3").map(transitionId),
 		inputs: fc.array(fc.oneof({ arbitrary: variableArcArbitrary, weight: 3 }, expressionArcArbitrary), {
@@ -116,6 +116,19 @@ export const transitionArbitrary: fc.Arbitrary<Transition> = fc
 				.filter((name) => transition.inputs.some((arc) => arc.variables?.includes(name) === true))
 				.map((name) => [name, valueColourSet]),
 		),
+	}));
+
+export const transitionArbitrary: fc.Arbitrary<Transition> = fc
+	.tuple(
+		ordinaryTransition,
+		fc.array(fc.boolean(), { maxLength: 3 }),
+		fc.array(expressionArcArbitrary, { maxLength: 2 }),
+	)
+	.map(([transition, read, inhibitors]) => ({
+		...transition,
+		inputs: transition.inputs.filter((_, index) => read[index] !== true),
+		reads: transition.inputs.filter((_, index) => read[index] === true),
+		inhibitors,
 	}));
 
 /**
@@ -140,8 +153,9 @@ export function chooseBinding(
 	tokensOf: (place: PlaceId) => readonly Token[],
 	choice: Choice,
 ): Binding {
+	const arcs = [...transition.inputs, ...(transition.reads ?? [])];
 	const values = Object.keys(transition.variables).map((name, index): [string, Token] => {
-		const arc = transition.inputs.find((input) => input.variables?.includes(name) === true);
+		const arc = arcs.find((input) => input.variables?.includes(name) === true);
 		const candidates = arc === undefined ? [] : tokensOf(arc.place.id);
 		return [name, candidates[choice.indices[index] ?? 0] ?? choice.fallbacks[index] ?? null];
 	});
@@ -162,7 +176,7 @@ export const markingArbitrary: fc.Arbitrary<Marking> = fc
 
 /** One to three transitions over the shared places, with ids t1, t2, t3 in definition order. */
 export const netArbitrary: fc.Arbitrary<Net> = fc
-	.array(transitionArbitrary, { minLength: 1, maxLength: 3 })
+	.array(ordinaryTransition, { minLength: 1, maxLength: 3 })
 	.map((transitions) => ({
 		places,
 		transitions: transitions.map((transition, index) => ({

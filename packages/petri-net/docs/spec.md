@@ -1,9 +1,6 @@
 # petri-net specification
 
-The package follows Jensen and Kristensen, _Coloured Petri Nets_ (2009), definition 4.2:
-
-> A binding element fires only when its guard holds and each input place holds the tokens its arcs take.
-> Pure firing returns a new marking without changing its input.
+The package extends Jensen and Kristensen, _Coloured Petri Nets_ (2009), definition 4.2.
 
 [steps.md](steps.md) covers steps of many binding elements.
 
@@ -14,7 +11,7 @@ The package follows Jensen and Kristensen, _Coloured Petri Nets_ (2009), definit
 - A **colour set** is a type of tokens. `ColourSet` has a name and a membership test, `contains`.
   A pi-schema schema becomes one through `compile(schema).check`, as in `test/fire.test.ts`.
 - A **place** holds a multiset of tokens of its colour set. A `PlaceId` names it.
-- A **transition** has **variables**, each with a colour set, a **guard**, input arcs and output arcs.
+- A **transition** has **variables**, each with a colour set, a **guard**, and arcs.
   A `TransitionId` names it.
   Guards must be pure and deterministic. The indexed engine caches each candidate's guard and input demand.
 - An **input arc** is a variable input arc or an expression input arc. Two arcs from the same place add up.
@@ -32,19 +29,18 @@ The package follows Jensen and Kristensen, _Coloured Petri Nets_ (2009), definit
   A place with no tokens is not in the marking. The marking is a plain JSON object, so a store keeps it as is.
 - A binding element **fires** (Jensen: occurs) by removing the tokens of its input arcs and adding the tokens of its
   output arcs.
-- A binding element is **enabled** when no input place has a **shortfall**: a token the binding takes that the
-  place does not hold.
+- A **read arc** binds like an input arc but takes nothing. An **inhibitor arc** tests for absence.
+  A binding element is **enabled** if each place holds its combined input and read demand
+  and no place holds a token that its inhibitor expression returns.
 - A **net** is a list of places and a list of transitions.
 
-Jensen's tuple (P, T, A, Σ, V, C, G, E, I) maps as: P, T are `Net.places`, `Net.transitions`; A, E are the arcs;
-V is `Transition.variables`; C is `Place.colourSet`; G is `Transition.guard`; Σ is the colour sets in use; I is the
-tokens of the first batch. Petrus differs in four ways:
+Petrus also differs from Jensen in these ways:
 
 - An input arc expression is a list of variables or an opaque function of the binding, with no patterns.
   A guard does the work of a pattern.
-- Each variable occurs on a variable input arc. Guards and arc expressions are opaque functions, so a variable
+- Each variable occurs on a variable input or read arc. Guards and arc expressions are opaque functions, so a variable
   that only they use could not be enumerated.
-- Two arcs from one place to one transition are allowed. They count as one arc whose expression is their sum.
+- Two input arcs from one place to one transition are allowed. They count as one arc whose expression is their sum.
 - A colour set holds only JSON values, so no `NaN` or infinity.
 
 ## 2 Invariants
@@ -56,7 +52,11 @@ Each invariant names the test that proves it. Paths are relative to this package
 - `enabledBindings` lists each binding that an independent model enables, and lists it once. Generated
   transitions include expression input arcs; the model computes their tokens itself.
   Test: `test/model.test.ts` "enabledBindings lists each binding the model enables, once".
-- A variable takes values only from its variable input arcs. The order of `enabledBindings` is fixed: variables in
+- Read and inhibitor arcs affect only enablement. Tests: `test/fire.test.ts` "a read arc binds a variable and firing leaves its tokens",
+  "read and input arcs from one place add up",
+  "an inhibitor arc disables a binding while its place holds a token that the arc gives",
+  "an inhibitor expression must give tokens of its place".
+- Input arcs supply values before read arcs. The order of `enabledBindings` is fixed: variables in
   declaration order, then values in the order of those arcs and, within a place, in arrival order.
   Tests: `test/fire.test.ts` "lists each enabled binding once: variables in declaration order, values in arrival
   order", "takes a variable's values only from the places of its own arcs", "takes a variable's values only
@@ -93,7 +93,7 @@ Each invariant names the test that proves it. Paths are relative to this package
   Tests: `test/fire.test.ts` "reports each wrong value as not-a-binding and does not run the guard",
   "reports a false guard as not-a-binding".
 - A binding element that is not enabled is an expected failure. `fire` returns `Err` with kind `not-enabled` and
-  the tokens that each input place lacks.
+  shortfalls and, when present, the place and token of each match in `inhibited`.
   Test: `test/fire.test.ts` "reports the tokens that each input place lacks as not-enabled".
 - An output token outside its place's colour set is a bug in the net. `fire` throws a `TypeError`.
   Test: `test/fire.test.ts` "throws a TypeError for an output token outside its place's colour set, a bug in the net".
@@ -103,16 +103,16 @@ Each invariant names the test that proves it. Paths are relative to this package
 - Removing a token that is not there can come only from a bug. `removeTokens` throws a `RangeError`.
   Test: `test/marking.test.ts` "refuses to remove a token that is not there, which only a bug can cause".
 - `netProblems` lists each id used twice, each arc to a place outside the net, each variable that is undeclared
-  or on no variable input arc, and each variable whose colour set is not the colour set of its place.
+  or on no variable input or read arc, and each variable whose colour set is not the colour set of its place.
   `markingProblems` lists each place outside the net, each place listed with no tokens, and each token outside its
   colour set. A caller that gets a problem has a bug.
-  Tests: `test/net-problems.test.ts`, with
+  Tests: `test/net-problems.test.ts` "checks read variables and the places of read and inhibitor arcs" and
   "checks variables on variable input arcs only, and checks the place of an expression input arc".
 
 ## 4 Boundaries
 
 - It imports no Node builtin or npm package and reads no clock or randomness, so it runs in any JavaScript runtime.
-- `enabledBindings` tries each combination of the distinct tokens on the variable input arcs' places, so its cost
+- `enabledBindings` tries each combination of the distinct tokens on input and read places, so its cost
   is the product of those counts. An expression input arc adds no factor: it runs at most once per combination.
   So compute tokens from one variable on an expression input arc, not with more variables and a guard.
   Test: `examples/classics/test/dining-philosophers.test.ts` "computes the forks once for each distinct hungry

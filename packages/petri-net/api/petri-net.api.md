@@ -83,6 +83,9 @@ export type IndexedMarking = {
 export function indexMarking(net: Net, marking: Marking): IndexedMarking;
 
 // @public
+export type InhibitorArc<V extends string = string> = OutputArc<V>;
+
+// @public
 export type InputArc<V extends string = string> = VariableInputArc<V> | ExpressionInputArc<V>;
 
 // @public
@@ -129,6 +132,10 @@ export type NotEnabled = {
     readonly kind: "not-enabled";
     readonly transition: TransitionId;
     readonly shortfalls: readonly Shortfall[];
+    readonly inhibited?: readonly {
+        readonly place: PlaceId;
+        readonly token: Token;
+    }[];
 };
 
 // @public
@@ -201,6 +208,8 @@ export type Transition<V extends string = string> = {
     readonly guard: (binding: Binding<V>) => boolean;
     readonly joinKeys?: Partial<Record<V, (value: Token) => string>>;
     readonly inputs: readonly InputArc<V>[];
+    readonly reads?: readonly InputArc<V>[];
+    readonly inhibitors?: readonly InhibitorArc<V>[];
     readonly outputs: readonly OutputArc<V>[];
 };
 

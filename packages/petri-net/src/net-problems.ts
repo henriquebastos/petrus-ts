@@ -1,10 +1,11 @@
+import { bindingArcs } from "./binding.ts";
 import type { Marking } from "./marking.ts";
 import type { ColourSet, Net, Place, Transition } from "./net.ts";
 import { tokenKey } from "./token.ts";
 
 /**
  * Lists what makes a net unusable: an id used twice, an arc to a place that is not in the net, a variable that is
- * not declared or is on no variable input arc, or a variable whose colour set is not the colour set of a place it
+ * not declared or is on no variable input or read arc, or a variable whose colour set is not the colour set of a place it
  * takes from.
  * An empty list means the net is well formed. A runtime refuses a net with problems.
  */
@@ -49,7 +50,7 @@ function duplicateIds(ids: readonly string[]): readonly string[] {
 }
 
 function arcProblems(net: Net, transition: Transition): readonly string[] {
-	return [...transition.inputs, ...transition.outputs]
+	return [...bindingArcs(transition), ...transition.outputs, ...(transition.inhibitors ?? [])]
 		.filter((arc) => !net.places.includes(arc.place))
 		.map((arc) => `${transition.id}: place ${arc.place.id} is not in the net`);
 }
@@ -58,14 +59,14 @@ type VariableUse = { readonly place: Place; readonly variable: string; readonly 
 
 function variableProblems(transition: Transition): readonly string[] {
 	const declared = new Map(Object.entries(transition.variables));
-	const uses = transition.inputs.flatMap((arc) =>
+	const uses = bindingArcs(transition).flatMap((arc) =>
 		arc.variables !== undefined
 			? arc.variables.map((variable) => ({ place: arc.place, variable, colourSet: declared.get(variable) }))
 			: [],
 	);
 	const unused = [...declared.keys()]
 		.filter((variable) => !uses.some((use) => use.variable === variable))
-		.map((variable) => `${transition.id}: variable ${variable} is on no variable input arc`);
+		.map((variable) => `${transition.id}: variable ${variable} is on no variable input or read arc`);
 	return [...unused, ...uses.flatMap((use) => useProblems(transition, use))];
 }
 
