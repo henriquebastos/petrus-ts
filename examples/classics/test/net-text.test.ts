@@ -5,6 +5,7 @@ import { netPlayCommand } from "@petrus/net-play";
 import { readNet } from "@petrus/net-text";
 import { describe, expect, test } from "vitest";
 import { initialMarking, mutualExclusion } from "../src/mutual-exclusion.ts";
+import { initialMarking as watchdogInitial } from "../src/watchdog.ts";
 
 const source = readFileSync(join(import.meta.dirname, "..", "nets", "mutual-exclusion.pnet"), "utf8");
 
@@ -70,6 +71,26 @@ describe("the classical nets as text", () => {
 		]);
 		expect(netPlayCommand([join(nets, "stuck.play")], (file) => files.get(file)).stdout).toBe(
 			`${join(nets, "stuck.play")}: passed (8 steps played)\n`,
+		);
+	});
+
+	test("proves and plays the watchdog net", () => {
+		const nets = join(import.meta.dirname, "..", "nets");
+		const text = readFileSync(join(nets, "watchdog.pnet"), "utf8");
+		const read = readNet(text);
+		expect(read.ok ? read.value.initial : undefined).toStrictEqual(watchdogInitial);
+		const report = checkNet(text, { maxStates: 10_000 });
+		expect(report.passed).toBe(true);
+		expect(report.diagnostics.map(({ code, proof }) => [code, proof])).toStrictEqual([
+			["PA301", "state-space"],
+			["PA302", "state-space"],
+			["PA303", "state-space"],
+			["PA304", "structural"],
+			["PA305", "structural"],
+		]);
+		const play = join(nets, "watchdog.play");
+		expect(netPlayCommand([play], (file) => readFileSync(file, "utf8")).stdout).toBe(
+			`${play}: passed (7 steps played)\n`,
 		);
 	});
 

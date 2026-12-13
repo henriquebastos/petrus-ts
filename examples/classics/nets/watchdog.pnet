@@ -1,0 +1,25 @@
+net watchdog "A watchdog expires each job with no answer by its deadline"
+colour Id = "a" | "b"
+colour Tick = 0 | 1 | 2
+colour Job = { id: Id, deadline: Tick }
+place (clock): Tick
+place (running): Job
+place (answered): Id
+place (closed): Id
+place (expired): Id
+(clock) -t-> [tick] -`t + 1`-> (clock)
+guard [tick] `t < 2`
+(running) -j-> [answer] -j-> (running)
+[answer] -`j.id`-> (answered)
+(answered) -`j.id`->0 [answer]
+(running) -j-> [close] -`j.id`-> (closed)
+(answered) -i-> [close]
+guard [close] `i == j.id`
+(running) -j-> [expire] -`j.id`-> (expired)
+(clock) -t->? [expire]
+(answered) -`j.id`->0 [expire]
+guard [expire] `t >= j.deadline`
+marking initial (clock) <- 0
+marking initial (running) <- {"id": "a", "deadline": 1}, {"id": "b", "deadline": 2}
+final (clock) + (closed), (clock) + (expired), (clock) + (closed) + (expired)
+invariant "each job ends once" (running) + (closed) + (expired) = 2

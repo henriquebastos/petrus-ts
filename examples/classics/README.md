@@ -9,6 +9,7 @@ Tools for modelling and validation of concurrent systems" (STTT 9, 2007), sectio
 delay of its timed form in Fig. 14. The nets are their usual Petri-net forms, with each piece of outside work
 as a handler. [docs/order-process.md](docs/order-process.md) adds a workflow net with cancellation;
 [docs/scale.md](docs/scale.md) has scale runs and count budgets.
+The [watchdog](docs/watchdog.md) uses read and inhibitor arcs to expire jobs without answers.
 The [viewer](docs/viewer.md) shows recorded runs.
 
 Each net in `src/` has handlers over an outside-service port. Its test in `test/` runs it

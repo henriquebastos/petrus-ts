@@ -1,0 +1,8 @@
+net "watchdog.pnet"
+fire [tick] t = 0
+fire [expire] j = {"id": "a", "deadline": 1}, t = 1
+fire [answer] j = {"id": "b", "deadline": 2}
+expect not enabled [expire]
+fire [close] j = {"id": "b", "deadline": 2}, i = "b"
+fire [tick] t = 1
+expect quiescent
