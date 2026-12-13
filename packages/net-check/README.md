@@ -74,6 +74,8 @@ Paths are relative to this package.
   `test/check.test.ts` "a lock that is never given back gives the shortest path to the deadlock and to the broken
   invariant", "finds the deadlock of the philosophers who each hold one fork, without a final line" and
   "points an unbounded place and a dead transition at their lines".
+- If a sequence adds tokens but cannot repeat because of an inhibitor, a PA301 warning names the arc.
+  Test: `test/check.test.ts` "PA301 names the inhibitor that stops a sequence from repeating".
 - An invariant's sums are exact for any weights the text accepts. Test: `test/check.test.ts`
   "an invariant with weights near 2^53 is refuted by its exact sum, and weights beyond them are an error".
 - An invariant that each transition keeps is proved structurally, even on an unbounded net, and the JSON says so.

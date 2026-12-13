@@ -92,6 +92,9 @@ Paths are relative to this package.
   "finds every name and token of the play in the net before it plays a step".
   A record token is found with any order of keys, and a wrong one names its field. Test: `test/play.test.ts`
   "plays a net of records, and a token with a wrong field names the field".
+- A `fire` can name a variable from a read arc. The token stays on its place. An inhibitor excludes only
+  the bindings for which its place holds a matching token. Test: `test/play.test.ts`
+  "a fire can name a read variable and an inhibitor blocks only the matching binding".
 - A failing step gives one error with what the net can do instead. Tests: `test/play.test.ts`
   "stops at a transition that is not enabled and lists what is",
   "refuses to guess between two bindings, and names a binding that is not enabled" and

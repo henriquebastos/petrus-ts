@@ -149,6 +149,28 @@ describe("examples", () => {
 		]);
 	});
 
+	test("PA301 names the inhibitor that stops a sequence from repeating", () => {
+		const source = [
+			"net flag",
+			"(flag) ->0 [raise] -> (flag)",
+			"(flag) ->? [log] -> (entry)",
+			"(entry) ->0 [log]",
+			"final (flag) + (entry)",
+		].join("\n");
+		const partial = checkNet(source, { maxStates: 2 });
+		expect(partial.passed).toBe(true);
+		expect(lines(partial)[0]).toBe(
+			"f.pnet:1:1: warning[PA301]: cannot decide whether the net is bounded: the search stopped at its limit of 2 states before it found every reachable marking. The inhibitor arc from (flag) to [raise] prevents a sequence that adds tokens from repeating",
+		);
+		const complete = checkNet(source, { maxStates: 3 });
+		expect(complete.passed).toBe(true);
+		expect(lines(complete).slice(0, 3)).toStrictEqual([
+			"f.pnet:1:1: note[PA301]: the net is bounded (proved on the state space)",
+			"  (flag) holds at most 1",
+			"  (entry) holds at most 1",
+		]);
+	});
+
 	test("an invariant with weights near 2^53 is refuted by its exact sum, and weights beyond them are an error", () => {
 		const places = "place (a): UNIT\nplace (d): UNIT\n(c) -> [t] -> (b)\n";
 		const marked = ["a", "b", "c", "d"].map((place) => `marking initial (${place}) <- ()\n`).join("");

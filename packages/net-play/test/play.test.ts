@@ -70,6 +70,27 @@ expect quiescent
 		expect(report).toStrictEqual({ passed: true, played: 4, diagnostics: [] });
 	});
 
+	test("a fire can name a read variable and an inhibitor blocks only the matching binding", () => {
+		const jobs = lowered(`colour Job = "a" | "b"
+place (jobs): Job
+place (sent): Job
+(jobs) -j->? [send] -j-> (sent)
+(sent) -j->0 [send]
+marking initial (jobs) <- "a", "b"
+`);
+		const { document, diagnostics } = parsePlay(`fire [send] j = "b"
+expect (jobs) == "a", "b"
+expect (sent) == "b"
+expect enabled [send]
+fire [send]
+expect (sent) == "a", "b"
+expect not enabled [send]
+expect quiescent
+`);
+		expect(diagnostics).toStrictEqual([]);
+		expect(runPlay(document, jobs)).toStrictEqual({ passed: true, played: 8, diagnostics: [] });
+	});
+
 	test("stops at a transition that is not enabled and lists what is", () => {
 		const report = played("expect (mutex) count 1\nfire [leave]\nexpect quiescent\n");
 		expect(report.played).toBe(1);
