@@ -2,7 +2,8 @@ import { createRoot } from "react-dom/client";
 import type { FetchLike } from "../src/ui/api.ts";
 import { createControlApi } from "../src/ui/api.ts";
 import { ControlPanel } from "../src/ui/control-panel.tsx";
-import type { Bridge, OpenEvents } from "../src/ui/seams.ts";
+import { createPollingEvents } from "../src/ui/poll-events.ts";
+import type { Bridge } from "../src/ui/seams.ts";
 import "@xyflow/react/dist/style.css";
 import "@petrus/net-viewer-react/style.css";
 
@@ -19,20 +20,10 @@ declare global {
 	}
 }
 
-function subscribeEvents(path: string, listener: Parameters<OpenEvents>[1]): () => void {
-	const source = new EventSource(path);
-	const onMessage = (event: MessageEvent<string>): void => {
-		listener.message(event.data);
-	};
-	const onError = (): void => {
-		listener.error();
-	};
-	source.addEventListener("message", onMessage);
-	source.addEventListener("error", onError);
+function runTimeout(callback: () => void, delayMs: number): () => void {
+	const timerId = window.setTimeout(callback, delayMs);
 	return () => {
-		source.removeEventListener("message", onMessage);
-		source.removeEventListener("error", onError);
-		source.close();
+		window.clearTimeout(timerId);
 	};
 }
 
@@ -74,10 +65,16 @@ function mount(): void {
 	if (root === null) {
 		throw new Error("The control panel root is missing");
 	}
+	const fetcher = sidecarFetch();
+	const openEvents = createPollingEvents({
+		fetcher,
+		setTimer: runTimeout,
+		isHidden: () => document.hidden,
+	});
 	createRoot(root).render(
 		<ControlPanel
-			api={createControlApi(sidecarFetch())}
-			openEvents={subscribeEvents}
+			api={createControlApi(fetcher)}
+			openEvents={openEvents}
 			bridge={sidecarBridge()}
 			timer={runInterval}
 			clock={formatClock}

@@ -7,6 +7,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import type { PetrusHost, UiAsset } from "@petrus/host";
 import { asConversationId, dispatchHostRpc, serializeJson, WorkflowCatalogDoc } from "@petrus/host";
+import type { LiveMessage } from "@petrus/net-view-model";
 import { messageOf } from "./secrets.ts";
 import type { StopHookAlert } from "./stop-hook.ts";
 
@@ -44,34 +45,49 @@ const missingUi = `<!doctype html><html><head><meta charset="utf-8"><title>Petru
 <h1>Petrus Control Panel is not built</h1><p>Run <code>pnpm --filter @petrus/antigravity build:ui</code>.</p></body></html>`;
 const missingUiAsset: UiAsset = { type: "text/html; charset=utf-8", body: Buffer.from(missingUi, "utf8") };
 
+type ServerState = {
+	inboxVersion: number;
+};
+
 /**
  * Serves the Control Panel on `127.0.0.1`: the built UI, Antigravity's preload, JSON reads of the inbox, the
- * instances (with their metadata, such as the `.pnet` path) and the alerts, server-sent events for the inbox and for
- * each instance's live frames, and `POST api/rpc/<method>` for `CONTROL_PANEL_METHODS`. GET requests need no token,
- * as with Antigravity's own sidecar SDK; every other request needs the sidecar token when one is set.
+ * instances (with their metadata, such as the `.pnet` path) and the alerts, server-sent events and cursor-based
+ * poll endpoints for the inbox and each instance's live frames, and `POST api/rpc/<method>` for
+ * `CONTROL_PANEL_METHODS`. GET requests need no token, as with Antigravity's own sidecar SDK; every other request
+ * needs the sidecar token when one is set.
  */
 export async function openControlPanelServer(options: ControlPanelServerOptions): Promise<ControlPanelServer> {
 	const streams = new Set<() => void>();
+	const state: ServerState = { inboxVersion: 0 };
+	const unwatchChanges = options.host.watchChanges(() => {
+		state.inboxVersion += 1;
+	});
 	const server = createServer((req, res) => {
-		void route(options, streams, req, res).catch((error: unknown) => {
+		void route(options, streams, state, req, res).catch((error: unknown) => {
 			options.onError?.(error);
 			if (!res.headersSent) {
 				writeJson(res, 500, { ok: false, error: messageOf(error) }, options);
 			}
 		});
 	});
-	await new Promise<void>((resolveListen, rejectListen) => {
-		server.once("error", rejectListen);
-		server.listen(options.port, "127.0.0.1", () => {
-			resolveListen();
+	try {
+		await new Promise<void>((resolveListen, rejectListen) => {
+			server.once("error", rejectListen);
+			server.listen(options.port, "127.0.0.1", () => {
+				resolveListen();
+			});
 		});
-	});
+	} catch (error) {
+		unwatchChanges();
+		throw error;
+	}
 	const address = server.address();
 	const port = typeof address === "object" && address !== null ? (address satisfies AddressInfo).port : options.port;
 	return {
 		port,
 		url: `http://127.0.0.1:${String(port)}/`,
 		close: async () => {
+			unwatchChanges();
 			for (const end of [...streams]) {
 				end();
 			}
@@ -93,6 +109,7 @@ function allowedHost(options: ControlPanelServerOptions, req: IncomingMessage): 
 async function route(
 	options: ControlPanelServerOptions,
 	streams: Set<() => void>,
+	state: ServerState,
 	req: IncomingMessage,
 	res: ServerResponse,
 ): Promise<void> {
@@ -101,12 +118,13 @@ async function route(
 		writeJson(res, 403, { ok: false, error: "forbidden host header" }, options);
 		return;
 	}
-	await routeMethod(options, streams, req, url, res);
+	await routeMethod(options, streams, state, req, url, res);
 }
 
 async function routeMethod(
 	options: ControlPanelServerOptions,
 	streams: Set<() => void>,
+	state: ServerState,
 	req: IncomingMessage,
 	url: URL,
 	res: ServerResponse,
@@ -120,7 +138,7 @@ async function routeMethod(
 		return;
 	}
 	if (req.method === "GET") {
-		await routeGet(options, streams, url.pathname, res);
+		await routeGet(options, streams, state, url, res);
 		return;
 	}
 	await routeAuthenticatedPost(options, req, url, res);
@@ -153,9 +171,11 @@ function hasToken(token: string | undefined, req: IncomingMessage, url: URL): bo
 async function routeGet(
 	options: ControlPanelServerOptions,
 	streams: Set<() => void>,
-	path: string,
+	state: ServerState,
+	url: URL,
 	res: ServerResponse,
 ): Promise<void> {
+	const path = url.pathname;
 	if (path === "/health") {
 		writeJson(res, 200, { ok: true }, options);
 		return;
@@ -165,7 +185,7 @@ async function routeGet(
 		return;
 	}
 	if (path.startsWith("/api/")) {
-		writeJson(res, 200, { ok: true, value: await readApi(options, path.slice("/api/".length)) }, options);
+		writeJson(res, 200, { ok: true, value: await readApi(options, state, url) }, options);
 		return;
 	}
 	serveAsset(options, path, res);
@@ -184,7 +204,8 @@ function serveHead(options: ControlPanelServerOptions, path: string, res: Server
 	writeHeadOnly(res, 404, "application/json; charset=utf-8", options);
 }
 
-async function readApi(options: ControlPanelServerOptions, path: string): Promise<JsonValue> {
+async function readApi(options: ControlPanelServerOptions, state: ServerState, url: URL): Promise<JsonValue> {
+	const path = url.pathname.slice("/api/".length);
 	if (path === "inbox") {
 		return serializeJson(await options.host.inbox());
 	}
@@ -194,7 +215,87 @@ async function readApi(options: ControlPanelServerOptions, path: string): Promis
 	if (path === "alerts") {
 		return serializeJson(await options.alerts());
 	}
-	return instanceSnapshot(options.host, path);
+	return readDynamicApi(options.host, state, path, url.searchParams);
+}
+
+async function readDynamicApi(
+	host: PetrusHost,
+	state: ServerState,
+	path: string,
+	query: URLSearchParams,
+): Promise<JsonValue> {
+	if (path === "poll/inbox") {
+		return pollInbox(host, state.inboxVersion, query);
+	}
+	if (path.startsWith("poll/live/")) {
+		return pollLive(host, path.slice("poll/".length), query);
+	}
+	return instanceSnapshot(host, path);
+}
+
+async function pollInbox(host: PetrusHost, version: number, query: URLSearchParams): Promise<JsonValue> {
+	if (query.get("since") === String(version)) {
+		return { version, changed: false };
+	}
+	return { version, changed: true, inbox: serializeJson(await host.inbox()) };
+}
+
+function pollLive(host: PetrusHost, topic: string, query: URLSearchParams): JsonValue {
+	const liveId = liveInstanceId(topic);
+	if (liveId === undefined) {
+		throw new Error(`unknown path: /api/poll/${topic}`);
+	}
+	let snapshot: LiveMessage | undefined;
+	const unsubscribe = host.liveFrames(liveId, (message) => {
+		snapshot = message;
+	});
+	unsubscribe();
+	return serializeJson(liveDelta(snapshot, query));
+}
+
+function parseCursor(raw: string | null): number | undefined {
+	if (raw === null || !/^\d+$/u.test(raw)) {
+		return undefined;
+	}
+	return Number(raw);
+}
+
+function matchesCursor(instance: string, total: number, query: URLSearchParams): number | undefined {
+	if (query.get("instance") !== instance) {
+		return undefined;
+	}
+	const from = parseCursor(query.get("from"));
+	return from !== undefined && from <= total ? from : undefined;
+}
+
+function liveDelta(snapshot: LiveMessage | undefined, query: URLSearchParams): LiveMessage | null {
+	if (snapshot === undefined) {
+		return null;
+	}
+	if (snapshot.type !== "recording") {
+		return snapshot;
+	}
+	return recordingDelta(snapshot, query);
+}
+
+function recordingDelta(
+	snapshot: Extract<LiveMessage, { readonly type: "recording" }>,
+	query: URLSearchParams,
+): LiveMessage | null {
+	const total = snapshot.recording.frames.length;
+	const from = matchesCursor(snapshot.instance, total, query);
+	if (from === undefined) {
+		return snapshot;
+	}
+	if (from === total) {
+		return null;
+	}
+	return {
+		type: "frames",
+		from,
+		frames: snapshot.recording.frames.slice(from),
+		committedMarking: snapshot.recording.committedMarking,
+	};
 }
 
 async function instanceSnapshot(host: PetrusHost, path: string): Promise<JsonValue> {
@@ -285,6 +386,7 @@ function streamEvents(
 	};
 	streams.add(end);
 	res.once("close", end);
+	res.once("error", end);
 }
 
 function liveInstanceId(topic: string): ReturnType<typeof asConversationId> | undefined {

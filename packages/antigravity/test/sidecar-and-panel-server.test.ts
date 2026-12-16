@@ -205,6 +205,43 @@ describe("startAntigravitySidecar, openControlPanelServer and loadUiAssets", () 
 			expect((await fetch(`${base}api/events/unknown`)).status).toBe(404);
 			expect((await fetch(`${base}api/events/live/9999999999999999999999999`)).status).toBe(404);
 
+			// Cursor-based poll endpoints serve inbox and live recordings without holding HTTP/1.1 connections open.
+			const pollInboxFirst = parseWith(
+				obj(
+					{ version: int(), changed: bool(), inbox: obj({ pendingOps: arr(unknown()) }, { open: true }) },
+					{ open: true },
+				),
+				parseWith(envelope, await (await fetch(`${base}api/poll/inbox`)).json()).value,
+			);
+			expect(pollInboxFirst.changed).toBe(true);
+			expect(pollInboxFirst.inbox.pendingOps).toHaveLength(1);
+			const pollInboxSame = parseWith(
+				obj({ version: int(), changed: bool() }, { open: true }),
+				parseWith(
+					envelope,
+					await (await fetch(`${base}api/poll/inbox?since=${String(pollInboxFirst.version)}`)).json(),
+				).value,
+			);
+			expect(pollInboxSame.changed).toBe(false);
+
+			const livePollUrl = `${base}api/poll/live/${String(started.instanceId)}`;
+			const pollLiveFirst = parseWith(
+				obj(
+					{ type: str(), instance: str(), recording: obj({ frames: arr(unknown()) }, { open: true }) },
+					{ open: true },
+				),
+				parseWith(envelope, await (await fetch(livePollUrl)).json()).value,
+			);
+			expect(pollLiveFirst.type).toBe("recording");
+			const liveCursorParams = new URLSearchParams({
+				instance: pollLiveFirst.instance,
+				from: String(pollLiveFirst.recording.frames.length),
+			});
+			expect(
+				parseWith(envelope, await (await fetch(`${livePollUrl}?${liveCursorParams.toString()}`)).json()).value,
+			).toBeNull();
+			expect((await fetch(`${base}api/poll/live/bad`)).status).toBe(500);
+
 			// Non-GET requires the sidecar UI token; disallowed methods return 404.
 			const unauth = await fetch(`${base}api/rpc/decide`, { method: "POST", body: "{}" });
 			expect(unauth.status).toBe(401);
@@ -230,6 +267,27 @@ describe("startAntigravitySidecar, openControlPanelServer and loadUiAssets", () 
 			expect(decided.status).toBe(200);
 			expect(parseWith(envelope, await decided.json()).ok).toBe(true);
 			await sidecar.host.waitUntilQuiescent(BACKGROUND_CONTEXT);
+
+			// Polling with the previous cursors now returns the updated inbox and incremental live frames.
+			const pollInboxAfter = parseWith(
+				obj(
+					{ version: int(), changed: bool(), inbox: obj({ pendingOps: arr(unknown()) }, { open: true }) },
+					{ open: true },
+				),
+				parseWith(
+					envelope,
+					await (await fetch(`${base}api/poll/inbox?since=${String(pollInboxFirst.version)}`)).json(),
+				).value,
+			);
+			expect(pollInboxAfter.changed).toBe(true);
+			expect(pollInboxAfter.inbox.pendingOps).toHaveLength(0);
+			const pollLiveDelta = parseWith(
+				obj({ type: str(), from: int(), frames: arr(unknown()) }, { open: true }),
+				parseWith(envelope, await (await fetch(`${livePollUrl}?${liveCursorParams.toString()}`)).json()).value,
+			);
+			expect(pollLiveDelta.type).toBe("frames");
+			expect(pollLiveDelta.from).toBe(pollLiveFirst.recording.frames.length);
+			expect(pollLiveDelta.frames.length).toBeGreaterThan(0);
 
 			// Unknown API path reports 500 cleanly.
 			const badApi = await fetch(`${base}api/nope`);
