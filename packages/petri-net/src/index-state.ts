@@ -1,5 +1,6 @@
 import type { Candidate, Domain, TransitionIndex } from "./candidate-binding.ts";
 import { transitionIndex } from "./candidate-binding.ts";
+import { allInputTransitions } from "./handlers.ts";
 import type { PlaceId } from "./ids.ts";
 import type { MarkingJournalOp } from "./marking-journal.ts";
 import type { Binding, Net } from "./net.ts";
@@ -17,7 +18,7 @@ export type IndexState = {
 };
 
 export function indexState(net: Net): IndexState {
-	const transitions = net.transitions.map(transitionIndex);
+	const transitions = allInputTransitions(net).map(transitionIndex);
 	const state: IndexState = {
 		places: new Map(),
 		placeOrder: new Set(),

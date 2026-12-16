@@ -11,6 +11,9 @@ export function addTokens(marking: Marking, place: PlaceId, tokens: readonly Tok
 export function addTokensIndexed(indexed: IndexedMarking, place: PlaceId, tokens: readonly Token[]): IndexedMarking;
 
 // @public
+export function asInputTransition<V extends string = string>(handler: HandlerTransition<V>): Transition<V>;
+
+// @public
 export type Binding<V extends string = string> = Readonly<Record<V, Token>>;
 
 // @public
@@ -30,6 +33,12 @@ export type ColourSet = {
     readonly name: string;
     readonly contains: (token: Token) => boolean;
 };
+
+// @public
+export function completeHandler(handler: HandlerTransition, binding: Binding, result: HandlerResult, marking: Marking): Result<Marking, NotABinding | NotAResult>;
+
+// @public
+export function completeHandlerIndexed(handler: HandlerTransition, binding: Binding, result: HandlerResult, indexed: IndexedMarking): Result<IndexedMarking, NotABinding | NotAResult>;
 
 // @public
 export const definitionOrder: SelectionPolicy;
@@ -75,6 +84,30 @@ export type FiredStep = {
 export function fireStep(net: Net, marking: Marking, policy: SelectionPolicy): FiredStep;
 
 // @public
+export type HandlerResult = {
+    readonly variant: string;
+    readonly value: Token;
+};
+
+// @public
+export type HandlerResultArc<V extends string = string> = {
+    readonly place: Place;
+    readonly expression: (binding: Binding<V>, value: Token) => readonly Token[];
+};
+
+// @public
+export type HandlerTransition<V extends string = string> = Omit<Transition<V>, "outputs"> & {
+    readonly variants: Readonly<Record<string, HandlerVariant<V>>>;
+};
+
+// @public
+export type HandlerVariant<V extends string = string> = {
+    readonly value: ColourSet;
+    readonly domain?: readonly Token[];
+    readonly outputs: readonly HandlerResultArc<V>[];
+};
+
+// @public
 export type IndexedMarking = {
     readonly journal: readonly MarkingJournalOp[];
 };
@@ -112,6 +145,7 @@ export function markingProblems(net: Net, marking: Marking): readonly string[];
 export type Net = {
     readonly places: readonly Place[];
     readonly transitions: readonly Transition[];
+    readonly handlers?: readonly HandlerTransition[];
 };
 
 // @public
@@ -120,6 +154,13 @@ export function netProblems(net: Net): readonly string[];
 // @public
 export type NotABinding = {
     readonly kind: "not-a-binding";
+    readonly transition: TransitionId;
+    readonly problems: readonly string[];
+};
+
+// @public
+export type NotAResult = {
+    readonly kind: "not-a-result";
     readonly transition: TransitionId;
     readonly problems: readonly string[];
 };
@@ -165,7 +206,13 @@ export function placeId(name: string): PlaceId;
 export function removeTokens(marking: Marking, place: PlaceId, tokens: readonly Token[]): Marking;
 
 // @public
+export function reserveHandler(handler: HandlerTransition, binding: Binding, marking: Marking): Result<Marking, NotABinding | NotEnabled>;
+
+// @public
 export type Result<TValue, TError> = Ok<TValue> | Err<TError>;
+
+// @public
+export function resultProblems(handler: HandlerTransition, result: HandlerResult): readonly string[];
 
 // @public
 export type SelectionPolicy = (enabled: readonly BindingElement[]) => readonly BindingElement[];

@@ -1,24 +1,25 @@
+import { allInputTransitions } from "./handlers.ts";
 import type { Marking } from "./marking.ts";
-import type { ColourSet, Net, Place, Transition } from "./net.ts";
+import type { ColourSet, HandlerTransition, Net, Place, Transition } from "./net.ts";
 import { tokenKey } from "./token.ts";
 
 /**
  * Lists what makes a net unusable: an id used twice, an arc to a place that is not in the net, a variable that is
- * not declared or is on no variable input arc, or a variable whose colour set is not the colour set of a place it
- * takes from.
+ * not declared or is on no variable input arc, a variable whose colour set is not the colour set of a place it
+ * takes from, or a handler variant domain entry outside its colour set.
  * An empty list means the net is well formed. A runtime refuses a net with problems.
  */
 export function netProblems(net: Net): readonly string[] {
+	const handlers = net.handlers ?? [];
+	const inputs = allInputTransitions(net);
 	return [
 		...duplicateIds(net.places.map((place) => place.id)),
-		...duplicateIds(net.transitions.map((transition) => transition.id)),
+		...duplicateIds(inputs.map((transition) => transition.id)),
 		...net.transitions.flatMap((transition) => arcProblems(net, transition)),
-		...net.transitions.flatMap(variableProblems),
-		...net.transitions.flatMap((transition) =>
-			Object.keys(transition.joinKeys ?? {})
-				.filter((name) => !Object.hasOwn(transition.variables, name))
-				.map((name) => `${transition.id}: joinKeys variable ${name} is not declared`),
-		),
+		...handlers.flatMap((handler) => handlerArcProblems(net, handler)),
+		...handlers.flatMap(handlerDomainProblems),
+		...inputs.flatMap(variableProblems),
+		...inputs.flatMap(joinKeyProblems),
 	];
 }
 
@@ -52,6 +53,31 @@ function arcProblems(net: Net, transition: Transition): readonly string[] {
 	return [...transition.inputs, ...transition.outputs]
 		.filter((arc) => !net.places.includes(arc.place))
 		.map((arc) => `${transition.id}: place ${arc.place.id} is not in the net`);
+}
+
+function handlerArcProblems(net: Net, handler: HandlerTransition): readonly string[] {
+	const outputs = Object.values(handler.variants).flatMap((variant) => variant.outputs);
+	return [...handler.inputs, ...outputs]
+		.filter((arc) => !net.places.includes(arc.place))
+		.map((arc) => `${handler.id}: place ${arc.place.id} is not in the net`);
+}
+
+function handlerDomainProblems(handler: HandlerTransition): readonly string[] {
+	const entries = Object.entries(handler.variants);
+	if (entries.length === 0) {
+		return [`${handler.id}: handler has no variants`];
+	}
+	return entries.flatMap(([name, variant]) =>
+		(variant.domain ?? [])
+			.filter((token) => !variant.value.contains(token))
+			.map((token) => `${handler.id}:${name}: domain ${tokenKey(token)} is not in ${variant.value.name}`),
+	);
+}
+
+function joinKeyProblems(transition: Transition): readonly string[] {
+	return Object.keys(transition.joinKeys ?? {})
+		.filter((name) => !Object.hasOwn(transition.variables, name))
+		.map((name) => `${transition.id}: joinKeys variable ${name} is not declared`);
 }
 
 type VariableUse = { readonly place: Place; readonly variable: string; readonly colourSet: ColourSet | undefined };

@@ -1,4 +1,5 @@
 import { demandByPlace, enabledBindingsIn, produce, whyNot } from "./fire.ts";
+import { allInputTransitions } from "./handlers.ts";
 import type { PlaceId, TransitionId } from "./ids.ts";
 import type { KeyedMarking, Marking } from "./marking.ts";
 import { keyedMarking, removeTokens } from "./marking.ts";
@@ -31,7 +32,7 @@ export function enabledElements(net: Net, marking: Marking): readonly BindingEle
 }
 
 function enabledElementsIn(net: Net, marking: KeyedMarking): readonly BindingElement[] {
-	return net.transitions.flatMap((transition) =>
+	return allInputTransitions(net).flatMap((transition) =>
 		enabledBindingsIn(transition, marking).map((binding) => ({ transition: transition.id, binding })),
 	);
 }
@@ -64,7 +65,7 @@ export function fireStep(net: Net, marking: Marking, policy: SelectionPolicy): F
 
 /** Walks the elements in order and takes each one whose input tokens the ones taken before it left free. */
 function allocate(net: Net, marking: KeyedMarking, elements: readonly BindingElement[]): readonly Taken[] {
-	const byId = new Map(net.transitions.map((transition) => [transition.id, transition]));
+	const byId = new Map(allInputTransitions(net).map((transition) => [transition.id, transition]));
 	const free = new Map<PlaceId, Map<string, number>>();
 	const freeAt = (place: PlaceId): Map<string, number> => {
 		const counts = free.get(place) ?? new Map(marking.counts(place));

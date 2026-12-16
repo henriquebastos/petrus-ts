@@ -1,7 +1,10 @@
 import { bindingProblems } from "./binding.ts";
 import type { Candidate, TransitionIndex } from "./candidate-binding.ts";
 import { compareCandidates, countsFor } from "./candidate-binding.ts";
+import type { NotABinding } from "./fire.ts";
 import { expressionTokens } from "./fire.ts";
+import type { NotAResult } from "./handlers.ts";
+import { evaluateCompletion } from "./handlers.ts";
 import type { PlaceId } from "./ids.ts";
 import type { Changes } from "./index-notify.ts";
 import { changed, notify } from "./index-notify.ts";
@@ -9,8 +12,10 @@ import type { IndexState } from "./index-state.ts";
 import { countAt, placeIn } from "./index-state.ts";
 import type { IndexedMarking } from "./indexed-marking.ts";
 import { appendToIndex, consumeIndex, ownIndex, readIndex } from "./indexed-marking.ts";
-import type { Transition } from "./net.ts";
+import type { Binding, HandlerResult, HandlerTransition, Transition } from "./net.ts";
 import { removeIndexed } from "./place-index.ts";
+import type { Result } from "./result.ts";
+import { ok } from "./result.ts";
 import type { BindingElement, SelectionPolicy } from "./step.ts";
 
 type Demand = ReadonlyMap<PlaceId, ReadonlyMap<string, number>>;
@@ -62,6 +67,30 @@ export function stepIndexed(
 	}
 	notify(state, changes);
 	return { indexed: ownIndex(state), fired: taken.map(({ element }) => element), limited: false };
+}
+
+/**
+ * Completes a reserved handler transition on an indexed marking. All validation and output evaluation run before
+ * mutating the index, so a returned error leaves `indexed` unspent and untouched.
+ */
+export function completeHandlerIndexed(
+	handler: HandlerTransition,
+	binding: Binding,
+	result: HandlerResult,
+	indexed: IndexedMarking,
+): Result<IndexedMarking, NotABinding | NotAResult> {
+	readIndex(indexed);
+	const evaluated = evaluateCompletion(handler, binding, result);
+	if (!evaluated.ok) {
+		return evaluated;
+	}
+	const state = consumeIndex(indexed);
+	const changes: Changes = new Map();
+	for (const [place, tokens] of evaluated.value) {
+		appendToIndex(state, place, tokens, changes);
+	}
+	notify(state, changes);
+	return ok(ownIndex(state));
 }
 
 function allocate(state: IndexState, elements: readonly BindingElement[]): readonly Allocation[] {

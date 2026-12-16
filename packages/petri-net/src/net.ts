@@ -69,5 +69,36 @@ export type Transition<V extends string = string> = {
 	readonly outputs: readonly OutputArc<V>[];
 };
 
-/** A coloured net: its places and its transitions. Each arc names a place of the net. */
-export type Net = { readonly places: readonly Place[]; readonly transitions: readonly Transition[] };
+/** What a handler returns: the variant it chose and a value of that variant's colour set. */
+export type HandlerResult = { readonly variant: string; readonly value: Token };
+
+/** An output arc of a handler variant. Its expression reads the starting binding and the result's value. */
+export type HandlerResultArc<V extends string = string> = {
+	readonly place: Place;
+	readonly expression: (binding: Binding<V>, value: Token) => readonly Token[];
+};
+
+/**
+ * One way a handler transition can end: the colour set of the result's value, an optional finite domain of values
+ * for state-space analysis, and the arcs that produce outputs.
+ */
+export type HandlerVariant<V extends string = string> = {
+	readonly value: ColourSet;
+	readonly domain?: readonly Token[];
+	readonly outputs: readonly HandlerResultArc<V>[];
+};
+
+/**
+ * A transition whose outputs come from outside the net. Reserving a binding consumes its input tokens; completing
+ * names one variant, whose arcs produce the outputs.
+ */
+export type HandlerTransition<V extends string = string> = Omit<Transition<V>, "outputs"> & {
+	readonly variants: Readonly<Record<string, HandlerVariant<V>>>;
+};
+
+/** A coloured net: its places, its plain transitions, and optional handler transitions. Each arc names a place of the net. */
+export type Net = {
+	readonly places: readonly Place[];
+	readonly transitions: readonly Transition[];
+	readonly handlers?: readonly HandlerTransition[];
+};
