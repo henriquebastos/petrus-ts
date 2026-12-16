@@ -54,27 +54,27 @@ export function readMinus(cursor: LineReader): number {
 	return acceptSymbol(cursor, "-") === undefined ? 1 : -1;
 }
 
-/** A place: `(` name `)`. */
+/** A place: `(` name `)`. Supports qualified names such as `a.place` or `t:busy`. */
 export function readPlace(cursor: LineReader): Name {
 	expectSymbol(cursor, "(", "a place: `(` name `)`");
-	const name = readWord(cursor, "the name of a place");
+	const name = readQualifiedWord(cursor, "the name of a place");
 	expectSymbol(cursor, ")", "`)`");
 	return name;
 }
 
 /** Terms separated by commas: `2 * x, "a", `n + 1``. Each is a variable, a token or an expression, with a count. */
-export function readTerms(cursor: LineReader): readonly Term[] {
-	const list = [term(cursor)];
+export function readTerms(cursor: LineReader, maxDepth: number = maxTokenDepth): readonly Term[] {
+	const list = [term(cursor, maxDepth)];
 	while (acceptSymbol(cursor, ",") !== undefined) {
-		list.push(term(cursor));
+		list.push(term(cursor, maxDepth));
 	}
 	return list;
 }
 
-function term(cursor: LineReader): Term {
+function term(cursor: LineReader, maxDepth: number): Term {
 	const start = hereSpan(cursor);
 	const count = peek(cursor, 1)?.text === "*" ? countOf(cursor) : 1;
-	const value = termValue(cursor);
+	const value = termValue(cursor, maxDepth);
 	const next = peek(cursor);
 	if (isNumber(value) && startsTerm(next)) {
 		failExpecting(
@@ -104,37 +104,37 @@ function arcEnd(next: Lexeme | undefined): string {
 
 const termKinds: ReadonlySet<LexemeKind | undefined> = new Set<LexemeKind>(["string", "number", "word", "cel"]);
 
-function termValue(cursor: LineReader): Term["value"] {
+function termValue(cursor: LineReader, maxDepth: number): Term["value"] {
 	const next = peek(cursor);
 	if (next?.kind === "cel") {
 		cursor.index += 1;
 		return { kind: "expression", expression: expressionOf(next) };
 	}
-	return variableOrToken(cursor);
+	return variableOrToken(cursor, maxDepth);
 }
 
-function variableOrToken(cursor: LineReader): Term["value"] {
+function variableOrToken(cursor: LineReader, maxDepth: number): Term["value"] {
 	const next = peek(cursor);
 	if (next?.kind === "word" && !wordTokens.has(next.text)) {
 		cursor.index += 1;
 		return { kind: "variable", name: next.text };
 	}
-	return { kind: "token", token: readLiteral(cursor).token };
+	return { kind: "token", token: readLiteral(cursor, maxDepth).token };
 }
 
-/** The largest count of a term. A count makes that many tokens, so a larger one would only exhaust memory. */
-const maxCount = 10_000;
+/** The largest count of a single term (`10000 * x`). Larger multisets split across multiple terms. */
+export const maxTermCount = 10_000;
 
 function isCount(count: number): boolean {
-	return Number.isSafeInteger(count) && count >= 1 && count <= maxCount;
+	return Number.isSafeInteger(count) && count >= 1 && count <= maxTermCount;
 }
 
-/** The count before `*`: a whole number from 1 to `maxCount`. */
+/** The count before `*`: a whole number from 1 to `maxTermCount`. */
 function countOf(cursor: LineReader): number {
 	const lexeme = peek(cursor);
 	const count = lexeme?.kind === "number" ? Number(lexeme.text) : Number.NaN;
 	if (!isCount(count)) {
-		failExpecting(cursor, `a count from 1 to ${String(maxCount)}`);
+		failExpecting(cursor, `a count from 1 to ${String(maxTermCount)}`);
 	}
 	cursor.index += 2;
 	return count;
@@ -150,14 +150,14 @@ const wordTokens = new Map<string, Token>([
  * A token: a JSON string, number, `true`, `false`, `null`, `()` for `null`, an object `{"key": token, ...}` or an
  * array `[token, ...]`.
  */
-export function readLiteral(cursor: LineReader): Literal {
-	return literal(cursor, 0);
+export function readLiteral(cursor: LineReader, maxDepth: number = maxTokenDepth): Literal {
+	return literal(cursor, 0, maxDepth);
 }
 
-/** How deep objects and arrays may nest in a token. A deeper token would only exhaust the stack of the reader. */
-const maxDepth = 32;
+/** How deep objects and arrays may nest in a net token. Handler busy bindings add one level in plays (33). */
+export const maxTokenDepth = 32;
 
-function literal(cursor: LineReader, depth: number): Literal {
+function literal(cursor: LineReader, depth: number, maxDepth: number): Literal {
 	const start = hereSpan(cursor);
 	const text = readString(cursor);
 	if (text !== undefined) {
@@ -167,10 +167,10 @@ function literal(cursor: LineReader, depth: number): Literal {
 		expectSymbol(cursor, ")", "`)` of the unit token `()`");
 		return { token: null, span: spanSince(cursor, start) };
 	}
-	return aggregate(cursor, depth, start);
+	return aggregate(cursor, depth, maxDepth, start);
 }
 
-function aggregate(cursor: LineReader, depth: number, start: Span): Literal {
+function aggregate(cursor: LineReader, depth: number, maxDepth: number, start: Span): Literal {
 	const reader = aggregateReaders.get(peek(cursor)?.text);
 	if (reader === undefined) {
 		return wordOrNumber(cursor, start);
@@ -180,22 +180,22 @@ function aggregate(cursor: LineReader, depth: number, start: Span): Literal {
 		return { token: null, span: start };
 	}
 	cursor.index += 1;
-	return { token: reader(cursor, depth + 1), span: spanSince(cursor, start) };
+	return { token: reader(cursor, depth + 1, maxDepth), span: spanSince(cursor, start) };
 }
 
-const aggregateReaders = new Map<string | undefined, (cursor: LineReader, depth: number) => Token>([
+const aggregateReaders = new Map<string | undefined, (cursor: LineReader, depth: number, maxDepth: number) => Token>([
 	["{", objectEntries],
 	["[", arrayItems],
 ]);
 
 /** The entries of an object after its `{`, to its `}`. A key is a JSON string, and an object has each key once. */
-function objectEntries(cursor: LineReader, depth: number): Token {
+function objectEntries(cursor: LineReader, depth: number, maxDepth: number): Token {
 	const entries = new Map<string, Token>();
 	if (acceptSymbol(cursor, "}") === undefined) {
 		do {
 			const key = objectKey(cursor, entries);
 			expectSymbol(cursor, ":", "`:` and the value of the key");
-			entries.set(key, literal(cursor, depth).token);
+			entries.set(key, literal(cursor, depth, maxDepth).token);
 		} while (acceptSymbol(cursor, ",") !== undefined);
 		expectSymbol(cursor, "}", "`,` or the `}` that closes the object");
 	}
@@ -215,11 +215,11 @@ function objectKey(cursor: LineReader, entries: ReadonlyMap<string, Token>): str
 }
 
 /** The items of an array after its `[`, to its `]`. */
-function arrayItems(cursor: LineReader, depth: number): Token {
+function arrayItems(cursor: LineReader, depth: number, maxDepth: number): Token {
 	const items: Token[] = [];
 	if (acceptSymbol(cursor, "]") === undefined) {
 		do {
-			items.push(literal(cursor, depth).token);
+			items.push(literal(cursor, depth, maxDepth).token);
 		} while (acceptSymbol(cursor, ",") !== undefined);
 		expectSymbol(cursor, "]", "`,` or the `]` that closes the array");
 	}
@@ -280,12 +280,32 @@ export function readString(cursor: LineReader): string | undefined {
 	}
 }
 
-/** A transition: `[` name `]`. */
+/** A transition: `[` name `]`. Supports qualified names such as `a.step` or `t:ok`. */
 export function readTransition(reader: LineReader): Name {
 	expectSymbol(reader, "[", "`[` and the name of a transition");
-	const name = readWord(reader, "the name of the transition");
+	const name = readQualifiedWord(reader, "the name of the transition");
 	expectSymbol(reader, "]", "`]`");
 	return name;
+}
+
+/** A dotted name: `word` or `a.b.c`. */
+export function readDottedWord(cursor: LineReader, what: string): Name {
+	const first = readWord(cursor, what);
+	let text = first.text;
+	while (acceptSymbol(cursor, ".") !== undefined) {
+		text += `.${readWord(cursor, what).text}`;
+	}
+	return { text, span: spanSince(cursor, first.span) };
+}
+
+/** A dotted name with an optional `:suffix`, such as `t:busy` or `a.t:ok`. */
+function readQualifiedWord(cursor: LineReader, what: string): Name {
+	const base = readDottedWord(cursor, what);
+	if (acceptSymbol(cursor, ":") === undefined) {
+		return base;
+	}
+	const suffix = readWord(cursor, what);
+	return { text: `${base.text}:${suffix.text}`, span: spanSince(cursor, base.span) };
 }
 
 /** A name; `what` names it in the error. */

@@ -15,7 +15,7 @@ const mutant = obj(
 );
 const mutationReport = obj({ files: map(obj({ mutants: arr(mutant) }, { open: true })) }, { open: true });
 
-test("Stryker reports the untested boundary Survived, the untested function NoCoverage, kills a petri-net mutant from a runtime test, and fails below the break score of 100", async () => {
+test("Stryker reports the untested boundary Survived, the untested function NoCoverage, kills cross-layer mutants through aliases, and fails below the break score of 100", async () => {
 	const root = sandbox({
 		"stryker.config.json": "stryker.config.json",
 		"vitest.config.ts": "vitest.config.ts",
@@ -30,17 +30,27 @@ test("Stryker reports the untested boundary Survived, the untested function NoCo
 		"packages/petri-net/src/half.ts": "fixtures/mutation/alias/half.ts",
 		"packages/runtime/package.json": "packages/runtime/package.json",
 		"packages/runtime/node_modules": "packages/runtime/node_modules",
+		"packages/runtime/src/index.ts": "fixtures/mutation/runtime-alias/index.ts",
+		"packages/runtime/src/double.ts": "fixtures/mutation/runtime-alias/double.ts",
 		"packages/runtime/test/half.test.ts": "fixtures/mutation/alias/half.test.ts",
+		"packages/drivers/package.json": "packages/drivers/package.json",
+		"packages/drivers/node_modules": "packages/drivers/node_modules",
+		"packages/drivers/test/double.test.ts": "fixtures/mutation/runtime-alias/double.test.ts",
 	});
 	const run = await runTool("stryker", ["run", "--reporters", "json"], root);
 	expect(run.exitCode, run.stdout + run.stderr).toBe(1);
 	expect(run.stdout + run.stderr).toContain("under breaking threshold");
 	const report = readJson(join(root, "reports", "mutation", "mutation.json"), mutationReport);
-	const outcomes = ["packages/petri-net/src/guard.ts", "packages/petri-net/src/half.ts"]
-		.flatMap((file) =>
+	const targets = [
+		{ file: "packages/petri-net/src/guard.ts", prefix: "packages/petri-net/src/" },
+		{ file: "packages/petri-net/src/half.ts", prefix: "packages/petri-net/src/" },
+		{ file: "packages/runtime/src/double.ts", prefix: "packages/runtime/src/" },
+	];
+	const outcomes = targets
+		.flatMap(({ file, prefix }) =>
 			(report.files[file]?.mutants ?? []).map(
 				(entry) =>
-					`${file.slice("packages/petri-net/src/".length)}:${String(entry.location.start.line)} ${entry.mutatorName} ${entry.replacement} ${entry.status}`,
+					`${file.slice(prefix.length)}:${String(entry.location.start.line)} ${entry.mutatorName} ${entry.replacement} ${entry.status}`,
 			),
 		)
 		.sort();

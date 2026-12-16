@@ -12,6 +12,10 @@
 			"entry": ["test/**/*.test.{ts,tsx}"],
 			"project": ["src/**/*.{ts,tsx}", "test/**/*.{ts,tsx}"]
 		},
+		"packages/antigravity": {
+			"entry": ["test/**/*.test.{ts,tsx}", "ui/main.tsx", "ui/vite.config.ts"],
+			"project": ["src/**/*.{ts,tsx}", "bin/**/*.ts", "ui/**/*.{ts,tsx}", "test/**/*.{ts,tsx}"]
+		},
 		"examples/*": {
 			"entry": ["test/**/*.test.ts", "src/main.ts"],
 			"project": ["src/**/*.ts", "test/**/*.ts"]

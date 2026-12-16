@@ -7,7 +7,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { arr, obj, str } from "@earendil-works/pi-schema";
+import { arr, bool, obj, opt, str } from "@earendil-works/pi-schema";
 import { parseJson } from "./json.ts";
 
 type Budget = { readonly maxFiles: number; readonly forbid: readonly RegExp[] };
@@ -23,30 +23,41 @@ const budgets: Readonly<Record<string, Budget>> = {
 		forbid: [/^node:/, /node_modules\//, /^packages\/(?!petri-net\/)/],
 	},
 	// The petri-net root, the state space and one module for each of the four checks.
-	// The structural invariant and Farkas' semiflows add two.
+	// The structural invariant and Farkas' semiflows add two; the composable analysis pipeline adds one.
 	"packages/net-analysis/src/index.ts": {
-		maxFiles: 23,
+		maxFiles: 24,
 		forbid: [/^node:/, /node_modules\//, /^packages\/(?!(petri-net|net-analysis)\/)/],
 	},
 	// The petri-net root, and the lexer, parser, document, lowering, printer, reader and diagnostics.
 	// CEL and the lowering of expressions add two modules; cel-js is the one npm package (its root counts as a file).
 	// The line reader, which net-play shares, adds one. The colour sets, with records, add one.
+	// Declarative handlers (`handlers.ts`) and port fusion (`fusion.ts`) add two.
 	"packages/net-text/src/index.ts": {
-		maxFiles: 27,
+		maxFiles: 29,
 		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-text)\/)/],
 	},
 	// The net-text root, and the parser, resolver, runner, printer and command of plays.
 	"packages/net-play/src/index.ts": {
-		maxFiles: 33,
+		maxFiles: 35,
 		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-text|net-play)\/)/],
 	},
-	// The roots of petri-net, net-analysis, net-text and net-play, the check, the command and the counterexample lines.
+	// The roots of petri-net, net-analysis, net-text and net-play, the check, rules, command and counterexample lines.
 	"packages/net-check/src/index.ts": {
-		maxFiles: 45,
+		maxFiles: 49,
 		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-analysis|net-text|net-play|net-check)\/)/],
 	},
 	// Native coordination replaces operation-run; execution and the pure adapter add two value modules.
 	"packages/runtime/src/index.ts": { maxFiles: 30, forbid: [/^node:/] },
+	// Extensible drivers on Pi Durable (contract, pending-ops, artifacts, signals, template, variants, 4 built-ins).
+	// @petrus/net-text is type-only (never value-imported at runtime).
+	"packages/drivers/src/index.ts": {
+		maxFiles: 42,
+		forbid: [
+			/^node:/,
+			/^packages\/net-text\//,
+			/^packages\/(net-view-model|net-layout|runtime-replay|net-viewer-react)\//,
+		],
+	},
 	// Display roots reach the six indexed-engine modules through the public petri-net root.
 	// The live messages and the marking change add two value modules to the view model, and so to the roots above it.
 	"packages/net-view-model/src/index.ts": { maxFiles: 21, forbid: [/^node:/, /^packages\/runtime\//] },
@@ -56,8 +67,23 @@ const budgets: Readonly<Record<string, Budget>> = {
 	"packages/net-viewer-react/src/index.ts": {
 		// The rail (history, step inspector, log), the transport, navigation, keys and the theme are one module each.
 		// The clock text has its own module too, so that the log and the step inspector do not import the history.
-		maxFiles: 34,
+		// Interactive action slots and pending-operation badges (`actions.tsx`) add one module.
+		maxFiles: 35,
 		forbid: [/^node:/, /^packages\/(runtime|runtime-replay|net-layout)\//],
+	},
+	// Portable host over Chord v2 + Pi Durable StoreStorage, ingress sensors, Pi adapter, and petrus CLI.
+	// Includes per-instance ingress lifecycle (`instance-ingress.ts`), Node adapters (`node-adapters.ts`),
+	// Chord Unix socket Link framing (`socket-link.ts`), and external subcommand dispatch (`cli-dispatch.ts`).
+	// Never pulls browser React UI or ELK layout.
+	"packages/host/src/index.ts": {
+		maxFiles: 107,
+		forbid: [/^packages\/(net-layout|net-viewer-react)\//],
+	},
+	// Antigravity plugin bundle, AgentPort, thin MCP server, Stop hook, sidecar server, and local fallback host.
+	// Kept pure `.ts` so Node 26 can import `@petrus/antigravity` directly without loading browser `.tsx` modules.
+	"packages/antigravity/src/index.ts": {
+		maxFiles: 130,
+		forbid: [/^examples\//, /^packages\/(net-layout|net-viewer-react)\//],
 	},
 };
 
@@ -67,7 +93,9 @@ const cruiseOutput = obj(
 			obj(
 				{
 					source: str(),
-					dependencies: arr(obj({ resolved: str(), dependencyTypes: arr(str()) }, { open: true })),
+					dependencies: arr(
+						obj({ resolved: str(), coreModule: opt(bool()), dependencyTypes: arr(str()) }, { open: true }),
+					),
 				},
 				{ open: true },
 			),
@@ -92,9 +120,18 @@ function valueGraph(): Graph {
 			module.source,
 			module.dependencies
 				.filter((dependency) => !dependency.dependencyTypes.some((type) => erasedEdge.has(type)))
-				.map((dependency) => dependency.resolved),
+				.map(resolvedTarget),
 		]),
 	);
+}
+
+function resolvedTarget(dependency: {
+	readonly resolved: string;
+	readonly coreModule?: boolean;
+	readonly dependencyTypes: readonly string[];
+}): string {
+	const isCore = dependency.coreModule === true || dependency.dependencyTypes.includes("core");
+	return isCore && !dependency.resolved.startsWith("node:") ? `node:${dependency.resolved}` : dependency.resolved;
 }
 
 function reachable(graph: Graph, entry: string): ReadonlySet<string> {

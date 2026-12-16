@@ -1,0 +1,49 @@
+{
+	"name": "@petrus/antigravity",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts",
+		"./ui": "./src/ui/control-panel.tsx"
+	},
+	"bin": {
+		"petrus-antigravity": "./bin/petrus-antigravity.ts",
+		"petrus-mcp": "./bin/petrus-mcp.ts",
+		"petrus-sidecar": "./bin/petrus-sidecar.ts",
+		"petrus-stop-hook": "./bin/petrus-stop-hook.ts"
+	},
+	"scripts": {
+		"build:ui": "vite build ui",
+		"test": "vitest run --root ../.. packages/antigravity/test"
+	},
+	"dependencies": {
+		"@earendil-works/pi-schema": "1.10.0",
+		"@petrus/drivers": "workspace:*",
+		"@petrus/host": "workspace:*",
+		"@petrus/net-layout": "workspace:*",
+		"@petrus/net-text": "workspace:*",
+		"@petrus/net-view-model": "workspace:*",
+		"@petrus/net-viewer-react": "workspace:*",
+		"@petrus/runtime": "workspace:*",
+		"@xyflow/react": "12.12.1",
+		"react": "19.3.1",
+		"react-dom": "19.3.1"
+	},
+	"devDependencies": {
+		"@earendil-works/chord": "1.10.0",
+		"@earendil-works/pi-ai": "1.10.0",
+		"@earendil-works/pi-durable": "1.10.0",
+		"@petrus/petri-net": "workspace:*",
+		"@testing-library/react": "16.3.3",
+		"@types/react": "19.3.0",
+		"@types/react-dom": "19.3.0",
+		"jsdom": "31.0.0",
+		"vite": "8.3.5"
+	},
+	"peerDependencies": {
+		"@earendil-works/chord": "1.10.0",
+		"@earendil-works/pi-ai": "1.10.0",
+		"@earendil-works/pi-durable": "1.10.0"
+	}
+}

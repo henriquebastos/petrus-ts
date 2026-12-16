@@ -1,0 +1,393 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<meta name="description" content="Decide, resolve and follow the Petrus net instances of this workspace." />
+		<title>Petrus · Control panel</title>
+		<style>
+			html,
+			body,
+			#root {
+				height: 100%;
+			}
+			body {
+				margin: 0;
+				background: var(--background, light-dark(#f7f7f8, #111113));
+				color: var(--foreground, light-dark(#1d1f21, #ececed));
+			}
+
+			/* Theme: Antigravity native (maps Petrus semantic tokens onto preload.js host tokens). */
+			.control-panel[data-panel-theme="antigravity"] {
+				color-scheme: light dark;
+				--font-ui: var(
+					--font-family,
+					"Google Sans Flex",
+					"Google Sans",
+					system-ui,
+					-apple-system,
+					BlinkMacSystemFont,
+					"Segoe UI",
+					Roboto,
+					sans-serif
+				);
+				--font-mono: var(
+					--editor-font-family,
+					"Google Sans Code",
+					ui-monospace,
+					SFMono-Regular,
+					Menlo,
+					Monaco,
+					Consolas,
+					monospace
+				);
+				--base: var(--background, light-dark(#f7f7f8, #111113));
+				--mantle: var(--card, light-dark(#ffffff, #18181b));
+				--crust: var(--secondary, light-dark(#e6e7e9, #1f1f23));
+				--text: var(--foreground, light-dark(#1d1f21, #ececed));
+				--muted: var(--muted-foreground, light-dark(#5d676f, #9da5ab));
+				--stale: var(--placeholder, light-dark(#9da5ab, #6e7681));
+				--raised: color-mix(in srgb, var(--text) 6%, var(--base));
+				--overlay: color-mix(in srgb, var(--text) 11%, var(--base));
+				--line: var(--card-border, var(--border, color-mix(in srgb, var(--text) 10%, transparent)));
+				--line-strong: color-mix(in srgb, var(--text) 22%, transparent);
+				--selection: var(--primary, light-dark(#007acc, #60a5fa));
+				--focus: color-mix(in srgb, var(--selection) 70%, transparent);
+				--enabled: light-dark(#63984f, #7aae66);
+				--firing: light-dark(#bca136, #cab43e);
+				--ingress: light-dark(#7c5ce0, #a78bfa);
+				--behind: light-dark(#d97706, #fbbf24);
+				--shadow: light-dark(rgb(0 0 0 / 0.14), rgb(0 0 0 / 0.45));
+				--arc: var(--line-strong);
+				--token: var(--firing);
+			}
+			.control-panel[data-panel-theme="antigravity"][data-host-scheme="dark"] {
+				color-scheme: dark;
+			}
+			.control-panel[data-panel-theme="antigravity"][data-host-scheme="light"] {
+				color-scheme: light;
+			}
+
+			/* Theme: Catppuccin Mocha / Latte / System (explicit overrides immune to preload.js tokens). */
+			.control-panel[data-panel-theme="mocha"] {
+				color-scheme: dark;
+				--font-ui: "Inter", system-ui, -apple-system, sans-serif;
+				--font-mono: "JetBrains Mono", ui-monospace, "SF Mono", monospace;
+				--base: #1e1e2e;
+				--mantle: #181825;
+				--crust: #11111b;
+				--raised: #313244;
+				--overlay: #45475a;
+				--line: #585b70;
+				--line-strong: #7f849c;
+				--stale: #6c7086;
+				--text: #cdd6f4;
+				--muted: #a6adc8;
+				--selection: #89b4fa;
+				--focus: #b4befe;
+				--enabled: #a6e3a1;
+				--firing: #f9e2af;
+				--ingress: #cba6f7;
+				--behind: #fab387;
+				--error: #f38ba8;
+				--shadow: rgb(0 0 0 / 0.45);
+				--arc: var(--line-strong);
+				--token: var(--firing);
+			}
+			.control-panel[data-panel-theme="latte"] {
+				color-scheme: light;
+				--font-ui: "Inter", system-ui, -apple-system, sans-serif;
+				--font-mono: "JetBrains Mono", ui-monospace, "SF Mono", monospace;
+				--base: #eff1f5;
+				--mantle: #e6e9ef;
+				--crust: #dce0e8;
+				--raised: #ccd0da;
+				--overlay: #c6cad4;
+				--line: #acb0be;
+				--line-strong: #62677f;
+				--stale: #737891;
+				--text: #4c4f69;
+				--muted: #54576f;
+				--selection: #1e66f5;
+				--focus: #7287fd;
+				--enabled: #3a9425;
+				--firing: #b57614;
+				--ingress: #8839ef;
+				--behind: #fe640b;
+				--error: #d20f39;
+				--shadow: rgb(76 79 105 / 0.25);
+				--arc: var(--line-strong);
+				--token: var(--firing);
+			}
+			.control-panel[data-panel-theme="system"] {
+				color-scheme: light dark;
+				--font-ui: "Inter", system-ui, -apple-system, sans-serif;
+				--font-mono: "JetBrains Mono", ui-monospace, "SF Mono", monospace;
+				--base: light-dark(#eff1f5, #1e1e2e);
+				--mantle: light-dark(#e6e9ef, #181825);
+				--crust: light-dark(#dce0e8, #11111b);
+				--raised: light-dark(#ccd0da, #313244);
+				--overlay: light-dark(#c6cad4, #45475a);
+				--line: light-dark(#acb0be, #585b70);
+				--line-strong: light-dark(#62677f, #7f849c);
+				--stale: light-dark(#737891, #6c7086);
+				--text: light-dark(#4c4f69, #cdd6f4);
+				--muted: light-dark(#54576f, #a6adc8);
+				--selection: light-dark(#1e66f5, #89b4fa);
+				--focus: light-dark(#7287fd, #b4befe);
+				--enabled: light-dark(#3a9425, #a6e3a1);
+				--firing: light-dark(#b57614, #f9e2af);
+				--ingress: light-dark(#8839ef, #cba6f7);
+				--behind: light-dark(#fe640b, #fab387);
+				--error: light-dark(#d20f39, #f38ba8);
+				--shadow: light-dark(rgb(76 79 105 / 0.25), rgb(0 0 0 / 0.45));
+				--arc: var(--line-strong);
+				--token: var(--firing);
+			}
+
+			/* Layout & low-chrome Antigravity-aligned component styling. */
+			.control-panel {
+				display: flex;
+				flex-direction: column;
+				height: 100dvh;
+				background: var(--base);
+				color: var(--text);
+				font-family: var(--font-ui);
+				font-size: 13px;
+				line-height: 1.5;
+				-webkit-font-smoothing: antialiased;
+				text-rendering: optimizeLegibility;
+			}
+			.control-panel * {
+				scrollbar-width: thin;
+				scrollbar-color: color-mix(in srgb, var(--text) 22%, transparent) transparent;
+			}
+			.panel-header {
+				display: flex;
+				align-items: center;
+				gap: 10px;
+				padding: 8px 12px;
+				border-bottom: 1px solid var(--line);
+				background: var(--base);
+			}
+			.panel-title {
+				font-size: 13px;
+				font-weight: 600;
+				letter-spacing: -0.01em;
+			}
+			.panel-tabs {
+				display: flex;
+				gap: 4px;
+				flex: 1;
+				min-width: 0;
+			}
+			.control-panel button,
+			.control-panel select,
+			.control-panel input,
+			.control-panel textarea {
+				font: inherit;
+				color: var(--text);
+				background: var(--raised);
+				border: 1px solid var(--line);
+				border-radius: 6px;
+				padding: 4px 10px;
+				transition:
+					background-color 120ms ease,
+					border-color 120ms ease,
+					color 120ms ease;
+			}
+			.control-panel input,
+			.control-panel textarea {
+				background: var(--base);
+			}
+			.control-panel input::placeholder,
+			.control-panel textarea::placeholder {
+				color: var(--stale);
+			}
+			.control-panel button {
+				cursor: pointer;
+			}
+			.control-panel button:hover:not(:disabled),
+			.control-panel select:hover:not(:disabled) {
+				background: var(--overlay);
+				border-color: var(--line-strong);
+			}
+			.control-panel button:disabled {
+				cursor: default;
+				opacity: 0.45;
+			}
+			.control-panel :focus-visible {
+				outline: 2px solid var(--focus);
+				outline-offset: 1px;
+			}
+			.panel-tabs button {
+				background: transparent;
+				border-color: transparent;
+				color: var(--muted);
+				padding: 4px 8px;
+			}
+			.panel-tabs button:hover:not(:disabled) {
+				background: var(--raised);
+				border-color: transparent;
+				color: var(--text);
+			}
+			.panel-tabs button[aria-selected="true"],
+			.instance-row button[aria-pressed="true"] {
+				background: color-mix(in srgb, var(--selection) 14%, transparent);
+				border-color: color-mix(in srgb, var(--selection) 55%, transparent);
+				color: var(--text);
+			}
+			.control-panel .action-primary {
+				background: color-mix(in srgb, var(--selection) 16%, transparent);
+				border-color: color-mix(in srgb, var(--selection) 65%, transparent);
+				color: var(--text);
+			}
+			.control-panel .action-primary:hover:not(:disabled) {
+				background: color-mix(in srgb, var(--selection) 24%, transparent);
+				border-color: var(--selection);
+			}
+			.control-panel .action-danger {
+				border-color: color-mix(in srgb, var(--error) 55%, transparent);
+				color: var(--error);
+			}
+			.control-panel .action-danger:hover:not(:disabled) {
+				background: color-mix(in srgb, var(--error) 12%, transparent);
+				border-color: var(--error);
+			}
+			.theme-select {
+				font-size: 12px;
+				padding: 3px 8px;
+				color: var(--muted);
+				background: transparent;
+			}
+			.feed-chip {
+				display: inline-flex;
+				align-items: center;
+				gap: 5px;
+				font-size: 11px;
+				color: var(--muted);
+				white-space: nowrap;
+			}
+			.feed-chip::before {
+				content: "";
+				width: 6px;
+				height: 6px;
+				border-radius: 999px;
+				background: var(--firing);
+			}
+			.feed-chip[data-feed="live"]::before {
+				background: var(--enabled);
+			}
+			.feed-chip[data-feed="offline"] {
+				color: var(--error);
+			}
+			.feed-chip[data-feed="offline"]::before {
+				background: var(--error);
+			}
+			.error-banner {
+				display: flex;
+				gap: 12px;
+				align-items: center;
+				justify-content: space-between;
+				padding: 8px 12px;
+				color: var(--error);
+				background: color-mix(in srgb, var(--error) 8%, transparent);
+				border-bottom: 1px solid color-mix(in srgb, var(--error) 35%, transparent);
+			}
+			.panel-body {
+				flex: 1;
+				min-height: 0;
+				overflow: auto;
+				padding: 16px;
+			}
+			.control-panel[data-tab="canvas"] .panel-body {
+				padding: 0;
+				overflow: hidden;
+			}
+			.panel-canvas,
+			.panel-canvas .viewer {
+				height: 100%;
+			}
+			.canvas-wait,
+			.empty {
+				padding: 24px;
+				color: var(--muted);
+			}
+			.inbox-section h2,
+			.instance-detail h2 {
+				margin: 0 0 8px;
+				font-size: 11px;
+				font-weight: 600;
+				text-transform: uppercase;
+				letter-spacing: 0.06em;
+				color: var(--muted);
+			}
+			.cards,
+			.instance-list {
+				list-style: none;
+				margin: 0;
+				padding: 0;
+				display: grid;
+				gap: 8px;
+			}
+			.card {
+				display: grid;
+				gap: 8px;
+				padding: 12px;
+				border: 1px solid var(--line);
+				border-radius: 8px;
+				background: var(--mantle);
+			}
+			.card-header {
+				display: flex;
+				gap: 8px;
+				align-items: baseline;
+			}
+			.tag {
+				margin-left: auto;
+				font-size: 11px;
+				color: var(--muted);
+			}
+			.muted,
+			.count {
+				color: var(--muted);
+			}
+			.prompt {
+				margin: 0;
+				white-space: pre-wrap;
+			}
+			.binding {
+				margin: 0;
+				max-height: 8em;
+				overflow: auto;
+				font-family: var(--font-mono);
+				font-size: 12px;
+				padding: 6px 8px;
+				border-radius: 6px;
+				background: var(--base);
+				border: 1px solid var(--line);
+			}
+			.actions {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 6px;
+			}
+			.instance-row {
+				display: flex;
+				gap: 12px;
+				align-items: center;
+			}
+			.instance-detail {
+				margin-top: 16px;
+				display: grid;
+				gap: 8px;
+			}
+		</style>
+	</head>
+	<body>
+		<div id="root"></div>
+		<!-- Antigravity's sidecar serves its preload, which defines window.sidecar. Standalone it is missing or empty. -->
+		<script src="./preload.js"></script>
+		<script type="module" src="/main.tsx"></script>
+	</body>
+</html>

@@ -4,7 +4,23 @@
 
 ```ts
 
+import type { AnalysisContext } from '@petrus/net-analysis';
 import type { Diagnostic } from '@petrus/net-text';
+import type { LoweredNet } from '@petrus/net-text';
+import type { ReadNetOptions } from '@petrus/net-text';
+
+// @public
+export const boundednessRule: CheckRule;
+
+// @public
+export type CheckContext = {
+    readonly lowered: LoweredNet;
+    readonly analysis: AnalysisContext;
+    readonly netFile: string | undefined;
+};
+
+// @public
+export function checkLoweredNet(lowered: LoweredNet, options: CheckOptions): CheckReport;
 
 // @public
 export function checkNet(source: string, options: CheckOptions): CheckReport;
@@ -12,13 +28,22 @@ export function checkNet(source: string, options: CheckOptions): CheckReport;
 // @public
 export type CheckOptions = {
     readonly maxStates: number;
-    readonly netFile?: string;
+    readonly netFile?: string | undefined;
+    readonly rules?: readonly CheckRule[] | undefined;
+    readonly read?: ReadNetOptions | undefined;
 };
 
 // @public
 export type CheckReport = {
     readonly passed: boolean;
     readonly diagnostics: readonly Finding[];
+};
+
+// @public
+export type CheckRule = {
+    readonly id: string;
+    readonly code: string;
+    readonly check: (context: CheckContext) => readonly Finding[];
 };
 
 // @public
@@ -29,6 +54,15 @@ export type CommandOutput = {
 };
 
 // @public
+export function createCheckContext(lowered: LoweredNet, options: CheckOptions): CheckContext;
+
+// @public
+export const deadlockFreedomRule: CheckRule;
+
+// @public
+export const defaultCheckRules: readonly CheckRule[];
+
+// @public
 export type Finding = Diagnostic & {
     readonly proof?: ProofMethod;
 };
@@ -37,7 +71,16 @@ export type Finding = Diagnostic & {
 export function formatReport(file: string, checked: CheckReport): string;
 
 // @public
+export const minimalSemiflowsRule: CheckRule;
+
+// @public
 export function netCheckCommand(args: readonly string[], read: ReadFile): CommandOutput;
+
+// @public
+export const noDeadTransitionsRule: CheckRule;
+
+// @public
+export const placeInvariantsRule: CheckRule;
 
 // @public
 export type ProofMethod = "state-space" | "structural";

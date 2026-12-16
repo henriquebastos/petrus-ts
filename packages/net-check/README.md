@@ -31,8 +31,10 @@ bad.pnet:13:1: error[PA302]: the net stops in a marking that is not final
 bad.pnet: failed (errors: 2, warnings: 0, notes: 3)
 ```
 
-`checkNet(text, { maxStates, netFile })` gives the `CheckReport`, `formatReport(file, report)` gives its lines, and
-`netCheckCommand(args, read)` is the command with a function that reads a file.
+`checkNet(text, { maxStates, netFile, rules, read })` returns `CheckReport`, `checkLoweredNet` checks a `LoweredNet`,
+`formatReport(file, report)` formats lines, and `netCheckCommand(args, read)` runs the CLI (resolving `use` via `read`).
+PA301–PA305 are `CheckRule` plugins (`defaultCheckRules`) sharing one lazy `AnalysisContext` over `analysisNet`; pass
+custom or subset rules via `options.rules`.
 
 ## 2 Findings
 
@@ -41,7 +43,7 @@ finding for each check. Proved is a note, refuted an error, and could not decide
 with how it was found, `(proved on the state space)` or `(proved structurally: each transition keeps the sum)`, and
 its JSON has `proof: "state-space"` or `proof: "structural"`. A warning does not fail
 the file, but the summary line says `passed, but a check did not decide; raise --max-states`. When the net is
-unbounded, each warning says that a larger limit cannot complete the search: the net has infinitely many markings.
+unbounded, PA302–PA304 warnings say that a larger limit cannot complete the search: the net has infinitely many markings.
 
 | Code | Check | Points at | Counterexample |
 | ---- | ----- | --------- | -------------- |
@@ -54,7 +56,8 @@ unbounded, each warning says that a larger limit cannot complete the search: the
 PA304 tries the incidence matrix first (`packages/net-analysis/README.md`): when each transition keeps the sum, the
 invariant holds whatever the size of the state space. Otherwise the state space decides, and its warning names a
 transition that changes the sum. PA305 lists each minimal P-semiflow that no invariant line declares in the same
-ratios, with the sum of the initial marking as its constant. Its name is the places, `"a + b"`, then `"a + b (2)"`,
+ratios, with the sum of the initial marking as its constant, omitting any whose weights or constant exceed
+`Number.MAX_SAFE_INTEGER`. Its name is the places, `"a + b"`, then `"a + b (2)"`,
 `"a + b (3)"` and so on when an invariant of the file has it. It lists the semiflows on the fewest places first, then
 in the order of Farkas' algorithm, at most 10 in a file; one more note counts the others, which the next check shows
 once the lines are added. When Farkas' algorithm needs more than 1,000 rows, one PA305 note says that it cannot list
@@ -103,15 +106,17 @@ Paths are relative to this package.
 - `examples/classics/nets/mutual-exclusion.pnet` is the classical net of `examples/classics/src/mutual-exclusion.ts`
   as one closed net, and it passes. Test: `examples/classics/test/net-text.test.ts`
   "proves the mutual exclusion net of nets/mutual-exclusion.pnet bounded, free of deadlock and with one holder".
+- PA301–PA305 compose as `CheckRule` plugins on `analysisNet` (`test/rules.test.ts` "runs a structural subset without
+  triggering state-space exploration" and "checks composed nets via use/fuse and reports sub-module file paths and fuse
+  spans").
 
 ## 4 Limits
 
-- The proofs hold for Jensen's semantics: every interleaving of binding elements. A runtime selection policy reaches
-  a subset of those markings. So a proof of PA301, PA302 or PA304 holds for it, as these are claims about every
-  reachable marking, and a PA303 refutation holds for it too. A PA303 proof may not: a policy can always choose
-  another transition. A refutation of PA301, PA302 or PA304 may need an order that the policy never chooses.
-- A marking is final when each place of one `final` alternative holds a token and every other place is empty:
-  van der Aalst's proper completion, with a list of places for the sink place. A resource that stays at the end,
-  such as a lock, is a place of the alternative: `final (done) + (mutex)`.
-- A handler transition is analysed as written in the file: the start, the busy place and the end. The outside work
-  that a handler does is not in the net.
+- Proofs assume Jensen's interleaving semantics; a selection policy reaches a subset of markings. Thus PA301, PA302
+  and PA304 proofs (and PA303 refutations) hold under any policy, whereas a PA303 proof or other refutations may depend
+  on interleavings a policy never chooses.
+- A marking is final when each place of one `final` alternative holds a token and every other place is empty
+  (van der Aalst's proper completion); kept resources belong in the alternative, e.g. `final (done) + (mutex)`.
+- `analysisNet` expands each `handler [t]` to `[t] -> (t:busy) -> [t:v]` and keeps plain transitions atomic.
+  `@petrus/runtime` expands every plain transition via native execution and can encounter faults, so proofs cover the
+  closed net up to declared variants, not runtime intermediate markings or faults.

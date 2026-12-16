@@ -1,0 +1,35 @@
+// Parity with examples/pr-review: selection-first.
+// Commit 1 is classified, commit 2 is selected before commit 3 is adopted, commit 2's review is withheld once
+// commit 3 arrives, and commit 3 is reviewed with memory of commit 2.
+play review_selection_first "Select commit 2 before commit 3 arrives, withhold 2, and review 3 with memory 2"
+net "../nets/review.pnet"
+
+fire [review.adopt] n = 1, c = 0
+fire [review.select] c = 1, m = 0
+fire [review.review] w = {"c": 1, "m": 0}
+fire [review.review:reviewed] busy = {"w": {"c": 1, "m": 0}}
+fire [review.classify] r = 1, c = 1, old = 0
+expect (review.review_ready) == 1
+
+// Commit 2 is adopted and selected before commit 3 is adopted.
+fire [review.adopt] n = 2, c = 1
+fire [review.select] c = 2, m = 1
+fire [review.review] w = {"c": 2, "m": 1}
+
+// Commit 3 arrives while commit 2 is in flight.
+fire [review.adopt] n = 3, c = 2
+fire [review.review:reviewed] busy = {"w": {"c": 2, "m": 1}}
+expect not enabled [review.classify]
+fire [review.withhold] r = 2, c = 3
+expect (review.memory) == 2
+expect (review.review_ready) == 1
+
+fire [review.select] c = 3, m = 2
+fire [review.review] w = {"c": 3, "m": 2}
+fire [review.review:reviewed] busy = {"w": {"c": 3, "m": 2}}
+fire [review.classify] r = 3, c = 3, old = 1
+
+expect (review.current) == 3
+expect (review.memory) == 3
+expect (review.review_ready) == 3
+expect quiescent

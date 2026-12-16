@@ -1,4 +1,4 @@
-import type { BindingElement, Marking, Net, Transition, TransitionId } from "@petrus/petri-net";
+import type { BindingElement, Marking, Net, Token, Transition, TransitionId } from "@petrus/petri-net";
 import { enabledElements, fire, tokenKey } from "@petrus/petri-net";
 
 /** A state of a state space: the index of its marking in `StateSpace.markings`. The initial marking is state 0. */
@@ -44,6 +44,79 @@ export function markingKey(marking: Marking): string {
 	return JSON.stringify(places.sort());
 }
 
+type CloneFrame =
+	| { readonly kind: "array"; readonly target: Token[]; readonly index: number; readonly value: Token }
+	| { readonly kind: "object"; readonly target: Record<string, Token>; readonly key: string; readonly value: Token };
+
+/** Pure iterative deep copy of a JSON token, memoizing shared composite subtrees in `seen` so DAGs copy in O(V + E). */
+export function cloneToken(root: Token, seen?: Map<object, Token>): Token {
+	if (root === null || typeof root !== "object") {
+		return root;
+	}
+	const memo = seen ?? new Map<object, Token>();
+	const stack: CloneFrame[] = [];
+	const copy = startCopy(root, stack, memo);
+	for (let frame = stack.pop(); frame !== undefined; frame = stack.pop()) {
+		assignFrame(frame, stepCopy(frame.value, stack, memo));
+	}
+	return copy;
+}
+
+function stepCopy(value: Token, stack: CloneFrame[], seen: Map<object, Token>): Token {
+	return value === null || typeof value !== "object" ? value : startCopy(value, stack, seen);
+}
+
+function startCopy(
+	value: readonly Token[] | Readonly<Record<string, Token>>,
+	stack: CloneFrame[],
+	seen: Map<object, Token>,
+): Token {
+	const existing = seen.get(value);
+	if (existing !== undefined) {
+		return existing;
+	}
+	const copy = isTokenArray(value) ? pushArray(value, stack) : pushObject(value, stack);
+	seen.set(value, copy);
+	return copy;
+}
+
+function pushArray(value: readonly Token[], stack: CloneFrame[]): Token[] {
+	const target: Token[] = [];
+	for (const [index, entry] of value.entries()) {
+		stack.push({ kind: "array", target, index, value: entry });
+	}
+	return target;
+}
+
+function pushObject(value: Readonly<Record<string, Token>>, stack: CloneFrame[]): Record<string, Token> {
+	const target: Record<string, Token> = {};
+	// Push in reverse so LIFO pops preserve original property insertion order.
+	for (const [key, entry] of Object.entries(value).reverse()) {
+		stack.push({ kind: "object", target, key, value: entry });
+	}
+	return target;
+}
+
+function assignFrame(frame: CloneFrame, copy: Token): void {
+	if (frame.kind === "array") {
+		frame.target[frame.index] = copy;
+		return;
+	}
+	Object.defineProperty(frame.target, frame.key, { value: copy, enumerable: true });
+}
+
+function isTokenArray(token: readonly Token[] | Readonly<Record<string, Token>>): token is readonly Token[] {
+	return Array.isArray(token);
+}
+
+/** Deep copy of a marking, sharing a memo map across places so DAG-shared tokens copy in O(V + E). */
+export function cloneMarking(marking: Marking): Marking {
+	const seen = new Map<object, Token>();
+	return Object.fromEntries(
+		Object.entries(marking).map(([place, tokens]) => [place, tokens.map((token) => cloneToken(token, seen))]),
+	);
+}
+
 type Search = {
 	readonly markings: Marking[];
 	readonly parents: (Edge | undefined)[];
@@ -63,8 +136,9 @@ export function exploreStateSpace(net: Net, initial: Marking, limits: StateSpace
 		throw new RangeError(`maxStates must be a positive integer, not ${String(limits.maxStates)}`);
 	}
 	const transitions = new Map(net.transitions.map((transition) => [transition.id, transition]));
-	const search: Search = { markings: [initial], parents: [undefined], successors: [], index: new Map() };
-	search.index.set(markingKey(initial), 0);
+	const root = cloneMarking(initial);
+	const search: Search = { markings: [root], parents: [undefined], successors: [], index: new Map() };
+	search.index.set(markingKey(root), 0);
 	const space = { net, ...search, maxStates: limits.maxStates };
 	// The iterator also visits the markings that the loop appends, so this is a breadth-first queue.
 	for (const [from, marking] of search.markings.entries()) {
@@ -107,7 +181,7 @@ function edgeTo(search: Search, occurrence: Omit<Edge, "to">, next: Marking, max
 	}
 	const edge = { ...occurrence, to: search.markings.length };
 	search.index.set(key, edge.to);
-	search.markings.push(next);
+	search.markings.push(cloneMarking(next));
 	search.parents.push(edge);
 	return edge;
 }

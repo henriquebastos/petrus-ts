@@ -1,0 +1,34 @@
+// A scenario of nets/order-handlers.pnet covering all four handler transitions:
+// auto_approve -> cool_down -> ship (order 1) and send_to_review -> triage(escalate) -> human_review(approve) -> cool_down -> ship (order 2).
+// Run it with: pnpm net-play examples/classics/nets/order-handlers.play
+play order_handlers_flow "Small order cools and ships; large order triages, escalates to human, cools, and ships"
+net "order-handlers.pnet"
+
+expect enabled [auto_approve] [send_to_review]
+expect not enabled [triage] [human_review] [cool_down] [ship]
+
+fire [auto_approve] o = {"id": 1, "amount": 50}
+fire [cool_down] o = {"id": 1, "amount": 50}
+expect (cool_down:busy) == {"o": {"id": 1, "amount": 50}}
+fire [cool_down:elapsed]
+fire [ship] o = {"id": 1, "amount": 50}
+expect (ship:busy) == {"o": {"id": 1, "amount": 50}}
+fire [ship:ok]
+expect (shipped) == {"id": 1, "total": 60}
+
+fire [send_to_review] o = {"id": 2, "amount": 500}
+fire [triage] o = {"id": 2, "amount": 500}
+expect (triage:busy) == {"o": {"id": 2, "amount": 500}}
+fire [triage:escalate]
+expect (needs_human) == {"id": 2, "amount": 500}
+fire [human_review] o = {"id": 2, "amount": 500}
+expect (human_review:busy) == {"o": {"id": 2, "amount": 500}}
+fire [human_review:approve]
+fire [cool_down] o = {"id": 2, "amount": 500}
+fire [cool_down:elapsed]
+fire [ship] o = {"id": 2, "amount": 500}
+fire [ship:ok]
+
+expect (shipped) == {"id": 1, "total": 60}, {"id": 2, "total": 510}
+expect (rejected) empty
+expect quiescent

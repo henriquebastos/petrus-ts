@@ -4,12 +4,15 @@
 
 ```ts
 
+import type { Binding } from '@petrus/petri-net';
 import type { ColourSet } from '@petrus/petri-net';
 import type { Marking } from '@petrus/petri-net';
 import type { Net } from '@petrus/petri-net';
+import type { Place } from '@petrus/petri-net';
 import type { PlaceId } from '@petrus/petri-net';
 import type { Result } from '@petrus/petri-net';
 import type { Token } from '@petrus/petri-net';
+import type { Transition } from '@petrus/petri-net';
 import type { TransitionId } from '@petrus/petri-net';
 
 // @public
@@ -60,6 +63,23 @@ export function failExpecting(cursor: LineReader, what: string, found?: Lexeme |
 export function formatDiagnostic(file: string, diagnostic: Diagnostic): string;
 
 // @public
+export type HandlerResultArc = {
+    readonly place: Place;
+    readonly expression: (binding: Binding, value: Token) => readonly Token[];
+};
+
+// @public
+export type HandlerSpec = Omit<Transition, "outputs"> & {
+    readonly variants: Readonly<Record<string, HandlerVariant>>;
+};
+
+// @public
+export type HandlerVariant = {
+    readonly value: ColourSet;
+    readonly outputs: readonly HandlerResultArc[];
+};
+
+// @public
 export function hereSpan(cursor: LineReader): Span;
 
 // @public
@@ -82,16 +102,22 @@ export type Literal = {
 export type LoweredNet = {
     readonly name: string;
     readonly net: Net;
+    readonly analysisNet: Net;
+    readonly handlers: readonly HandlerSpec[];
     readonly initial: Marking;
     readonly finals: readonly (readonly PlaceId[])[] | undefined;
     readonly invariants: readonly DeclaredInvariant[];
     readonly incidence: ReadonlyMap<TransitionId, ReadonlyMap<PlaceId, number>>;
     readonly sources: NetSources;
+    readonly placeAliases: ReadonlyMap<PlaceId, PlaceId>;
     readonly whyNotIn: (colourSet: ColourSet, token: Token) => string | undefined;
 };
 
 // @public
 export function lowerNet(document: NetDocument): Result<LoweredNet, readonly Diagnostic[]>;
+
+// @public
+export const maxTermCount = 10000;
 
 // @public
 export type Name = {
@@ -110,6 +136,8 @@ export type NetSources = {
     readonly places: ReadonlyMap<PlaceId, Span>;
     readonly transitions: ReadonlyMap<TransitionId, Span>;
     readonly final: Span | undefined;
+    readonly uses: ReadonlyMap<string, Span>;
+    readonly fuses: ReadonlyMap<PlaceId, Span>;
 };
 
 // @public
@@ -143,10 +171,19 @@ export type ReadLines<T> = {
 export function readLines<T>(source: string, read: (reader: LineReader) => T): ReadLines<T>;
 
 // @public
-export function readLiteral(cursor: LineReader): Literal;
+export function readLiteral(cursor: LineReader, maxDepth?: number): Literal;
 
 // @public
-export function readNet(source: string): Result<LoweredNet, readonly Diagnostic[]>;
+export function readNet(source: string, options?: ReadNetOptions): Result<LoweredNet, readonly Diagnostic[]>;
+
+// @public
+export type ReadNetFile = (file: string) => string | undefined;
+
+// @public
+export type ReadNetOptions = {
+    readonly file: string;
+    readonly readFile: ReadNetFile;
+};
 
 // @public
 export function readPlace(cursor: LineReader): Name;
@@ -155,7 +192,7 @@ export function readPlace(cursor: LineReader): Name;
 export function readString(cursor: LineReader): string | undefined;
 
 // @public
-export function readTerms(cursor: LineReader): readonly Term[];
+export function readTerms(cursor: LineReader, maxDepth?: number): readonly Term[];
 
 // @public
 export function readTransition(reader: LineReader): Name;
@@ -170,6 +207,9 @@ export type RecordField = {
 };
 
 // @public
+export function resolveNetPath(fromFile: string, target: string): string;
+
+// @public
 export type Severity = "error" | "warning" | "note";
 
 // @public
@@ -178,6 +218,7 @@ export type Span = {
     readonly end: number;
     readonly line: number;
     readonly column: number;
+    readonly file?: string;
 };
 
 // @public
@@ -226,6 +267,25 @@ export type Statement = {
     readonly expression: Expression;
     readonly span: Span;
 } | {
+    readonly kind: "handler";
+    readonly transition: Name;
+    readonly span: Span;
+} | {
+    readonly kind: "variant";
+    readonly name: Name;
+    readonly outputs: readonly VariantArc[];
+    readonly span: Span;
+} | {
+    readonly kind: "use";
+    readonly alias: Name;
+    readonly file: string;
+    readonly span: Span;
+} | {
+    readonly kind: "fuse";
+    readonly left: Name;
+    readonly right: Name;
+    readonly span: Span;
+} | {
     readonly kind: "invariant";
     readonly name: string;
     readonly sum: readonly WeightedPlace[];
@@ -251,6 +311,12 @@ export type Term = {
 
 // @public
 export function tokenText(token: Token): string;
+
+// @public
+export type VariantArc = {
+    readonly arc: ChainArc;
+    readonly place: Name;
+};
 
 // @public
 export type WeightedPlace = {

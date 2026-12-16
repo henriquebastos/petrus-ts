@@ -36,6 +36,9 @@ export type WeightedPlace = { readonly weight: number; readonly place: Name };
 /** A field of a record colour set: its name and the colour set of its values. */
 export type RecordField = { readonly name: Name; readonly colour: Name };
 
+/** One output arc of a handler variant: an arc inscription leading to an output place. */
+export type VariantArc = { readonly arc: ChainArc; readonly place: Name };
+
 /** One statement of a net file. Each one is on its own line. */
 export type Statement =
 	| { readonly kind: "net"; readonly name: Name; readonly title: string | undefined; readonly span: Span }
@@ -53,6 +56,10 @@ export type Statement =
 	| { readonly kind: "marking"; readonly place: Name; readonly tokens: readonly Term[]; readonly span: Span }
 	| { readonly kind: "final"; readonly alternatives: readonly (readonly Name[])[]; readonly span: Span }
 	| { readonly kind: "guard"; readonly transition: Name; readonly expression: Expression; readonly span: Span }
+	| { readonly kind: "handler"; readonly transition: Name; readonly span: Span }
+	| { readonly kind: "variant"; readonly name: Name; readonly outputs: readonly VariantArc[]; readonly span: Span }
+	| { readonly kind: "use"; readonly alias: Name; readonly file: string; readonly span: Span }
+	| { readonly kind: "fuse"; readonly left: Name; readonly right: Name; readonly span: Span }
 	| {
 			readonly kind: "invariant";
 			readonly name: string;

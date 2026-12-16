@@ -1,0 +1,32 @@
+// Closes modules/human-gate.pnet: a head advances through three commits, and the review and CI modules may report
+// the current commit at any time, as they do in the workflow. Check it with:
+// pnpm net-check examples/pr-readiness/nets/human-gate.pnet
+net human_gate_check "The human gate while the head advances and review and CI report it"
+
+use gate = "./modules/human-gate.pnet"
+
+colour Seq = 0 | 1 | 2 | 3
+place (commits): Seq
+place (head): Seq
+(commits) -n-> [advance] -n-> (head)
+(head) -c-> [advance]
+guard [advance] `n == c + 1`
+fuse head = gate.current
+
+(gate.review_ready) -r-> [reviewed] -c-> (gate.review_ready)
+(head) -c-> [reviewed] -c-> (head)
+guard [reviewed] `r < c`
+
+(gate.ci_green) -g-> [greened] -c-> (gate.ci_green)
+(head) -c-> [greened] -c-> (head)
+guard [greened] `g < c`
+
+marking initial (commits) <- 1, 2, 3
+marking initial (head) <- 0
+marking initial (gate.review_ready) <- 0
+marking initial (gate.ci_green) <- 0
+marking initial (gate.needs_human) <- 1, 2
+final (head) + (gate.review_ready) + (gate.ci_green) + (gate.decided), (head) + (gate.review_ready) + (gate.ci_green) + (gate.pr_aborted)
+invariant "one head" (head) = 1
+invariant "one review ready" (gate.review_ready) = 1
+invariant "one ci green" (gate.ci_green) = 1

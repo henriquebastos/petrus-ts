@@ -1,0 +1,13 @@
+// The PR readiness workflow: the three modules fused at their ports. workflow.toml deploys this file, and the
+// git sensor fills (review.commits). nets/readiness.pnet is this file plus three commits, so net-check can prove it.
+net readiness "PR readiness: review, CI with a bounded auto-fix, and a human gate"
+
+use review = "./modules/review.pnet"
+use ci = "./modules/ci-fix.pnet"
+use gate = "./modules/human-gate.pnet"
+
+fuse review.current = ci.current
+fuse review.current = gate.current
+fuse review.review_ready = gate.review_ready
+fuse ci.ci_green = gate.ci_green
+fuse ci.needs_human = gate.needs_human

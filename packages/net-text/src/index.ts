@@ -10,9 +10,12 @@ export type {
 	RecordField,
 	Statement,
 	Term,
+	VariantArc,
 	WeightedPlace,
 } from "./document.ts";
-export type { DeclaredInvariant, LoweredNet, NetSources } from "./lower.ts";
+export type { DeclaredInvariant } from "./fusion.ts";
+export type { HandlerResultArc, HandlerSpec, HandlerVariant } from "./handlers.ts";
+export type { LoweredNet, NetSources } from "./lower.ts";
 export { lowerNet } from "./lower.ts";
 export type { ParsedNet } from "./parse.ts";
 export { parseNet } from "./parse.ts";
@@ -24,6 +27,7 @@ export {
 	failExpecting,
 	hereSpan,
 	isAtSymbol,
+	maxTermCount,
 	peek,
 	readInteger,
 	readLines,
@@ -35,5 +39,6 @@ export {
 	readWord,
 	spanSince,
 } from "./reader.ts";
-export { readNet } from "./read.ts";
+export type { ReadNetFile, ReadNetOptions } from "./read.ts";
+export { readNet, resolveNetPath } from "./read.ts";
 export { tokenText } from "./token-text.ts";

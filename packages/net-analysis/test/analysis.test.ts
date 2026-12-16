@@ -1,6 +1,6 @@
 import { fc, test } from "@fast-check/vitest";
 import { describe, expect } from "vitest";
-import type { BindingElement, ColourSet, Marking, Net, Place, PlaceId, Transition } from "@petrus/petri-net";
+import type { BindingElement, ColourSet, Marking, Net, Place, PlaceId, Token, Transition } from "@petrus/petri-net";
 import { enabledElements, fire, fireStep, placeId, tokensAt, transitionId } from "@petrus/petri-net";
 import type { StateSpace, Unbounded } from "../src/index.ts";
 import {
@@ -13,7 +13,7 @@ import {
 	structuralInvariant,
 } from "../src/index.ts";
 import { weightedSum } from "../src/invariant.ts";
-import { markingKey, pathTo } from "../src/state-space.ts";
+import { cloneMarking, cloneToken, markingKey, pathTo } from "../src/state-space.ts";
 import type { ModelState, PtNet } from "./nets.ts";
 import {
 	countsOf,
@@ -244,7 +244,123 @@ describe("examples", () => {
 			markingKey({ [placeId("a")]: [2], [placeId("b")]: [1] }),
 		);
 	});
+
+	test("snapshots the initial marking deeply so caller mutations cannot corrupt a explored state space", () => {
+		const anyColour: ColourSet = { name: "Any", contains: () => true };
+		const box: Place = { id: placeId("box"), colourSet: anyColour };
+		const net: Net = { places: [box], transitions: [] };
+		const nested = { tags: ["a", "b"], count: 1 };
+		const nestedList = [1, 2];
+		const emptyList: Token[] = [];
+		const protoToken = Object.fromEntries([["__proto__", 7]]);
+		const tokens: (typeof nested | typeof nestedList | typeof emptyList | typeof protoToken | null | string)[] = [
+			nested,
+			nestedList,
+			emptyList,
+			protoToken,
+			null,
+		];
+		const start = { [box.id]: tokens };
+		const space = exploreStateSpace(net, start, { maxStates: 10 });
+		nested.tags.push("mutated");
+		nested.count = 99;
+		nestedList.push(3);
+		emptyList.push(4);
+		tokens.push("extra");
+		expect(space.markings[0]).toStrictEqual({
+			[box.id]: [{ tags: ["a", "b"], count: 1 }, [1, 2], [], Object.fromEntries([["__proto__", 7]]), null],
+		});
+		expect(JSON.stringify(space.markings[0]?.[box.id]?.[0])).toBe('{"tags":["a","b"],"count":1}');
+	});
+
+	test("clones deeply nested tokens iteratively and detaches newly reached markings from output objects", () => {
+		const anyColour: ColourSet = { name: "Any", contains: () => true };
+		const src: Place = { id: placeId("src"), colourSet: anyColour };
+		const out: Place = { id: placeId("out"), colourSet: anyColour };
+		let deepArray: Token = 1;
+		for (let i = 0; i < 1000; i += 1) {
+			deepArray = [deepArray];
+		}
+		let deepObject: Token = "leaf";
+		for (let i = 0; i < 500; i += 1) {
+			deepObject = { v: deepObject };
+		}
+		const deepSpace = exploreStateSpace(
+			{ places: [src], transitions: [] },
+			{ [src.id]: [deepArray, deepObject] },
+			{ maxStates: 5 },
+		);
+		expect(deepSpace.markings).toHaveLength(1);
+		expect(markingKey(deepSpace.markings[0] ?? {})).toBe(markingKey({ [src.id]: [deepArray, deepObject] }));
+
+		// cloneToken itself handles 10,000-deep arrays and objects iteratively without recursion.
+		let deeperArray: Token = 1;
+		let deeperObject: Token = "leaf";
+		for (let i = 0; i < 10_000; i += 1) {
+			deeperArray = [deeperArray];
+			deeperObject = { v: deeperObject };
+		}
+		expect(cloneToken(deeperArray) !== deeperArray).toBe(true);
+		expect(cloneToken(deeperObject) !== deeperObject).toBe(true);
+
+		// Mutating a caller-owned output object after exploration cannot break boundedness refutation.
+		const sharedOutput = { tag: "a" };
+		const emit: Transition = {
+			id: transitionId("emit"),
+			variables: {},
+			guard: () => true,
+			inputs: [{ place: src, expression: () => [null] }],
+			outputs: [
+				{ place: src, expression: () => [null] },
+				{ place: out, expression: () => [sharedOutput] },
+			],
+		};
+		const space = exploreStateSpace(
+			{ places: [src, out], transitions: [emit] },
+			{ [src.id]: [null] },
+			{ maxStates: 3 },
+		);
+		sharedOutput.tag = "mutated";
+		expect(space.markings[1]).toStrictEqual({ [src.id]: [null], [out.id]: [{ tag: "a" }] });
+		expect(boundedness(space).status).toBe("refuted");
+	});
+
+	test("copies DAG-shared tokens in linear time while preserving sharing and caller-mutation isolation", () => {
+		const leaf = [1];
+		let dag: Token = leaf;
+		for (let i = 0; i < 31; i += 1) {
+			dag = [dag, dag];
+		}
+		const clonedDag = cloneToken(dag);
+		leaf.push(2);
+		expect(clonedDag !== dag).toBe(true);
+		expectSharedDagLeaf(clonedDag, 31, [1]);
+
+		const sharedLeaf = { count: 1 };
+		const p1 = placeId("p1");
+		const p2 = placeId("p2");
+		const clonedMarking = cloneMarking({ [p1]: [sharedLeaf], [p2]: [sharedLeaf] });
+		sharedLeaf.count = 99;
+		expect(clonedMarking[p1]?.[0]).toBe(clonedMarking[p2]?.[0]);
+		expect(clonedMarking[p1]?.[0]).toStrictEqual({ count: 1 });
+	});
 });
+
+function isTokenList(value: Token): value is readonly Token[] {
+	return Array.isArray(value);
+}
+
+function expectSharedDagLeaf(root: Token, depth: number, expectedLeaf: Token): void {
+	let cursor: Token = root;
+	for (let i = 0; i < depth; i += 1) {
+		if (!isTokenList(cursor)) {
+			throw new Error("expected array node in DAG");
+		}
+		expect(cursor[0]).toBe(cursor[1]);
+		cursor = cursor[0] ?? null;
+	}
+	expect(cursor).toStrictEqual(expectedLeaf);
+}
 
 /** One philosopher who takes the fork on the left, then the next one, eats, and gives both back. */
 type Seat = {

@@ -7,17 +7,17 @@ processes" (EWD 123, 1965), and "Hierarchical ordering of sequential processes" 
 philosophers. The simple protocol is from K. Jensen, L. M. Kristensen and L. Wells, "Coloured Petri Nets and CPN
 Tools for modelling and validation of concurrent systems" (STTT 9, 2007), section 2, with the retransmission
 delay of its timed form in Fig. 14. The nets are their usual Petri-net forms, with each piece of outside work
-as a handler. [docs/order-process.md](docs/order-process.md) adds a workflow net with cancellation;
-[docs/scale.md](docs/scale.md) has scale runs and count budgets.
+as a handler. [docs/order-process.md](docs/order-process.md) adds a workflow net with cancellation and a declarative
+`handler [...]` net on `@petrus/drivers`; [docs/scale.md](docs/scale.md) has scale runs and count budgets.
 The [viewer](docs/viewer.md) shows recorded runs.
 
-Each net in `src/` has handlers over an outside-service port. Its test in `test/` runs it
-with a fake service and a fast-check scheduler that ends the work in any order. The runtime runs on Pi Durable:
-the first enqueue reserves enabled bindings, and each operation has a coordinator and an owned native task.
-Terminal results settle in later commits. `test/disk.ts` keeps Durable's storage in memory, records the marking of every commit
-that lands, and can kill a process at any storage commit; then a new process, with a new Harness over the same
-storage, enqueues the same batch again (it adds nothing when it landed) and runs the tasks until none is left. So
-the invariant is checked at each commit.
+Each classical net below has handlers over an outside-service port; its test in `test/` runs it with a fake service,
+a fast-check scheduler that ends the work in any order, and `test/disk.ts`. `test/disk.ts` keeps Durable's storage in
+memory, records the marking of every commit that lands, and kills a process at any storage commit; then a new process,
+with a new Harness over the same storage, enqueues the same batch again (adding nothing when it landed) and runs until
+quiescent, checking the invariant at each commit. By contrast, `test/order-handlers.test.ts` tests the declarative
+`@petrus/drivers` net with its own crashable memory storage, manual clock, explicit reopen steps, and targeted crash
+boundaries (`docs/order-process.md`).
 
 ## 1 Producer and consumer with a bounded buffer
 

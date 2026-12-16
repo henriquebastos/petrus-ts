@@ -7,7 +7,7 @@
 		".": "./src/index.ts"
 	},
 	"dependencies": {
-		"@earendil-works/pi-schema": "1.7.0",
+		"@earendil-works/pi-schema": "1.10.0",
 		"@petrus/petri-net": "workspace:*"
 	}
 }

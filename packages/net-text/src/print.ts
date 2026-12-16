@@ -1,4 +1,4 @@
-import type { ChainArc, ChainNode, Name, NetDocument, Statement, Term, WeightedPlace } from "./document.ts";
+import type { ChainArc, ChainNode, Name, NetDocument, Statement, Term, VariantArc, WeightedPlace } from "./document.ts";
 import { tokenText } from "./token-text.ts";
 
 /**
@@ -24,7 +24,16 @@ const printers: { readonly [K in Kind]: (statement: StatementOf<K>) => string } 
 	invariant: ({ name, sum: weighted, constant }) =>
 		`invariant ${JSON.stringify(name)} ${sum(weighted)} = ${String(constant)}`,
 	guard: ({ transition, expression }) => `guard [${transition.text}] \`${expression.source}\``,
+	handler: ({ transition }) => `handler [${transition.text}]`,
+	variant: ({ name, outputs }) => variantText(name, outputs),
+	use: ({ alias, file }) => `use ${alias.text} = ${JSON.stringify(file)}`,
+	fuse: ({ left, right }) => `fuse ${left.text} = ${right.text}`,
 };
+
+function variantText(name: Name, outputs: readonly VariantArc[]): string {
+	const arcs = outputs.map((output) => `${arc(output.arc)} ${place(output.place)}`).join(", ");
+	return arcs === "" ? `variant ${name.text}:` : `variant ${name.text}: ${arcs}`;
+}
 
 function printStatement<K extends Kind>(statement: StatementOf<K>): string {
 	const printer: (statement: StatementOf<K>) => string = printers[statement.kind];

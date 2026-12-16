@@ -12,14 +12,37 @@ const actions: ReadonlyMap<string, KeyAction> = new Map([
 	["l", "live"],
 ]);
 
+const editableValues: ReadonlySet<string> = new Set(["", "true", "plaintext-only"]);
+
+function hasEditableAttribute(target: Element): boolean {
+	const host = target.closest("[contenteditable]");
+	if (host === null) return false;
+	const value = host.getAttribute("contenteditable");
+	return value !== null && editableValues.has(value.toLowerCase());
+}
+
 /**
- * A text or choice control owns every key. Space also belongs to a focused summary, whose details it opens and
- * closes, and to a focused button that it presses: a disabled button owns nothing.
+ * Whether `target` sits inside an editable `contenteditable` element (excluding `contenteditable="false"`).
+ * Uses the DOM `isContentEditable` flag when implemented by the browser and falls back to the nearest
+ * `[contenteditable]` attribute in environments such as jsdom where that property is undefined.
+ */
+function isContentEditable(target: Element): boolean {
+	if (target instanceof HTMLElement && typeof target.isContentEditable === "boolean") {
+		return target.isContentEditable;
+	}
+	return hasEditableAttribute(target);
+}
+
+/**
+ * A text, choice, or `contenteditable` control owns every key. Space also belongs to a focused summary, whose details
+ * it opens and closes, and to a focused button that it presses: a disabled button owns nothing.
  */
 function ownedByControl(event: KeyboardEvent): boolean {
+	if (!(event.target instanceof Element)) return false;
+	if (isContentEditable(event.target)) return true;
 	const controls =
 		event.key === " " ? "input, select, textarea, summary, button:not(:disabled)" : "input, select, textarea";
-	return event.target instanceof Element && event.target.closest(controls) !== null;
+	return event.target.closest(controls) !== null;
 }
 
 /**

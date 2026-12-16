@@ -45,9 +45,10 @@ bad.play:2:1: error[PL301]: transition leave is not enabled
 bad.play: failed (0 steps played)
 ```
 
-`parsePlay(text)` gives a document and the syntax errors. `runPlay(document, lowered)` plays it on a `LoweredNet`
-of net-text and gives a `PlayReport`. `netPlayCommand(args, read)` is the command: it reads each play and its
-net. `printPlay(document)` writes a document back as text.
+`parsePlay(text)` gives a document and the syntax errors. `runPlay(document, lowered)` plays it on
+`lowered.analysisNet` (so handler starts `[t]`, variant ends `[t:v]`, busy places `(t:busy)` and composed `alias.name`
+nodes work) and gives a `PlayReport`. `netPlayCommand(args, read)` is the command: it reads each play, its net and any
+`use`d sub-nets via `read`. `printPlay(document)` writes a document back as text.
 `counterexamplePlay({ net, path, marking, quiescent, empty })` gives the lines of a play that replays a path and
 expects the tokens of each place that holds any, and `empty` for each place of `empty` that holds none; net-check
 writes each deadlock and broken invariant with it.
@@ -96,6 +97,12 @@ Paths are relative to this package.
   "stops at a transition that is not enabled and lists what is",
   "refuses to guess between two bindings, and names a binding that is not enabled" and
   "reports each condition that does not hold with what the marking has".
+- Plays support declarative handlers (`[t]`, `[t:v]`, `(t:busy)` with guard-checked busy colour sets), composed nets
+  (`use`/`fuse`, fused place aliases, normalized relative paths), and counterexamples with >10,000 tokens or 32-deep
+  handler busy bindings. Tests: `test/play.test.ts`
+  "plays a net with declarative handlers and a composed net using use and fuse",
+  "rejects injecting a guard-violating binding into a handler busy place with PL207" and
+  "counterexample plays split counts above 10,000 and round-trip 32-deep handler busy bindings".
 - The scenarios of `examples/classics/nets/mutual-exclusion.play` and `order.play` pass. Tests:
   `examples/classics/test/net-text.test.ts` "plays the scenario of nets/mutual-exclusion.play on the net it names" and
   "plays the scenario of nets/order.play, which fires and expects record tokens".

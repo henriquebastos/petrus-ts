@@ -34,12 +34,17 @@ less the tokens it takes; each token counts as 1. When the weights w of an invar
 keeps the sum, so `structuralInvariant` proves it for every reachable marking without a state space, even of an
 unbounded net. When w·C ≠ 0 it decides nothing, because the transition that changes the sum may be dead. A
 **P-semiflow** is a w ≥ 0 with w·C = 0; a minimal one has no other semiflow on a part of its places, and every
-invariant with weights ≥ 0 is a sum of minimal ones. `minimalSemiflows` finds them all with Farkas' algorithm
+nonzero nonnegative structural place invariant is a nonnegative rational combination of minimal ones. `minimalSemiflows` finds them all with Farkas' algorithm
 (Martínez and Silva, 1982), in `bigint`. Its rows can grow exponentially, so it stops, unknown, past `maxRows`.
 
 The arcs of a `Net` are functions, so this package cannot read their counts. The caller builds C:
 `@petrus/net-text` knows the terms of each arc. This package keeps the algebra, so it stays the one place of proofs,
 and net-check joins the two without a new import between them.
+
+`createAnalysisContext(input)` builds a shared `AnalysisContext` with lazy, cached `stateSpace()` so structural
+analyzers skip exploration and state-space analyzers reuse one search. `NetAnalyzer` plugins (`defaultAnalyzers` or
+custom ones) run via `runAnalyzers(context, analyzers)`. `isFinalMarking` tests proper completion; `checkPlaceInvariant`
+tries `structuralInvariant` before `placeInvariant`.
 
 ## 2 Invariants
 
@@ -86,6 +91,9 @@ Paths are relative to this package.
 - Examples on a mutual exclusion net, two philosophers who deadlock, an unbounded emitter and a counter are in
   `test/analysis.test.ts`, for example "refutes a lock that is never given back with a shortest path to the deadlock
   and to the broken sum".
+- `AnalysisContext` explores lazily, shares one state space, and matches direct checks (`test/pipeline.test.ts`
+  "explores the state space lazily and shares one exploration across multiple analyzers" and "pipeline analyzers agree
+  with direct analysis functions on generated place/transition nets").
 
 ## 3 Boundaries
 

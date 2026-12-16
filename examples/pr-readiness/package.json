@@ -1,0 +1,24 @@
+{
+	"name": "@petrus/example-pr-readiness",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"run": "node src/main.ts",
+		"test": "vitest run --root ../.. examples/pr-readiness/test"
+	},
+	"dependencies": {
+		"@earendil-works/chord": "1.10.0",
+		"@earendil-works/pi-ai": "1.10.0",
+		"@earendil-works/pi-durable": "1.10.0",
+		"@earendil-works/pi-schema": "1.10.0",
+		"@petrus/drivers": "workspace:*",
+		"@petrus/host": "workspace:*",
+		"@petrus/net-check": "workspace:*",
+		"@petrus/net-play": "workspace:*",
+		"@petrus/net-text": "workspace:*",
+		"@petrus/petri-net": "workspace:*",
+		"@petrus/runtime": "workspace:*",
+		"@petrus/runtime-replay": "workspace:*"
+	}
+}

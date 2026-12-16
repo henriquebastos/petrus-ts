@@ -24,6 +24,7 @@ const scriptNames = [
 	"test",
 	"test:gates",
 	"typecheck",
+	"verify:e2e",
 ];
 
 test("package.json has exactly the agreed script names", () => {

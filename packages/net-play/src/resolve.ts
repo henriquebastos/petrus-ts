@@ -20,6 +20,7 @@ export type ResolvedStep =
 
 type Resolution = {
 	readonly net: Net;
+	readonly placeAliases: ReadonlyMap<PlaceId, PlaceId>;
 	readonly whyNotIn: LoweredNet["whyNotIn"];
 	readonly problems: Diagnostic[];
 };
@@ -36,9 +37,9 @@ function problem(code: string, message: string, span: Span): Diagnostic {
  */
 export function resolvePlay(
 	document: PlayDocument,
-	{ net, whyNotIn }: LoweredNet,
+	{ analysisNet, placeAliases, whyNotIn }: LoweredNet,
 ): { readonly steps: readonly ResolvedStep[]; readonly problems: readonly Diagnostic[] } {
-	const resolution: Resolution = { net, whyNotIn, problems: [] };
+	const resolution: Resolution = { net: analysisNet, placeAliases, whyNotIn, problems: [] };
 	for (const kind of ["play", "net"] as const) {
 		for (const { span } of document.statements.filter((statement) => statement.kind === kind).slice(1)) {
 			resolution.problems.push(problem("PL104", `the file has a second ${kind} line`, span));
@@ -179,7 +180,9 @@ function withTransitions(
 }
 
 function findPlace(resolution: Resolution, name: Name): PlaceId | undefined {
-	const place = resolution.net.places.find(({ id }) => id === placeId(name.text));
+	const id = placeId(name.text);
+	const canonical = resolution.placeAliases.get(id) ?? id;
+	const place = resolution.net.places.find((candidate) => candidate.id === canonical);
 	if (place === undefined) {
 		resolution.problems.push(problem("PL202", `place ${name.text} is not in the net`, name.span));
 	}

@@ -3,6 +3,8 @@ import type { Edge, Node, NodeProps } from "@xyflow/react";
 import { Controls, Handle, Position, ReactFlow, useNodesState } from "@xyflow/react";
 import type { NetGraph, NetLayout, ViewArc, ViewFrame, ViewNode } from "@petrus/net-view-model";
 import { viewTokens } from "@petrus/net-view-model";
+import type { PendingOperation, PendingOperationStatus } from "./actions.tsx";
+import { pendingSummaryFor } from "./actions.tsx";
 import { ReplayEdge } from "./replay-edge.tsx";
 import type { ViewerTheme } from "./theme.tsx";
 
@@ -12,6 +14,9 @@ type PlaceData = {
 	readonly detail: string;
 	/** The number of tokens of the place at the frame. */
 	readonly tokenCount: number;
+	/** Pending operations targeting this place. */
+	readonly pendingCount: number;
+	readonly pendingStatus: PendingOperationStatus | undefined;
 };
 type TransitionData = {
 	readonly kind: "transition";
@@ -23,6 +28,9 @@ type TransitionData = {
 	readonly occurring: boolean;
 	/** The pulse of the forward step in which this transition fired, and 0 for every other transition. */
 	readonly firedPulse: number;
+	/** Pending operations targeting this transition. */
+	readonly pendingCount: number;
+	readonly pendingStatus: PendingOperationStatus | undefined;
 };
 type NodeData = PlaceData | TransitionData;
 type DisplayNode = Node<NodeData, "petri">;
@@ -79,6 +87,27 @@ function tipState(data: NodeData): string {
 	return data.bindingCount > 0 ? counted(data.bindingCount, "enabled binding") : "not enabled";
 }
 
+function pendingLabel(count: number, status: PendingOperationStatus | undefined): string {
+	return `${counted(count, "pending operation")} (${status ?? "pending"})`;
+}
+
+function PendingBadge({
+	count,
+	status,
+}: {
+	readonly count: number;
+	readonly status: PendingOperationStatus | undefined;
+}): ReactElement | null {
+	if (count === 0) return null;
+	const resolved = status ?? "pending";
+	const label = pendingLabel(count, resolved);
+	return (
+		<span className="pending-badge" data-status={resolved} title={label} aria-label={label}>
+			{count}
+		</span>
+	);
+}
+
 function NodeTip({ data }: { readonly data: NodeData }): ReactElement {
 	return (
 		<div className="node-tip" role="tooltip">
@@ -88,22 +117,30 @@ function NodeTip({ data }: { readonly data: NodeData }): ReactElement {
 				{data.kind === "place" ? "Colour set" : "Variables"}: {data.detail || "none"}
 			</span>
 			<span>{tipState(data)}</span>
+			{data.pendingCount > 0 && <span>{pendingLabel(data.pendingCount, data.pendingStatus)}</span>}
 		</div>
 	);
 }
 
 /**
- * The state of a node as attributes, for `style.css` and for a host's checks. Every node has all three, so a
- * place is never active or enabled, and a transition has 0 tokens.
+ * The state of a node as attributes, for `style.css` and for a host's checks. Every node has `data-active`,
+ * `data-enabled` and `data-tokens`, so a place is never active or enabled, and a transition has 0 tokens.
+ * Pending attributes appear only when at least one pending operation targets the node.
  */
 function stateAttributes(data: NodeData): {
 	readonly "data-active": boolean;
 	readonly "data-enabled": boolean;
 	readonly "data-tokens": number;
+	readonly "data-pending"?: number | undefined;
+	readonly "data-pending-status"?: PendingOperationStatus | undefined;
 } {
+	const pending =
+		data.pendingCount > 0
+			? { "data-pending": data.pendingCount, "data-pending-status": data.pendingStatus ?? "pending" }
+			: {};
 	return data.kind === "place"
-		? { "data-active": false, "data-enabled": false, "data-tokens": data.tokenCount }
-		: { "data-active": data.occurring, "data-enabled": data.bindingCount > 0, "data-tokens": 0 };
+		? { "data-active": false, "data-enabled": false, "data-tokens": data.tokenCount, ...pending }
+		: { "data-active": data.occurring, "data-enabled": data.bindingCount > 0, "data-tokens": 0, ...pending };
 }
 
 /** Displays supplied counts and enablement. The browser never evaluates the net. */
@@ -118,6 +155,7 @@ function PetriNode({ data, selected }: NodeProps<DisplayNode>): ReactElement {
 			) : (
 				<Bar key={data.firedPulse} fired={data.firedPulse > 0} />
 			)}
+			<PendingBadge count={data.pendingCount} status={data.pendingStatus} />
 			<div className="node-name">{data.name}</div>
 			<NodeTip data={data} />
 			{sides.map((side) => (
@@ -159,8 +197,17 @@ function arcHandles(
 /** The display state of a node before any frame is read: `nodeState` fills in the counts of each frame. */
 function unmarked({ kind, name, detail }: ViewNode): NodeData {
 	return kind === "place"
-		? { kind, name, detail, tokenCount: 0 }
-		: { kind, name, detail, bindingCount: 0, occurring: false, firedPulse: 0 };
+		? { kind, name, detail, tokenCount: 0, pendingCount: 0, pendingStatus: undefined }
+		: {
+				kind,
+				name,
+				detail,
+				bindingCount: 0,
+				occurring: false,
+				firedPulse: 0,
+				pendingCount: 0,
+				pendingStatus: undefined,
+			};
 }
 
 /**
@@ -168,13 +215,30 @@ function unmarked({ kind, name, detail }: ViewNode): NodeData {
  * enabled bindings and the occurrence are read by `node.name`: the label of an occurrence is the name of its
  * transition. Only the transition that fired in the last forward step gets the pulse.
  */
-function nodeState(node: NodeData, frame: ViewFrame, firedName: string | null, pulse: number): NodeData {
-	if (node.kind === "place") return { ...node, tokenCount: viewTokens(frame.marking, node.name).length };
+function nodeState(
+	nodeId: string,
+	node: NodeData,
+	frame: ViewFrame,
+	firedName: string | null,
+	pulse: number,
+	pending: readonly PendingOperation[],
+): NodeData {
+	const summary = pendingSummaryFor(pending, { id: nodeId, name: node.name });
+	if (node.kind === "place") {
+		return {
+			...node,
+			tokenCount: viewTokens(frame.marking, node.name).length,
+			pendingCount: summary.count,
+			pendingStatus: summary.status,
+		};
+	}
 	return {
 		...node,
 		bindingCount: frame.enabled.filter(({ transition }) => transition === node.name).length,
 		occurring: frame.kind === "occurrence" && node.name === frame.label,
 		firedPulse: node.name === firedName ? pulse : 0,
+		pendingCount: summary.count,
+		pendingStatus: summary.status,
 	};
 }
 
@@ -210,7 +274,9 @@ function ArcMarkers(): ReactElement {
 	);
 }
 
-/** A read-only canvas. Selection changes the node inspector, not the net. */
+const noPending: readonly PendingOperation[] = [];
+
+/** A display-only canvas. Selection changes the node inspector, not the net. */
 export function NetCanvas({
 	graph,
 	frame,
@@ -220,6 +286,7 @@ export function NetCanvas({
 	selected,
 	theme,
 	onSelect,
+	pending,
 }: {
 	readonly graph: NetGraph;
 	readonly frame: ViewFrame;
@@ -231,8 +298,10 @@ export function NetCanvas({
 	readonly selected: string;
 	readonly theme: ViewerTheme;
 	readonly onSelect: (id: string) => void;
+	readonly pending?: readonly PendingOperation[] | undefined;
 }): ReactElement {
 	const { positions } = layout;
+	const pendingOps = pending ?? noPending;
 	// Keep React Flow's measured dimensions when the frame changes the display data. The state takes the nodes
 	// once, at mount: a host with another topology mounts a new canvas, by `key`. The corners of the nodes, like
 	// the routes and the handles of the arcs below, are read from the layout at each render, so the corner that
@@ -249,7 +318,7 @@ export function NetCanvas({
 		...node,
 		position: cornerOf(positions, node.id),
 		selected: selected === node.id,
-		data: nodeState(node.data, frame, firedName, pulse),
+		data: nodeState(node.id, node.data, frame, firedName, pulse, pendingOps),
 	}));
 	const enabledIds = new Set(
 		nodes.filter(({ data }) => data.kind === "transition" && data.bindingCount > 0).map(({ id }) => id),

@@ -3,7 +3,14 @@
  * `end` is not part of the range. `line` and `column` give `start`, from 1; the column counts UTF-16 code units, as
  * the Language Server Protocol does by default.
  */
-export type Span = { readonly start: number; readonly end: number; readonly line: number; readonly column: number };
+export type Span = {
+	readonly start: number;
+	readonly end: number;
+	readonly line: number;
+	readonly column: number;
+	/** The file path when this span comes from a `use`d module of a composed net. */
+	readonly file?: string;
+};
 
 /** An error stops a net from being used; a warning says that a check could not decide; a note gives a proof. */
 export type Severity = "error" | "warning" | "note";
@@ -30,12 +37,18 @@ export function join(first: Span, last: Span): Span {
 	return { ...first, end: last.end };
 }
 
+/** Attaches `file` to `span` when it does not already carry a deeper module file origin. */
+export function withFile(span: Span, file: string): Span {
+	return span.file === undefined ? { ...span, file } : span;
+}
+
 /**
  * The line that compilers print: `file:line:column: severity[code]: message`, then each detail on its own line,
  * indented by two spaces. Editors and agents jump to the position.
  */
 export function formatDiagnostic(file: string, diagnostic: Diagnostic): string {
 	const { span, severity, code, message } = diagnostic;
-	const head = `${file}:${String(span.line)}:${String(span.column)}: ${severity}[${code}]: ${message}`;
+	const location = span.file ?? file;
+	const head = `${location}:${String(span.line)}:${String(span.column)}: ${severity}[${code}]: ${message}`;
 	return [head, ...diagnostic.details.map((detail) => `  ${detail}`)].join("\n");
 }

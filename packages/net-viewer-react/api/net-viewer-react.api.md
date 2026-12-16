@@ -10,10 +10,25 @@ import type { ReactElement } from 'react';
 import type { ReactNode } from 'react';
 import type { Recording } from '@petrus/net-view-model';
 import type { ViewFrame } from '@petrus/net-view-model';
+import type { ViewNode } from '@petrus/net-view-model';
 import type { ViewNote } from '@petrus/net-view-model';
 
 // @public
 export type ClockText = (at: number) => string;
+
+// @public
+export type DecisionChoice = {
+    readonly variant: string;
+    readonly label: string;
+    readonly description?: string | undefined;
+};
+
+// @public
+export type DecisionSubmission = {
+    readonly operationId: string;
+    readonly variant: string;
+    readonly note?: string | undefined;
+};
 
 // @public
 export function NetCanvas(input: {
@@ -25,7 +40,15 @@ export function NetCanvas(input: {
     readonly selected: string;
     readonly theme: ViewerTheme;
     readonly onSelect: (id: string) => void;
+    readonly pending?: readonly PendingOperation[] | undefined;
 }): ReactElement;
+
+// @public
+export type NodeActionContext = {
+    readonly node: ViewNode;
+    readonly frame: ViewFrame;
+    readonly pending: readonly PendingOperation[];
+};
 
 // @public
 export function NodeInspector(input: {
@@ -33,10 +56,44 @@ export function NodeInspector(input: {
     readonly frame: ViewFrame;
     readonly selected: string;
     readonly onSelect: (id: string) => void;
+    readonly pending?: readonly PendingOperation[] | undefined;
+    readonly actions?: ViewerActions | undefined;
+    readonly clock?: ClockText | undefined;
+    readonly nodeActions?: ((context: NodeActionContext) => ReactNode) | undefined;
 }): ReactElement;
 
 // @public
+export type OperationResolution = {
+    readonly operationId: string;
+    readonly variant?: string | undefined;
+    readonly note?: string | undefined;
+};
+
+// @public
+export type PendingOperation = {
+    readonly id: string;
+    readonly node: string;
+    readonly kind: string;
+    readonly status?: PendingOperationStatus | undefined;
+    readonly label?: string | undefined;
+    readonly prompt?: string | undefined;
+    readonly options?: readonly DecisionChoice[] | undefined;
+    readonly conversationId?: string | undefined;
+    readonly createdAt?: number | undefined;
+    readonly deadlineAt?: number | undefined;
+};
+
+// @public
+export type PendingOperationStatus = "pending" | "running" | "faulted" | "paused";
+
+// @public
 export type PlayTimer = (milliseconds: number, tick: () => void) => () => void;
+
+// @public
+export type TokenInjection = {
+    readonly place: string;
+    readonly value: string;
+};
 
 // @public
 export function Viewer(input: {
@@ -47,7 +104,21 @@ export function Viewer(input: {
     readonly feed: "live" | "offline" | undefined;
     readonly notes?: readonly ViewNote[] | undefined;
     readonly clock: ClockText | undefined;
+    readonly pending?: readonly PendingOperation[] | undefined;
+    readonly actions?: ViewerActions | undefined;
+    readonly railActions?: ReactNode;
+    readonly nodeActions?: ((context: NodeActionContext) => ReactNode) | undefined;
 }): ReactElement;
+
+// @public
+export type ViewerActions = {
+    readonly onDecide?: ((decision: DecisionSubmission) => void) | undefined;
+    readonly onAbort?: ((operationId: string) => void) | undefined;
+    readonly onResolve?: ((resolution: OperationResolution) => void) | undefined;
+    readonly onInject?: ((injection: TokenInjection) => void) | undefined;
+    readonly onRaiseStartLimit?: (() => void) | undefined;
+    readonly onOpenConversation?: ((conversationId: string) => void) | undefined;
+};
 
 // @public
 export type ViewerTheme = (typeof themes)[number];

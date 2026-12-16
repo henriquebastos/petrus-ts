@@ -1,0 +1,72 @@
+# Offline PR readiness workflow: PR review + CI monitor + bounded auto-fix + human approval gate.
+# Zero GitHub dependency: git.local (tokenMode = "seq") watches a local repository, ci-cli.ts runs checks on an
+# immutable Git worktree snapshot, and publish-cli.ts writes an idempotent report marked with
+# <!-- petrus-op=<instanceId>:<opId> -->.
+workflowId = "pr-readiness"
+net = "./nets/workflow.pnet"
+startLimit = 500
+
+[bindings."review.review"]
+driver = "agent"
+
+[bindings."review.review".config]
+prompt = "Review commit seq {{w.c}} (prior reviewed seq {{w.m}}). Carry forward unresolved findings and settle with variant reviewed."
+profile = "pr-reviewer"
+abortVariant = "aborted"
+
+[bindings."ci.run_ci"]
+driver = "shell"
+
+[bindings."ci.run_ci".config]
+command = "node"
+args = ["examples/pr-readiness/src/ci-cli.ts", "--seq", "{{s}}"]
+okVariant = "pass"
+failVariant = "fail"
+timeoutVariant = "fail"
+
+[bindings."ci.diagnose_and_fix"]
+driver = "agent"
+
+[bindings."ci.diagnose_and_fix".config]
+prompt = "Diagnose CI failure on commit seq {{f.seq}} ({{f.left}} fix budget remaining after this attempt). Commit a fix and settle with fixed, or settle with gave_up."
+profile = "ci-fixer"
+timeoutVariant = "gave_up"
+abortVariant = "gave_up"
+
+[bindings."gate.approve_action"]
+driver = "human"
+
+[bindings."gate.approve_action".config]
+prompt = "Review and CI are both ready for commit seq {{d}}. Choose an action."
+options = [{ variant = "publish", label = "Publish report", description = "Write the idempotent readiness report" }, { variant = "request_changes", label = "Request changes", description = "Ask the author for another commit" }, { variant = "hold", label = "Hold", description = "Pause without publishing" }]
+abortVariant = "hold"
+
+[bindings."gate.escalate_ci"]
+driver = "human"
+
+[bindings."gate.escalate_ci".config]
+prompt = "CI auto-fix failed or budget was exhausted for commit seq {{n}}. Choose how to proceed."
+options = [{ variant = "acknowledge", label = "Acknowledge", description = "Acknowledge escalation and intervene manually" }, { variant = "abort_pr", label = "Abort PR", description = "Close PR readiness after CI budget exhaustion" }]
+abortVariant = "abort_pr"
+
+[bindings."gate.publish"]
+driver = "shell"
+
+[bindings."gate.publish".config]
+command = "node"
+args = ["examples/pr-readiness/src/publish-cli.ts", "--seq", "{{o}}"]
+okVariant = "published"
+failVariant = "failed"
+timeoutVariant = "failed"
+
+[[ingress]]
+id = "local-git"
+kind = "git.local"
+place = "review.commits"
+
+[ingress.config]
+repoPath = "."
+ref = "HEAD"
+pollIntervalMs = 2000
+emitInitial = false
+tokenMode = "seq"

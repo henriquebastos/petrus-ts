@@ -277,7 +277,7 @@ describe("examples", () => {
 			"colour R = { a: A, 1: B }",
 		].join("\n");
 		expect(parseNet(source).diagnostics.map((diagnostic) => formatDiagnostic("f.pnet", diagnostic))).toStrictEqual([
-			"f.pnet:1:1: error[PT103]: expected a statement (net, colour, place, marking, final, invariant or guard), a place (name) or a transition [name], found `foo`",
+			"f.pnet:1:1: error[PT103]: expected a statement (net, colour, place, marking, final, invariant, guard, handler, variant, use or fuse), a place (name) or a transition [name], found `foo`",
 			"f.pnet:2:8: error[PT103]: expected the name of the colour set, found `=`",
 			'f.pnet:3:10: error[PT103]: expected `=` and the tokens of the colour set, found `"a"`',
 			"f.pnet:4:12: error[PT103]: expected the name of a colour set, found `1`",
@@ -479,6 +479,26 @@ const statementArbitrary: fc.Arbitrary<Statement> = fc.oneof(
 			},
 		),
 		constant: fc.oneof(fc.integer({ min: -9, max: 9 }), fc.constant(-Number.MAX_SAFE_INTEGER)),
+		span: fc.constant(nowhere),
+	}),
+	fc.record({ kind: fc.constant("handler"), transition: nameArbitrary, span: fc.constant(nowhere) }),
+	fc.record({
+		kind: fc.constant("variant"),
+		name: nameArbitrary,
+		outputs: fc.array(
+			fc.record({
+				arc: fc.record({ inscription: fc.oneof(fc.constant([]), termsArbitrary), span: fc.constant(nowhere) }),
+				place: nameArbitrary,
+			}),
+			{ minLength: 0, maxLength: 3 },
+		),
+		span: fc.constant(nowhere),
+	}),
+	fc.record({ kind: fc.constant("use"), alias: nameArbitrary, file: textArbitrary, span: fc.constant(nowhere) }),
+	fc.record({
+		kind: fc.constant("fuse"),
+		left: fc.tuple(nameArbitrary, nameArbitrary).map(([a, b]) => ({ text: `${a.text}.${b.text}`, span: nowhere })),
+		right: fc.tuple(nameArbitrary, nameArbitrary).map(([a, b]) => ({ text: `${a.text}.${b.text}`, span: nowhere })),
 		span: fc.constant(nowhere),
 	}),
 );
@@ -911,6 +931,7 @@ describe("properties", () => {
 				fc.constantFrom(...Array.from('()[]-><,*+=|:"\\ \n/abxnet0123colourplacefinalinvariantmarking')),
 				fc.constantFrom("\u2028", "\t", "\r", "\uFEFF", "é", "🙂", "9999999", "1e999"),
 				fc.constantFrom("`", "guard", "type", "for", " n ", " + ", " < ", "`n + 1`", "`n < 3`"),
+				fc.constantFrom("handler", "variant", "use", "fuse", ".", ":"),
 				fc.constantFrom("{", "}", '{"k": ', "{ k: C", "[".repeat(40), "colour R = {"),
 			),
 		}),

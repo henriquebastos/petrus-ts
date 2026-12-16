@@ -104,7 +104,8 @@ Tests: `test/viewer.test.tsx` "a place shows one dot per token up to four and a 
 
 ## 1d Limits
 
-The viewer cannot fire transitions, edit topology, save layout, or import files.
+The viewer cannot run transitions on its own, edit topology, save layout, or import files. Optional pending-operation
+badges, host callbacks, and action slots stay display-only; see [docs/actions.md](docs/actions.md).
 `../../examples/classics/verify-viewer.ts` checks the built app in Chromium.
 Test: `../../examples/classics/test/viewer.test.tsx`
 "navigates both history boundaries and preserves duplicate and changed token values".

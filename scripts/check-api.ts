@@ -17,10 +17,13 @@ const reportedPackages = [
 	"net-play",
 	"net-check",
 	"runtime",
+	"drivers",
 	"net-view-model",
 	"net-layout",
 	"runtime-replay",
 	"net-viewer-react",
+	"host",
+	"antigravity",
 ];
 const update = process.argv.includes("--update");
 const root = process.cwd();

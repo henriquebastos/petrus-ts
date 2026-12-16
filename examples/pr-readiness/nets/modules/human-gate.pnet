@@ -1,0 +1,48 @@
+// The human gate module: when a review and green CI name the current commit, ask a human, and publish once.
+// It reads Current, Review ready and CI green and seeds only its own cursor; nets/human-gate.pnet closes it.
+net human_gate "Join a review and green CI of one commit, ask a human, publish"
+
+colour Seq = 0 | 1 | 2 | 3
+
+place (current): Seq
+place (review_ready): Seq
+place (ci_green): Seq
+place (needs_human): Seq
+place (decision): Seq
+place (outbox): Seq
+place (decided): Seq
+place (pr_aborted): Seq
+
+// The join is deterministic: review, CI and Current name one commit that the gate has not decided yet, so at
+// most one binding is enabled. It takes Decided, and each end of the decision gives it back with the commit:
+// one commit at a time. The variant that ends it, in the log, is the outcome.
+(review_ready) -review-> [join] -review-> (review_ready)
+(ci_green) -ci-> [join] -ci-> (ci_green)
+(current) -c-> [join] -c-> (current)
+(decided) -d-> [join] -c-> (decision)
+guard [join] `ci == review && review == c && c > d`
+
+(decision) -d-> [approve_action]
+handler [approve_action]
+  variant publish: -d-> (outbox)
+  variant request_changes: -d-> (decided)
+  variant hold: -d-> (decided)
+
+(outbox) -o-> [publish]
+handler [publish]
+  variant published: -o-> (decided)
+  variant failed: -o-> (decided)
+
+// CI budget exhaustion or auto-fix give-up arrives on needs_human and surfaces a live human escalation decision.
+// Choosing abort_pr moves the gate's control token into pr_aborted, permanently halting future joins/approvals.
+(needs_human) -n-> [escalate_ci]
+(decided) -d-> [escalate_ci]
+handler [escalate_ci]
+  variant acknowledge: -`n > d ? n : d`-> (decided)
+  variant abort_pr: -n-> (pr_aborted)
+
+(needs_human) -n-> [discard_after_abort]
+(pr_aborted) -a-> [discard_after_abort] -a-> (pr_aborted)
+
+marking initial (decided) <- 0
+invariant "one decision at a time" (decided) + (pr_aborted) + (decision) + (approve_action:busy) + (outbox) + (publish:busy) + (escalate_ci:busy) = 1

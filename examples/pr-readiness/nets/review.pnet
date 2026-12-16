@@ -1,0 +1,8 @@
+// Closes modules/review.pnet: three commits arrive in any order relative to the reviews.
+// Check it with: pnpm net-check examples/pr-readiness/nets/review.pnet
+net review_check "The review module with three commits"
+
+use review = "./modules/review.pnet"
+
+marking initial (review.commits) <- 1, 2, 3
+final (review.current) + (review.memory) + (review.review_ready)

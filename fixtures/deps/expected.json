@@ -46,5 +46,25 @@
 	{
 		"rule": "packages-never-import-examples",
 		"from": "packages/runtime/src/uses-example.ts"
+	},
+	{
+		"rule": "drivers-do-not-import-view-packages",
+		"from": "packages/drivers/src/uses-view.ts"
+	},
+	{
+		"rule": "drivers-do-not-import-view-packages",
+		"from": "packages/drivers/src/uses-replay-type.ts"
+	},
+	{
+		"rule": "runtime-imports-only-lower-layers",
+		"from": "packages/runtime/src/uses-drivers.ts"
+	},
+	{
+		"rule": "drivers-imports-only-lower-layers",
+		"from": "packages/drivers/src/uses-host.ts"
+	},
+	{
+		"rule": "host-imports-only-lower-layers",
+		"from": "packages/host/src/uses-antigravity.ts"
 	}
 ]

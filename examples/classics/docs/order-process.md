@@ -58,3 +58,38 @@ checked by hand, with no planted defect kept.
   cancelled order keeps a reservation or a payment. A fence keyed by the order prevents this, as for the resources
   in section 5 of [README.md](../README.md). No test covers this case.
 - The shop's undo must be safe to repeat, as each handler runs at least once.
+
+## 4 Declarative handlers on `@petrus/drivers`
+
+`nets/order-handlers.pnet` and `src/order-handlers.ts` extend the record-token order workflow (`nets/order.pnet`)
+with declarative `handler [...]` transitions bound through `@petrus/drivers` (`bindLoweredNet` and
+`createDefaultDriverRegistry`) onto `@petrus/runtime`:
+
+- `triage` (`agent` driver via `scriptedAgentPort`, profile `order-triage`): routes large orders (`o.amount > 100`)
+  to `cooling` (`ok`) or `needs_human` (`escalate`).
+- `human_review` (`human` driver): publishes typed options in `PendingOpsDoc` and settles via `deliverHumanDecision`
+  (`approve` or `reject`), or auto-escalates to `reject` when its deadline expires.
+- `cool_down` (`delay` driver): sleeps natively until `clock.now() + coolDownMs` (`elapsed`) without writing
+  `PendingOpsDoc`.
+- `ship` (`shell` driver with injected `ShellRunner`): ships approved orders (`ok`) or rejects failed ones (`fail`),
+  archiving full output in `ArtifactDoc`.
+
+What the Passo 0 tests prove:
+
+- `net-check` emits PA301–PA304 on `nets/order-handlers.pnet` (boundedness, proper completion, zero dead transitions,
+  and structural token-count conservation across all authored and handler `*:busy` places, with zero undeclared
+  minimal P-semiflows), emits PA305 semiflow discovery naming all four `*:busy` places when the declared `invariant`
+  line is removed, and `net-play` replays `nets/order-handlers.play`.
+  Test: `test/order-handlers.test.ts` "proves nets/order-handlers.pnet (PA301-PA305) and plays nets/order-handlers.play".
+- Durable execution survives process reopens while sleeping on `agent`, `human`, and `delay`, keeps `PendingOpsDoc`
+  accurate with zero ghost ops after settlement, stores shell output in `ArtifactDoc`, matches `@petrus/runtime-replay`,
+  and checks per-order identity conservation (each order id once with its amount or total across all places) at every
+  replayed step (strengthening the `.pnet` P-invariant's token-count proof).
+  Test: `test/order-handlers.test.ts`
+  "runs order-handlers durably across process reopens with PendingOpsDoc, all four drivers, artifacts, and matching replay".
+- Crashes at storage commit boundaries recover without duplicate agent spawns (lookup-first deduplication) and replay
+  cleanly. Test: `test/order-handlers.test.ts`
+  "recovers across storage crashes without duplicate agent spawns and matches runtime-replay".
+- Human review deadline expiry auto-escalates to `reject`, rejects late decisions as `closed`, and preserves >64 KiB
+  shell output in `ArtifactDoc` while keeping net tokens finite. Test: `test/order-handlers.test.ts`
+  "escalates human review on deadline expiry, rejects late decisions as closed, and archives truncated shell output".

@@ -1,0 +1,52 @@
+// Isolated human gate play on nets/human-gate.pnet:
+// rejects join mismatch in both directions, covers request_changes, hold, publish -> published, and escalate_ci.
+play human_gate_all_actions "Reject mismatched join, cover request_changes, hold, publish, and escalate_ci"
+net "../nets/human-gate.pnet"
+
+// Commit 1: review arrives before CI -> join disabled until CI matches 1 -> human chooses request_changes.
+fire [advance] n = 1, c = 0
+fire [reviewed] r = 0, c = 1
+expect not enabled [gate.join]
+fire [greened] g = 0, c = 1
+expect enabled [gate.join]
+fire [gate.join] review = 1, ci = 1, c = 1, d = 0
+fire [gate.approve_action] d = 1
+fire [gate.approve_action:request_changes] busy = {"d": 1}
+expect (gate.decided) == 1
+
+// Commit 2: CI arrives before review -> join disabled until review matches 2 -> human chooses hold.
+fire [advance] n = 2, c = 1
+fire [greened] g = 1, c = 2
+expect not enabled [gate.join]
+fire [reviewed] r = 1, c = 2
+fire [gate.join] review = 2, ci = 2, c = 2, d = 1
+fire [gate.approve_action] d = 2
+fire [gate.approve_action:hold] busy = {"d": 2}
+expect (gate.decided) == 2
+
+// Commit 3: review and CI match 3 -> human chooses publish -> published.
+fire [advance] n = 3, c = 2
+fire [reviewed] r = 2, c = 3
+fire [greened] g = 2, c = 3
+fire [gate.join] review = 3, ci = 3, c = 3, d = 2
+fire [gate.approve_action] d = 3
+fire [gate.approve_action:publish] busy = {"d": 3}
+expect (gate.outbox) == 3
+fire [gate.publish] o = 3
+fire [gate.publish:published] busy = {"o": 3}
+expect (gate.decided) == 3
+
+// Escalation 1 is acknowledged without rolling decided backwards; escalation 2 aborts the PR gate permanently.
+fire [gate.escalate_ci] n = 1, d = 3
+fire [gate.escalate_ci:acknowledge] busy = {"n": 1, "d": 3}
+expect (gate.decided) == 3
+
+fire [gate.escalate_ci] n = 2, d = 3
+fire [gate.escalate_ci:abort_pr] busy = {"n": 2, "d": 3}
+
+expect (gate.pr_aborted) == 2
+expect (gate.decided) empty
+expect (gate.needs_human) empty
+expect (gate.outbox) empty
+expect not enabled [gate.join]
+expect quiescent

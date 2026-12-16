@@ -11,7 +11,7 @@ is a separate implementation; nothing is ported from it.
 ## Status
 
 Early, not released. `petri-net` has coloured nets, bindings with input arc expressions, Jensen steps and
-selection policies. `runtime` runs net instances on Pi Durable 1.7.0: request-id admission, owned native execution,
+selection policies. `runtime` runs net instances on Pi Durable 1.10.0: request-id admission, owned native execution,
 task-defined cancellation and sleeps, terminal result settlement, and a durable authored-start budget.
 The clock is a seam. Examples run on it, with count budgets for scale. Every quality gate has a planted defect
 in `fixtures/` and a test in `test/gates/` that shows the gate still fails on it.
@@ -29,10 +29,13 @@ Known limits are in the "Limits" sections of the package docs. The open work and
 | `@petrus/net-play` | The `.play` scenario format: fire, inject and expect steps on a `.pnet` net; `pnpm net-play`. Pure. | `petri-net`, `net-text` | [README](packages/net-play/README.md) |
 | `@petrus/net-check` | Checks a `.pnet` file: proofs as findings at its lines; `pnpm net-check`. Pure. | `petri-net`, `net-analysis`, `net-text`, `net-play` | [README](packages/net-check/README.md) |
 | `@petrus/runtime` | Net instances on Pi Durable: enqueues, steps, handlers. | `petri-net`, Pi Durable, Chord, pi-schema | [README](packages/runtime/README.md), [spec](packages/runtime/docs/spec.md) |
+| `@petrus/drivers` | Extensible Pi Durable drivers (`agent`, `human`, `shell`, `delay`), `PendingOpsDoc`, `ArtifactStore`. | `petri-net`, `net-text` types, `runtime`, Pi Durable, Chord, pi-schema | [README](packages/drivers/README.md) |
 | `@petrus/net-view-model` | Display data, net projection, marking inspection and change. | `petri-net`, pi-schema | [README](packages/net-view-model/README.md) |
 | `@petrus/net-layout` | Automatic node placement and arc routes. | `net-view-model` types, ELK | [README](packages/net-layout/README.md) |
 | `@petrus/runtime-replay` | Runtime log replay through Petrus firing. | `petri-net`, `net-view-model`, `runtime` types | [README](packages/runtime-replay/README.md) |
 | `@petrus/net-viewer-react` | Canvas, rail, replay and live controls. | `net-view-model`, React, React Flow | [README](packages/net-viewer-react/README.md) |
+| `@petrus/host` | Portable SQLite/Chord v2 host, ingress sensors, Pi adapter, `petrus` CLI. | `petri-net`, `net-text`, `net-check`, `net-play`, `runtime`, `drivers`, `net-view-model`, `runtime-replay`, Pi Durable, Chord, pi-schema | [README](packages/host/README.md) |
+| `@petrus/antigravity` | Antigravity plugin bundle, Sidecar Web UI, MCP server, `Stop` hook. | `petri-net`, `net-text`, `net-view-model`, `net-layout`, `net-viewer-react`, `runtime`, `drivers`, `host`, Pi Durable, Chord, pi-schema, React | [README](packages/antigravity/README.md) |
 
 `examples/comment-replies` is a host app on these packages: GitHub webhook deliveries in, request ids, Durable's
 JSONL storage. See its [README](examples/comment-replies/README.md). `examples/classics` runs nets from the
@@ -48,7 +51,7 @@ An example imports packages only through their root, and no package imports an e
 ## Commands
 
 Requirements: Node 26.8.2 (`.node-version`), pnpm 11.5.2 (`npm install -g pnpm@11.5.2`) and git.
-`pnpm install` needs the npm registry: it fetches the `@earendil-works/*` 1.7.0 packages.
+`pnpm install` needs the npm registry: it fetches the `@earendil-works/*` 1.10.0 packages.
 
 ```sh
 pnpm install

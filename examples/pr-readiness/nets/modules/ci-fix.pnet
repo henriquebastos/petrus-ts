@@ -1,0 +1,63 @@
+// The CI module: run CI on each newly current commit, drop a result whose commit is no longer current, let an agent
+// fix a failure while the budget lasts, and ask a human when it runs out. It reads Current and seeds only its own
+// places; nets/ci-fix.pnet closes it with a head that advances.
+net ci_fix "Run CI on the current commit, fix failures within a budget, else ask a human"
+
+colour Seq = 0 | 1 | 2 | 3
+colour Ok = true | false
+colour Budget = 0 | 1
+colour Outcome = { seq: Seq, ok: Ok }
+colour Fix = { seq: Seq, left: Budget }
+
+place (current): Seq
+place (ci_cursor): Seq
+place (ci_queue): Seq
+place (ci_event): Outcome
+place (fix_budget): Budget
+place (fix_request): Fix
+place (ci_green): Seq
+place (needs_human): Seq
+
+// One CI run at a time: Start CI takes the cursor, and the step that reads the result gives it back.
+(current) -c-> [start_ci] -c-> (current)
+(ci_cursor) -k-> [start_ci] -c-> (ci_queue)
+guard [start_ci] `c > k`
+
+(ci_queue) -s-> [run_ci]
+handler [run_ci]
+  variant pass: -`{"seq": s, "ok": true}`-> (ci_event)
+  variant fail: -`{"seq": s, "ok": false}`-> (ci_event)
+
+(ci_event) -e-> [discard_stale_ci] -`e.seq`-> (ci_cursor)
+(current) -c-> [discard_stale_ci] -c-> (current)
+guard [discard_stale_ci] `e.seq != c`
+
+// CI green names the last commit whose CI passed while it was current.
+(ci_event) -e-> [ci_passed] -`e.seq`-> (ci_cursor)
+(current) -c-> [ci_passed] -c-> (current)
+(ci_green) -g-> [ci_passed] -`e.seq`-> (ci_green)
+guard [ci_passed] `e.ok && e.seq == c`
+
+(ci_event) -e-> [ci_failed] -`e.seq`-> (ci_cursor)
+(current) -c-> [ci_failed] -c-> (current)
+(fix_budget) -b-> [ci_failed] -`{"seq": e.seq, "left": b - 1}`-> (fix_request)
+guard [ci_failed] `!e.ok && e.seq == c && b > 0`
+
+(ci_event) -e-> [budget_spent] -`e.seq`-> (ci_cursor)
+(current) -c-> [budget_spent] -c-> (current)
+(fix_budget) -b-> [budget_spent] -b-> (fix_budget)
+[budget_spent] -`e.seq`-> (needs_human)
+guard [budget_spent] `!e.ok && e.seq == c && b == 0`
+
+// A fix pushes a commit, which the head adopts as any other; giving up sends the commit to the human escalation port.
+(fix_request) -f-> [diagnose_and_fix]
+handler [diagnose_and_fix]
+  variant fixed: -`f.left`-> (fix_budget)
+  variant gave_up: -`f.left`-> (fix_budget), -`f.seq`-> (needs_human)
+
+marking initial (ci_cursor) <- 0
+marking initial (fix_budget) <- 1
+marking initial (ci_green) <- 0
+invariant "one ci run" (ci_cursor) + (ci_queue) + (run_ci:busy) + (ci_event) = 1
+invariant "one fix budget" (fix_budget) + (fix_request) + (diagnose_and_fix:busy) = 1
+invariant "one ci green" (ci_green) = 1

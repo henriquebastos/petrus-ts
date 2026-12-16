@@ -9,6 +9,7 @@ node_modules/
 /.amp/portals/
 /examples/classics/viewer/dist/
 /examples/markdown-chat/viewer/dist/
+/packages/antigravity/dist/
 /examples/classics/viewer/public/run.json
 /examples/classics/viewer/public/dining.json
 /examples/classics/viewer/public/pr-*.json

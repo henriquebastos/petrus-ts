@@ -6,6 +6,31 @@ export type { Deadlock, NoDeadlock } from "./deadlock.ts";
 export { deadlockFreedom } from "./deadlock.ts";
 export type { InvariantBroken, InvariantHolds, PlaceInvariant } from "./invariant.ts";
 export { placeInvariant } from "./invariant.ts";
+export type {
+	AnalysisContext,
+	AnalysisInput,
+	AnalysisResult,
+	AnalyzerOutput,
+	AnalyzerOutputs,
+	BuiltInVerdict,
+	InvariantProofMethod,
+	InvariantProved,
+	InvariantUnknown,
+	InvariantVerdict,
+	NetAnalyzer,
+} from "./pipeline.ts";
+export {
+	boundednessAnalyzer,
+	checkPlaceInvariant,
+	createAnalysisContext,
+	deadlockFreedomAnalyzer,
+	defaultAnalyzers,
+	isFinalMarking,
+	minimalSemiflowsAnalyzer,
+	noDeadTransitionsAnalyzer,
+	placeInvariantsAnalyzer,
+	runAnalyzers,
+} from "./pipeline.ts";
 export type { Unknown } from "./proof.ts";
 export type { Semiflow, SemiflowLimits, Semiflows } from "./semiflows.ts";
 export { minimalSemiflows } from "./semiflows.ts";

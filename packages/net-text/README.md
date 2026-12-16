@@ -47,42 +47,35 @@ invariant "one holder" (mutex) + (busy) = 1
   every other place is empty, as in van der Aalst's proper completion.
 - `invariant "name" (a) + 2 (b) - (c) = N` claims that the weighted token count is `N` in every reachable marking.
 
-## 2 Expressions
+- `handler [t]` with `variant name: ...` declares a handler transition, and `use alias = "./sub.pnet"` with
+  `fuse a.p = b.q` composes sub-nets by port fusion (`docs/handlers-and-composition.md`).
 
-A guard and a term of an output arc are CEL. `docs/expressions.md` gives the rules: the functions an expression may
-call, how a token goes into CEL, and how lowering checks each expression for each binding, so a net that lowers never
-fails in an expression at run time.
+## 2 Expressions and handlers
+
+A guard and a term of an output arc are CEL (`docs/expressions.md`). Declarative handlers and port fusion
+(`use`/`fuse`) are in `docs/handlers-and-composition.md`.
 
 ## 3 The functions
 
-- `parseNet(text)` gives a `NetDocument` and the syntax errors. A line with an error gives one error and is left
-  out; the other lines are read.
-- `lowerNet(document)` builds a `LoweredNet`: the `Net`, its initial marking, the finals, the invariants, the
-  incidence matrix and the span of each place, transition and fact. Otherwise it lists every error, in source order.
-  The incidence matrix is built here, because a `Net`'s arcs are functions: each term moves `count` tokens.
-- `readNet(text)` does both. When a line does not parse, it returns only the syntax errors.
-- `printNet(document)` writes a document back as text. It drops comments and spacing.
-- The line reader (`readLines`, `readTerms`, `readPlace`, `readTransition` and the others of `src/reader.ts`)
-  reads lines of the same lexemes with the same PT101 to PT104 errors; `packages/net-play` reads plays with
-  them. `printTerms(terms)` writes terms as a marking does.
-- `whyNotIn(colourSet, token)` of a `LoweredNet` says which field of a record token is wrong. net-play and the
-  errors of this package add it to "token … is not in C".
-- `formatDiagnostic(file, diagnostic)` gives `file:line:column: severity[code]: message` and the detail lines.
+- `parseNet(text)` gives a `NetDocument` and syntax errors; a bad line gives one error and is left out.
+- `lowerNet(document)` builds a `LoweredNet`: the base `net`, the closed `analysisNet`, `handlers`, initial marking,
+  finals, invariants, incidence matrix of `analysisNet` and source spans (`places`, `transitions`, `uses`, `fuses`).
+- `readNet(text, options?)` parses and lowers; pass `{ file, readFile }` to resolve `use` imports purely.
+- `printNet(document)` writes a document back as text, dropping comments and spacing.
+- `src/reader.ts` (`readLines`, `readTerms`, `readPlace`, `readTransition`, …) shares lexing and PT101–PT104 with
+  `packages/net-play`. `printTerms(terms)` prints terms.
+- `whyNotIn(colourSet, token)` explains which record field failed. `formatDiagnostic(file, diagnostic)` prints
+  `file:line:column: severity[code]: message` (using `span.file` when set) and indented details.
 
-A span holds offsets in UTF-16 code units, and a line and a column from 1. The codes are:
+A span holds UTF-16 offsets, 1-based line and column, and optional `file` for imported modules. Codes:
 
-- PT101 an unclosed string or expression, PT102 a character with no meaning, PT103 a lexeme the parser did not
-  expect, PT104 a key twice in an object or a field twice in a record;
-- PT201 a name declared twice, or a colour set named `UNIT`; PT202 an unknown colour set (a place of it gives no
-  more errors), or one that a record field names before its line; PT203 an arc between two places or two
-  transitions; PT204 a variable with two colour sets; PT205 an output variable that no input takes; PT206 an
-  output variable of another colour set; PT207 a token outside the colour set of its place, with the field that is
-  wrong for a record; PT208 an unknown place or transition; PT209 a name in a marking;
-- PT210 an expression that is not valid CEL or calls a function that is not allowed, PT211 an expression that
-  fails or gives a wrong token for a binding, PT212 more than 10,000 bindings to check, PT213 an expression on an
-  input arc or in a marking;
-- PT214 weights of one place in an invariant that add up to more than a safe integer, PT215 a record colour set
-  with more than 10,000 values.
+- PT101 unclosed string/expression, PT102 unknown character, PT103 unexpected lexeme, PT104 duplicate key/field;
+- PT201 duplicate declaration or `UNIT`, PT202 unknown colour set, PT203 arc between like nodes, PT204 variable with
+  two colour sets, PT205 unbound output variable, PT206 output variable colour mismatch, PT207 token outside colour
+  set, PT208 unknown place/transition, PT209 variable in marking;
+- PT210 invalid/disallowed CEL, PT211 expression failure/wrong token, PT212 >10,000 bindings, PT213 expression on
+  input arc or marking, PT214 unsafe invariant weight sum, PT215 record >10,000 values or nesting >32 deep;
+- PT216 invalid `handler`/`variant`, PT217 missing/unreadable/cyclic `use`, PT218 incompatible `fuse` colour sets.
 
 ## 4 Invariants
 
@@ -121,5 +114,4 @@ Paths are relative to this package.
 - The colour sets are finite: lists of values, and records of them. Jensen's product (tuple), list, union and
   subset colour sets, and a colour set of all the values of a schema, are not in the format: a proof needs a finite
   state space. Nor are an expression on an input arc, and read or inhibitor arcs.
-- A transition with handlers (`packages/runtime/docs/handlers.md`) is written as its expansion: a start
-  transition, a busy place and an end transition.
+- Variant result values in `handler [t]` carry `UNIT`; typed runtime payloads live outside the finite net tokens.

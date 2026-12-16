@@ -1,6 +1,8 @@
 import type { ReactElement, ReactNode } from "react";
 import { useState } from "react";
 import type { Recording, NetLayout, ViewFrame, ViewNote } from "@petrus/net-view-model";
+import type { NodeActionContext, PendingOperation, ViewerActions } from "./actions.tsx";
+import { PendingOperationList, RailActionsBar } from "./actions.tsx";
 import type { ClockText } from "./clock-text.ts";
 import { tickText } from "./clock-text.ts";
 import { NetCanvas } from "./graph.tsx";
@@ -17,7 +19,7 @@ import { Tape, Transport } from "./transport.tsx";
 
 /** The feed of a running net instance, as the host sees it. `undefined` is a recording, which has no feed. */
 type Feed = "live" | "offline" | undefined;
-type RailTab = "history" | "log" | "node";
+type RailTab = "history" | "log" | "node" | "pending";
 
 // A "frame" is the marking after one entry of the runtime's log, at an index of `recording.frames`. The page
 // calls it a frame too: `Frame n / last`, `f3`, "Go to frame n". Some names in the code still say step for a
@@ -73,7 +75,16 @@ function Header({
 	);
 }
 
-function Tabs({ tab, onTab }: { readonly tab: RailTab; readonly onTab: (tab: RailTab) => void }): ReactElement {
+function Tabs({
+	tab,
+	onTab,
+	pendingCount,
+}: {
+	readonly tab: RailTab;
+	readonly onTab: (tab: RailTab) => void;
+	/** Defined when the host supplies a `pending` list; `undefined` hides the Pending tab. */
+	readonly pendingCount: number | undefined;
+}): ReactElement {
 	return (
 		<div className="tabs" role="tablist" aria-label="Rail">
 			{tabs.map(([id, label]) => (
@@ -89,6 +100,19 @@ function Tabs({ tab, onTab }: { readonly tab: RailTab; readonly onTab: (tab: Rai
 					{label}
 				</button>
 			))}
+			{pendingCount !== undefined && (
+				<button
+					type="button"
+					role="tab"
+					aria-selected={tab === "pending"}
+					onClick={() => {
+						onTab("pending");
+					}}
+				>
+					Pending
+					{pendingCount > 0 && <span className="tab-count">{pendingCount}</span>}
+				</button>
+			)}
 		</div>
 	);
 }
@@ -101,7 +125,12 @@ type RailProps = {
 	readonly clock: ClockText;
 	readonly selected: string;
 	readonly onSelect: (id: string) => void;
+	readonly onSelectTarget: (target: string) => void;
 	readonly onJump: (index: number) => void;
+	readonly pending: readonly PendingOperation[] | undefined;
+	readonly actions: ViewerActions | undefined;
+	readonly railActions: ReactNode;
+	readonly nodeActions: ((context: NodeActionContext) => ReactNode) | undefined;
 };
 
 function TabPanel({ tab, ...props }: RailProps & { readonly tab: RailTab }): ReactElement {
@@ -110,23 +139,40 @@ function TabPanel({ tab, ...props }: RailProps & { readonly tab: RailTab }): Rea
 			<RunHistory frames={props.recording.frames} cursor={props.cursor} clock={props.clock} onJump={props.onJump} />
 		);
 	if (tab === "log") return <NoteLog notes={props.notes} cursor={props.cursor} clock={props.clock} />;
+	if (tab === "pending") {
+		return (
+			<PendingOperationList
+				operations={props.pending ?? []}
+				clock={props.clock}
+				actions={props.actions}
+				onSelectNode={props.onSelectTarget}
+				label="Pending operations"
+				emptyText="No pending operations."
+			/>
+		);
+	}
 	return (
 		<NodeInspector
 			recording={props.recording}
 			frame={props.frame}
 			selected={props.selected}
 			onSelect={props.onSelect}
+			pending={props.pending}
+			actions={props.actions}
+			clock={props.clock}
+			nodeActions={props.nodeActions}
 		/>
 	);
 }
 
-/** The frame at the cursor above the tabs: the run history, the host's log, and the selected node. */
+/** The frame at the cursor above the tabs: the run history, the host's log, the selected node, and pending operations. */
 function Rail({
 	tab,
 	onTab,
 	...props
 }: RailProps & { readonly tab: RailTab; readonly onTab: (tab: RailTab) => void }): ReactElement {
 	const { recording, cursor } = props;
+	const activeTab: RailTab = tab === "pending" && props.pending === undefined ? "history" : tab;
 	return (
 		<aside className="rail" aria-label="Observation rail">
 			<StepInspector
@@ -141,9 +187,10 @@ function Rail({
 					if (node) props.onSelect(node.id);
 				}}
 			/>
-			<Tabs tab={tab} onTab={onTab} />
+			<RailActionsBar railActions={props.railActions} onRaiseStartLimit={props.actions?.onRaiseStartLimit} />
+			<Tabs tab={activeTab} onTab={onTab} pendingCount={props.pending?.length} />
 			<div className="tab-panel" role="tabpanel">
-				<TabPanel tab={tab} {...props} />
+				<TabPanel tab={activeTab} {...props} />
 			</div>
 		</aside>
 	);
@@ -215,6 +262,10 @@ export function Viewer({
 	feed,
 	notes,
 	clock,
+	pending,
+	actions,
+	railActions,
+	nodeActions,
 }: {
 	readonly recording: Recording;
 	readonly layout: NetLayout;
@@ -224,6 +275,10 @@ export function Viewer({
 	readonly feed: "live" | "offline" | undefined;
 	readonly notes?: readonly ViewNote[] | undefined;
 	readonly clock: ClockText | undefined;
+	readonly pending?: readonly PendingOperation[] | undefined;
+	readonly actions?: ViewerActions | undefined;
+	readonly railActions?: ReactNode;
+	readonly nodeActions?: ((context: NodeActionContext) => ReactNode) | undefined;
 }): ReactElement {
 	const { frames } = recording;
 	// An offline feed is still that of a running net instance: its reader keeps following.
@@ -242,11 +297,15 @@ export function Viewer({
 					go(last);
 				}
 			: undefined;
-	const actions = keyActions(navigation, canFollow, goLive);
-	useKeys((action) => actions[action]);
+	const keyMap = keyActions(navigation, canFollow, goLive);
+	useKeys((action) => keyMap[action]);
 	function select(id: string): void {
 		setSelected(id);
 		setTab("node");
+	}
+	function selectTarget(target: string): void {
+		const found = recording.nodes.find((candidate) => candidate.id === target || candidate.name === target);
+		if (found !== undefined) select(found.id);
 	}
 	return (
 		<main className="viewer">
@@ -265,6 +324,7 @@ export function Viewer({
 						selected={selected}
 						theme={theme}
 						onSelect={select}
+						pending={pending}
 					/>
 				</section>
 				<Rail
@@ -274,9 +334,14 @@ export function Viewer({
 					{...notesAndClock(notes, clock)}
 					selected={selected}
 					onSelect={select}
+					onSelectTarget={selectTarget}
 					onJump={go}
 					tab={tab}
 					onTab={setTab}
+					pending={pending}
+					actions={actions}
+					railActions={railActions}
+					nodeActions={nodeActions}
 				/>
 			</div>
 			<Tape frames={frames} cursor={cursor} onJump={go} />

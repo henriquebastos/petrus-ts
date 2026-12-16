@@ -17,35 +17,66 @@ import type { ColourSets } from "./colours.ts";
 import { declareColourSets, unit, unknownColour, withReason } from "./colours.ts";
 import type { Diagnostic, Span } from "./diagnostic.ts";
 import { error } from "./diagnostic.ts";
-import type { ChainArc, ChainNode, Expression, Name, NetDocument, Statement, Term, WeightedPlace } from "./document.ts";
+import type {
+	ChainArc,
+	ChainNode,
+	Expression,
+	Name,
+	NetDocument,
+	Statement,
+	Term,
+	VariantArc,
+	WeightedPlace,
+} from "./document.ts";
 import type { Condition, Lowered, LoweredExpression, ResultCheck, VariableValues } from "./expressions.ts";
 import { always, lowerExpression } from "./expressions.ts";
+import type { DeclaredInvariant, Fusion, PlaceEntry } from "./fusion.ts";
+import {
+	applyFuses,
+	emptyFusion,
+	findColour,
+	findName,
+	isSafeWeight,
+	propagateColourReasons,
+	rewriteHandler,
+	rewriteIncidence,
+	rewriteInvariant,
+	rewriteMarking,
+	rewriteTransition,
+} from "./fusion.ts";
+import type { ArcDraft, HandlerSpec, PreparedInputs } from "./handlers.ts";
+import { changes, lowerHandlerTransition } from "./handlers.ts";
 import { tokenText } from "./token-text.ts";
-
-/** A place invariant of the file: the sum of each weight times the tokens on its place is `constant`. */
-export type DeclaredInvariant = {
-	readonly name: string;
-	readonly weights: Readonly<Record<PlaceId, number>>;
-	readonly constant: number;
-	readonly span: Span;
-};
 
 /** Where each part of the net is in the source, so a finding about the net can point at the text. */
 export type NetSources = {
 	/** The `net` line, or the start of the file when it has none. */
 	readonly net: Span;
-	/** The declaration of each place, or its first use. */
+	/** The declaration of each place (including `t:busy` handler places and fused places), or its first use. */
 	readonly places: ReadonlyMap<PlaceId, Span>;
-	/** The first use of each transition. */
+	/** The span of each transition: first use, `handler [t]` for handler starts, or `variant` for variant ends. */
 	readonly transitions: ReadonlyMap<TransitionId, Span>;
 	/** The `final` line, when the file has one. */
 	readonly final: Span | undefined;
+	/** The `use` statement span for each imported module alias. */
+	readonly uses: ReadonlyMap<string, Span>;
+	/** The `fuse` statement span for each canonical fused place id. */
+	readonly fuses: ReadonlyMap<PlaceId, Span>;
 };
 
-/** A net file as a `Net` of `petri-net`, with its initial marking, its facts and their places in the source. */
+/** A net file as a `Net` of `petri-net`, with its analysis projection, handlers, marking, facts and source spans. */
 export type LoweredNet = {
 	readonly name: string;
+	/** Base net: all authored places and plain transitions; pass with `handlers` to `withHandlers`. */
 	readonly net: Net;
+	/**
+	 * Closed two-phase-locking net for formal analysis (`net-analysis` / `net-check`) and plays (`net-play`).
+	 * Expands each handler `[t]` to `[t] -> (t:busy) -> [t:v]` with no external `t:result` place.
+	 * Equals `net` when `handlers` is empty.
+	 */
+	readonly analysisNet: Net;
+	/** Pure declarative handler transition specifications lowered from `handler [t]` statements. */
+	readonly handlers: readonly HandlerSpec[];
 	readonly initial: Marking;
 	/**
 	 * The final markings: a marking meets an alternative when each of its places holds a token and every other place
@@ -54,16 +85,47 @@ export type LoweredNet = {
 	readonly finals: readonly (readonly PlaceId[])[] | undefined;
 	readonly invariants: readonly DeclaredInvariant[];
 	/**
-	 * The incidence matrix, with each token counted as 1: for each transition, how many tokens one occurrence adds to
-	 * each place it has an arc with, negative for the tokens it takes. `@petrus/net-analysis` proves invariants with it.
+	 * The incidence matrix of `analysisNet`, with each token counted as 1: for each transition, how many tokens one
+	 * occurrence adds to each place it has an arc with, negative for the tokens it takes.
 	 */
 	readonly incidence: ReadonlyMap<TransitionId, ReadonlyMap<PlaceId, number>>;
 	readonly sources: NetSources;
+	/** Maps each fused place alias to its canonical `PlaceId` in `net.places` (empty when no places are fused). */
+	readonly placeAliases: ReadonlyMap<PlaceId, PlaceId>;
 	/**
 	 * Why a token is not in a colour set of the net, beyond "it is not in C": for a record colour set, the field that
 	 * is wrong. `undefined` when there is no more to say.
 	 */
 	readonly whyNotIn: (colourSet: ColourSet, token: Token) => string | undefined;
+};
+
+type Reason = (token: Token) => string | undefined;
+
+/** Pre-lowered modules from `use` statements, already prefixed by `alias.` with file-tagged spans. */
+export type ImportedModules = {
+	readonly places: ReadonlyMap<string, PlaceEntry>;
+	readonly busyPlaces: ReadonlyMap<string, PlaceEntry>;
+	readonly placeAliases: ReadonlyMap<string, string>;
+	readonly plainTransitions: readonly Transition[];
+	readonly analysisTransitions: readonly Transition[];
+	readonly handlers: readonly HandlerSpec[];
+	readonly initial: Marking;
+	readonly invariants: readonly DeclaredInvariant[];
+	readonly incidence: ReadonlyMap<TransitionId, ReadonlyMap<PlaceId, number>>;
+	readonly transitionSpans: ReadonlyMap<TransitionId, Span>;
+	readonly uses: ReadonlyMap<string, Span>;
+	readonly fuses: ReadonlyMap<PlaceId, Span>;
+	readonly colourValues: ReadonlyMap<ColourSet, readonly Token[]>;
+	readonly colourReasons: ReadonlyMap<ColourSet, Reason>;
+	readonly colourParent: ReadonlyMap<ColourSet, ColourSet>;
+};
+
+/** Internal lowered result carrying colour-set metadata needed by `read.ts` for port-fusion checks. */
+export type LoweredModule = {
+	readonly lowered: LoweredNet;
+	readonly colourValues: ReadonlyMap<ColourSet, readonly Token[]>;
+	readonly colourReasons: ReadonlyMap<ColourSet, Reason>;
+	readonly colourParent: ReadonlyMap<ColourSet, ColourSet>;
 };
 
 /** Whether a variable or token of colour set `one` fits a place of colour set `other`. */
@@ -73,11 +135,22 @@ function agrees(one: ColourSet, other: ColourSet): boolean {
 
 const startOfFile: Span = { start: 0, end: 0, line: 1, column: 1 };
 
-type PlaceEntry = { readonly place: Place; readonly span: Span };
-
-type ArcDraft = { readonly place: Place; readonly inscription: readonly Term[]; readonly span: Span };
-
 type GuardStatement = Extract<Statement, { kind: "guard" }>;
+type UseStatement = Extract<Statement, { kind: "use" }>;
+
+type VariantDraft = {
+	readonly name: Name;
+	readonly span: Span;
+	readonly rawOutputs: readonly VariantArc[];
+	readonly outputs: ArcDraft[];
+};
+
+type HandlerDraft = {
+	readonly name: Name;
+	readonly span: Span;
+	readonly variants: VariantDraft[];
+	readonly variantNames: Set<string>;
+};
 
 type TransitionDraft = {
 	readonly name: Name;
@@ -88,10 +161,17 @@ type TransitionDraft = {
 
 type Lowering = {
 	readonly problems: Diagnostic[];
-	/** The colour sets and their values, so lowering can evaluate each expression for each binding. */
 	readonly colours: ColourSets;
+	readonly colourValues: Map<ColourSet, readonly Token[]>;
+	readonly colourReasons: Map<ColourSet, Reason>;
 	readonly places: Map<string, PlaceEntry>;
+	readonly busyPlaces: Map<string, PlaceEntry>;
+	readonly importedAliases: ReadonlyMap<string, string>;
+	readonly importedColours: ReadonlyMap<ColourSet, ColourSet>;
+	readonly importedFuses: ReadonlyMap<PlaceId, Span>;
 	readonly transitions: Map<string, TransitionDraft>;
+	readonly handlers: Map<string, HandlerDraft>;
+	fusion: Fusion;
 };
 
 /**
@@ -100,48 +180,202 @@ type Lowering = {
  * from; all of them must agree. A guard and an expression on an output arc are CEL, checked for each binding.
  */
 export function lowerNet(document: NetDocument): Result<LoweredNet, readonly Diagnostic[]> {
-	const problems: Diagnostic[] = [];
-	const colourStatements = document.statements.filter(
-		(statement): statement is Extract<Statement, { kind: "colour" | "record" }> =>
-			statement.kind === "colour" || statement.kind === "record",
-	);
-	const lowering: Lowering = {
-		problems,
-		colours: declareColourSets(colourStatements, problems),
-		places: new Map(),
-		transitions: new Map(),
-	};
+	const result = lowerModule(document);
+	return result.ok ? ok(result.value.lowered) : result;
+}
+
+/** Lowers a parsed document, optionally composing it with pre-lowered `use`d modules. */
+export function lowerModule(
+	document: NetDocument,
+	imported?: ImportedModules,
+): Result<LoweredModule, readonly Diagnostic[]> {
+	const lowering = createLowering(document, imported);
 	const header = statementsOf(document, "net");
-	declarePlaces(lowering, statementsOf(document, "place"));
-	const chains = statementsOf(document, "chain");
-	for (const { nodes } of chains) {
-		declareNodes(lowering, nodes);
-	}
-	for (const { nodes, arcs } of chains) {
-		connectChain(lowering, nodes, arcs);
-	}
-	declareGuards(lowering, statementsOf(document, "guard"));
-	const transitions = [...lowering.transitions.values()].map((draft) => lowerTransition(lowering, draft));
-	const lowered: LoweredNet = {
-		name: nameOf(header),
-		net: { places: [...lowering.places.values()].map(({ place }) => place), transitions },
-		initial: lowerMarking(lowering, statementsOf(document, "marking")),
-		finals: lowerFinals(lowering, statementsOf(document, "final")),
-		invariants: lowerInvariants(lowering, statementsOf(document, "invariant")),
-		incidence: new Map(
-			[...lowering.transitions.values()].map((draft) => [transitionId(draft.name.text), changes(draft)]),
-		),
-		sources: sourcesOf(lowering, header, statementsOf(document, "final")),
-		whyNotIn: (colourSet, token) => lowering.colours.reasons.get(colourSet)?.(token),
-	};
+	prepareStructure(lowering, document);
+	const lowered = assembleNet(lowering, document, header, imported);
 	duplicates(
 		lowering,
 		"net line",
 		header.slice(1).map(({ name }) => name.span),
 	);
 	return lowering.problems.length === 0
-		? ok(lowered)
-		: err(lowering.problems.toSorted((one, other) => one.span.start - other.span.start));
+		? ok({
+				lowered,
+				colourValues: lowering.colourValues,
+				colourReasons: lowering.colourReasons,
+				colourParent: lowering.fusion.colourParent,
+			})
+		: err(sortDiagnostics(lowering.problems));
+}
+
+/** Groups diagnostics by first-seen file origin, then sorts by source offset within each file. */
+export function sortDiagnostics(problems: readonly Diagnostic[]): readonly Diagnostic[] {
+	const fileRank = new Map<string | undefined, number>();
+	for (const { span } of problems) {
+		if (!fileRank.has(span.file)) {
+			fileRank.set(span.file, fileRank.size);
+		}
+	}
+	return problems.toSorted((one, other) => compareDiagnostics(fileRank, one, other));
+}
+
+function compareDiagnostics(
+	fileRank: ReadonlyMap<string | undefined, number>,
+	one: Diagnostic,
+	other: Diagnostic,
+): number {
+	const byFile = rankOf(fileRank, one.span) - rankOf(fileRank, other.span);
+	return byFile !== 0 ? byFile : one.span.start - other.span.start;
+}
+
+function rankOf(fileRank: ReadonlyMap<string | undefined, number>, span: Span): number {
+	return fileRank.get(span.file) ?? 0;
+}
+
+function createLowering(document: NetDocument, imported: ImportedModules | undefined): Lowering {
+	const problems: Diagnostic[] = [];
+	if (imported === undefined) {
+		refuseUses(statementsOf(document, "use"), problems);
+	}
+	const colours = declareColourSets(colourStatementsOf(document), problems);
+	const seed = imported ?? emptyImported;
+	const places = new Map<string, PlaceEntry>(seed.places);
+	return {
+		problems,
+		colours,
+		colourValues: new Map<ColourSet, readonly Token[]>([...colours.values, ...seed.colourValues]),
+		colourReasons: new Map<ColourSet, Reason>([...colours.reasons, ...seed.colourReasons]),
+		places,
+		busyPlaces: new Map<string, PlaceEntry>(seed.busyPlaces),
+		importedAliases: seed.placeAliases,
+		importedColours: seed.colourParent,
+		importedFuses: seed.fuses,
+		transitions: new Map(),
+		handlers: new Map(),
+		fusion: emptyFusion(places),
+	};
+}
+
+const emptyImported = {
+	places: new Map<string, PlaceEntry>(),
+	busyPlaces: new Map<string, PlaceEntry>(),
+	placeAliases: new Map<string, string>(),
+	fuses: new Map<PlaceId, Span>(),
+	colourValues: new Map<ColourSet, readonly Token[]>(),
+	colourReasons: new Map<ColourSet, Reason>(),
+	colourParent: new Map<ColourSet, ColourSet>(),
+};
+
+function colourStatementsOf(document: NetDocument): Extract<Statement, { kind: "colour" | "record" }>[] {
+	return document.statements.filter(
+		(statement): statement is Extract<Statement, { kind: "colour" | "record" }> =>
+			statement.kind === "colour" || statement.kind === "record",
+	);
+}
+
+function refuseUses(uses: readonly UseStatement[], problems: Diagnostic[]): void {
+	for (const { alias, file, span } of uses) {
+		const message = `use ${alias.text} requires reading ${JSON.stringify(file)}; pass file and readFile to readNet`;
+		problems.push(error("PT217", message, span));
+	}
+}
+
+function prepareStructure(lowering: Lowering, document: NetDocument): void {
+	declarePlaces(lowering, statementsOf(document, "place"));
+	declareBodyNodes(lowering, document.statements);
+	lowering.fusion = applyFuses(lowering, statementsOf(document, "fuse"));
+	propagateColourReasons(lowering.colourReasons, lowering.fusion.colourParent);
+	for (const { nodes, arcs } of statementsOf(document, "chain")) {
+		connectChain(lowering, nodes, arcs);
+	}
+	connectHandlers(lowering);
+	declareGuards(lowering, statementsOf(document, "guard"));
+}
+
+type LoweredTransitions = {
+	readonly plain: readonly Transition[];
+	readonly analysis: readonly Transition[];
+	readonly handlers: readonly HandlerSpec[];
+	readonly incidence: ReadonlyMap<TransitionId, ReadonlyMap<PlaceId, number>>;
+	readonly spans: ReadonlyMap<TransitionId, Span>;
+};
+
+function assembleNet(
+	lowering: Lowering,
+	document: NetDocument,
+	header: readonly Extract<Statement, { kind: "net" }>[],
+	imported: ImportedModules | undefined,
+): LoweredNet {
+	const root = lowerAllTransitions(lowering);
+	const merged = mergeImported(lowering, imported, root);
+	const places = [...lowering.fusion.canonicalPlaces.values()].map(({ place }) => place);
+	const net: Net = { places, transitions: merged.plain };
+	const analysisNet: Net =
+		merged.handlers.length === 0
+			? net
+			: {
+					places: [...places, ...[...lowering.busyPlaces.values()].map(({ place }) => place)],
+					transitions: merged.analysis,
+				};
+	const finals = statementsOf(document, "final");
+	return {
+		name: nameOf(header),
+		net,
+		analysisNet,
+		handlers: merged.handlers,
+		initial: lowerMarking(lowering, statementsOf(document, "marking"), merged.initial),
+		finals: lowerFinals(lowering, finals),
+		invariants: lowerInvariants(lowering, statementsOf(document, "invariant"), merged.invariants),
+		incidence: merged.incidence,
+		sources: sourcesOf(lowering, header, finals, merged.spans, imported?.uses),
+		placeAliases: lowering.fusion.placeAliases,
+		whyNotIn: (colourSet, token) => lowering.colourReasons.get(colourSet)?.(token),
+	};
+}
+
+type MergedParts = {
+	readonly plain: readonly Transition[];
+	readonly analysis: readonly Transition[];
+	readonly handlers: readonly HandlerSpec[];
+	readonly initial: Marking;
+	readonly invariants: readonly DeclaredInvariant[];
+	readonly incidence: ReadonlyMap<TransitionId, ReadonlyMap<PlaceId, number>>;
+	readonly spans: ReadonlyMap<TransitionId, Span>;
+};
+
+function mergeImported(
+	lowering: Lowering,
+	imported: ImportedModules | undefined,
+	root: LoweredTransitions,
+): MergedParts {
+	if (imported === undefined) {
+		return {
+			plain: root.plain,
+			analysis: root.analysis,
+			handlers: root.handlers,
+			initial: {},
+			invariants: [],
+			incidence: root.incidence,
+			spans: root.spans,
+		};
+	}
+	const mapPlace = (place: Place): Place =>
+		lowering.fusion.canonicalPlaces.get(findName(lowering.fusion.placeParent, place.id))?.place ?? place;
+	const mapColour = (colourSet: ColourSet): ColourSet => findColour(lowering.fusion.colourParent, colourSet);
+	return {
+		plain: [...imported.plainTransitions.map((t) => rewriteTransition(t, t.id, mapPlace, mapColour)), ...root.plain],
+		analysis: [
+			...imported.analysisTransitions.map((t) => rewriteTransition(t, t.id, mapPlace, mapColour)),
+			...root.analysis,
+		],
+		handlers: [...imported.handlers.map((h) => rewriteHandler(h, h.id, mapPlace, mapColour)), ...root.handlers],
+		initial: rewriteMarking(imported.initial, lowering.fusion.placeParent),
+		invariants: imported.invariants.map((inv) =>
+			rewriteInvariant(inv, lowering.fusion.placeParent, lowering.problems),
+		),
+		incidence: new Map([...rewriteIncidence(imported.incidence, lowering.fusion.placeParent), ...root.incidence]),
+		spans: new Map([...imported.transitionSpans, ...root.spans]),
+	};
 }
 
 function statementsOf<K extends Statement["kind"]>(document: NetDocument, kind: K): Extract<Statement, { kind: K }>[] {
@@ -158,13 +392,32 @@ function sourcesOf(
 	lowering: Lowering,
 	header: readonly Extract<Statement, { kind: "net" }>[],
 	finals: readonly Extract<Statement, { kind: "final" }>[],
+	transitions: ReadonlyMap<TransitionId, Span>,
+	uses: ReadonlyMap<string, Span> | undefined,
 ): NetSources {
 	return {
 		net: header[0]?.span ?? startOfFile,
-		places: new Map([...lowering.places.values()].map(({ place, span }) => [place.id, span])),
-		transitions: new Map([...lowering.transitions.values()].map(({ name }) => [transitionId(name.text), name.span])),
+		places: placeSpans(lowering),
+		transitions,
 		final: finals[0]?.span,
+		uses: uses ?? new Map(),
+		fuses: lowering.fusion.fuses,
 	};
+}
+
+function placeSpans(lowering: Lowering): ReadonlyMap<PlaceId, Span> {
+	const places = new Map<PlaceId, Span>();
+	for (const { place, span } of lowering.fusion.canonicalPlaces.values()) {
+		places.set(place.id, lowering.fusion.fuses.get(place.id) ?? span);
+	}
+	for (const { place, span } of lowering.busyPlaces.values()) {
+		places.set(place.id, span);
+	}
+	return places;
+}
+
+function isQualified(name: string): boolean {
+	return name.includes(".") || name.includes(":");
 }
 
 function declarePlaces(lowering: Lowering, statements: readonly Extract<Statement, { kind: "place" }>[]): void {
@@ -183,27 +436,115 @@ function declarePlaces(lowering: Lowering, statements: readonly Extract<Statemen
 	}
 }
 
+function declareBodyNodes(lowering: Lowering, statements: readonly Statement[]): void {
+	let current: HandlerDraft | undefined;
+	for (const statement of statements) {
+		current = declareBodyStatement(lowering, current, statement);
+	}
+	checkEmptyHandlers(lowering);
+}
+
+function declareBodyStatement(
+	lowering: Lowering,
+	current: HandlerDraft | undefined,
+	statement: Statement,
+): HandlerDraft | undefined {
+	if (statement.kind === "handler") {
+		return declareHandler(lowering, statement);
+	}
+	if (statement.kind === "variant") {
+		declareVariant(lowering, current, statement);
+		return current;
+	}
+	if (statement.kind === "chain") {
+		declareNodes(lowering, statement.nodes);
+	}
+	return undefined;
+}
+
+function checkEmptyHandlers(lowering: Lowering): void {
+	for (const handler of lowering.handlers.values()) {
+		if (handler.variants.length === 0) {
+			const message = `handler ${handler.name.text} has no variants; declare at least one variant line`;
+			lowering.problems.push(error("PT216", message, handler.span));
+		}
+	}
+}
+
+function declareHandler(
+	lowering: Lowering,
+	{ transition, span }: Extract<Statement, { kind: "handler" }>,
+): HandlerDraft {
+	const existing = lowering.handlers.get(transition.text);
+	if (existing !== undefined) {
+		lowering.problems.push(error("PT201", `handler ${transition.text} is declared twice`, transition.span));
+		return existing;
+	}
+	declareTransition(lowering, transition);
+	const draft: HandlerDraft = { name: transition, span, variants: [], variantNames: new Set() };
+	lowering.handlers.set(transition.text, draft);
+	return draft;
+}
+
+function declareVariant(
+	lowering: Lowering,
+	current: HandlerDraft | undefined,
+	{ name, outputs, span }: Extract<Statement, { kind: "variant" }>,
+): void {
+	if (current === undefined) {
+		lowering.problems.push(error("PT216", `variant ${name.text} has no handler above it`, span));
+		return;
+	}
+	if (current.variantNames.has(name.text)) {
+		const message = `variant ${name.text} of handler ${current.name.text} is declared twice`;
+		lowering.problems.push(error("PT201", message, name.span));
+		return;
+	}
+	current.variantNames.add(name.text);
+	for (const output of outputs) {
+		declareUnitPlace(lowering, output.place);
+	}
+	current.variants.push({ name, span, rawOutputs: outputs, outputs: [] });
+}
+
 /** Adds the places that no `place` line declares, with colour set UNIT, and the transitions, in order of first use. */
 function declareNodes(lowering: Lowering, nodes: readonly ChainNode[]): void {
 	for (const { kind, name } of nodes) {
 		if (kind === "place") {
 			declareUnitPlace(lowering, name);
 		} else {
-			declareTransition(lowering, name);
+			declareChainTransition(lowering, name);
 		}
 	}
 }
 
 function declareUnitPlace(lowering: Lowering, name: Name): void {
-	if (!lowering.places.has(name.text)) {
-		lowering.places.set(name.text, { place: { id: placeId(name.text), colourSet: unit }, span: name.span });
+	if (lowering.places.has(name.text) || lowering.importedAliases.has(name.text)) {
+		return;
 	}
+	if (isQualified(name.text)) {
+		lowering.problems.push(error("PT208", `place ${name.text} is not in the net`, name.span));
+		return;
+	}
+	lowering.places.set(name.text, { place: { id: placeId(name.text), colourSet: unit }, span: name.span });
+}
+
+function declareChainTransition(lowering: Lowering, name: Name): void {
+	if (isQualified(name.text)) {
+		lowering.problems.push(error("PT208", `transition ${name.text} is not in the net`, name.span));
+		return;
+	}
+	declareTransition(lowering, name);
 }
 
 function declareTransition(lowering: Lowering, name: Name): void {
 	if (!lowering.transitions.has(name.text)) {
 		lowering.transitions.set(name.text, { name, inputs: [], outputs: [], guard: undefined });
 	}
+}
+
+function canonicalPlaceOf(lowering: Lowering, name: string): PlaceEntry | undefined {
+	return lowering.fusion.canonicalPlaces.get(findName(lowering.fusion.placeParent, name));
 }
 
 function connectChain(lowering: Lowering, nodes: readonly ChainNode[], arcs: readonly ChainArc[]): void {
@@ -224,9 +565,32 @@ function connect(lowering: Lowering, from: ChainNode, to: ChainNode, arc: ChainA
 		return;
 	}
 	if (from.kind === "place") {
-		addArc(lowering.places.get(from.name.text), lowering.transitions.get(to.name.text)?.inputs, arc);
+		addArc(canonicalPlaceOf(lowering, from.name.text), lowering.transitions.get(to.name.text)?.inputs, arc);
 	} else {
-		addArc(lowering.places.get(to.name.text), lowering.transitions.get(from.name.text)?.outputs, arc);
+		addArc(canonicalPlaceOf(lowering, to.name.text), lowering.transitions.get(from.name.text)?.outputs, arc);
+	}
+}
+
+function connectHandlers(lowering: Lowering): void {
+	for (const handler of lowering.handlers.values()) {
+		connectOneHandler(lowering, handler);
+	}
+}
+
+function connectOneHandler(lowering: Lowering, handler: HandlerDraft): void {
+	const outputs = lowering.transitions.get(handler.name.text)?.outputs ?? [];
+	for (const arc of outputs) {
+		const message = `handler ${handler.name.text} cannot have direct output arcs; put outputs in variant lines`;
+		lowering.problems.push(error("PT216", message, arc.span));
+	}
+	for (const variant of handler.variants) {
+		connectVariantOutputs(lowering, variant);
+	}
+}
+
+function connectVariantOutputs(lowering: Lowering, variant: VariantDraft): void {
+	for (const output of variant.rawOutputs) {
+		addArc(canonicalPlaceOf(lowering, output.place.text), variant.outputs, output.arc);
 	}
 }
 
@@ -256,50 +620,98 @@ function declareGuards(lowering: Lowering, statements: readonly GuardStatement[]
 	}
 }
 
-function lowerTransition(lowering: Lowering, draft: TransitionDraft): Transition {
-	const variables = inputVariables(lowering, draft.inputs);
-	for (const arc of [...draft.inputs, ...draft.outputs]) {
-		checkTokens(lowering, arc.place, arc.inscription);
+function lowerAllTransitions(lowering: Lowering): LoweredTransitions {
+	const plain: Transition[] = [];
+	const analysis: Transition[] = [];
+	const handlers: HandlerSpec[] = [];
+	const incidence = new Map<TransitionId, ReadonlyMap<PlaceId, number>>();
+	const spans = new Map<TransitionId, Span>();
+	for (const draft of lowering.transitions.values()) {
+		const handlerDraft = lowering.handlers.get(draft.name.text);
+		if (handlerDraft === undefined) {
+			const lowered = lowerTransition(lowering, draft);
+			plain.push(lowered);
+			analysis.push(lowered);
+			incidence.set(lowered.id, changes(draft.inputs, draft.outputs));
+			spans.set(lowered.id, draft.name.span);
+		} else {
+			appendHandlerLowering(lowering, draft, handlerDraft, { analysis, handlers, incidence, spans });
+		}
 	}
-	for (const arc of draft.inputs) {
-		refuseExpressions(lowering, arc.inscription, "an input arc takes tokens or binds variables");
-	}
-	for (const arc of draft.outputs) {
-		checkOutputVariables(lowering, draft.name.text, variables, arc);
-	}
-	const values: VariableValues = new Map(
-		[...variables].map(([name, colourSet]) => [name, lowering.colours.values.get(colourSet) ?? []]),
-	);
-	const condition = lowerGuard(lowering, draft.guard, values);
-	return {
-		id: transitionId(draft.name.text),
-		variables: Object.fromEntries(variables),
-		guard: condition.holds,
-		inputs: draft.inputs.flatMap(inputArcs),
-		outputs: draft.outputs.map((arc) => outputArc(lowering, arc, { values, condition })),
-	};
+	return { plain, analysis, handlers, incidence, spans };
 }
 
-/**
- * The tokens that one occurrence of the transition adds to each place, less the tokens it takes. Each arc moves a
- * fixed number of tokens, whatever the binding: each term of an inscription is one token, `count` times. A variable
- * binds one token, a literal is one token, and an output expression gives one token (`LoweredExpression`).
- * `inputArcs` and `outputArc` lower each term to exactly `count` tokens, so the counts of the terms are the counts
- * that the net moves; `test/text.test.ts` fires random nets and compares.
- */
-function changes({ inputs, outputs }: TransitionDraft): ReadonlyMap<PlaceId, number> {
-	const change = new Map<PlaceId, number>();
-	const add = ({ place, inscription }: ArcDraft, sign: number): void => {
-		const count = inscription.reduce((sum, term) => sum + term.count, 0);
-		change.set(place.id, (change.get(place.id) ?? 0) + sign * count);
+type HandlerTargets = {
+	readonly analysis: Transition[];
+	readonly handlers: HandlerSpec[];
+	readonly incidence: Map<TransitionId, ReadonlyMap<PlaceId, number>>;
+	readonly spans: Map<TransitionId, Span>;
+};
+
+function appendHandlerLowering(
+	lowering: Lowering,
+	draft: TransitionDraft,
+	handlerDraft: HandlerDraft,
+	targets: HandlerTargets,
+): void {
+	const prepared = prepareTransitionInputs(lowering, draft);
+	const lowered = lowerHandlerTransition({
+		transitionName: draft.name.text,
+		span: handlerDraft.span,
+		prepared,
+		inputDrafts: draft.inputs,
+		inputs: draft.inputs.flatMap(inputArcs),
+		variants: handlerDraft.variants,
+		lowerOutputs: (arcs) => lowerOutputs(lowering, draft.name.text, arcs, prepared),
+	});
+	lowering.busyPlaces.set(lowered.busyPlace.id, { place: lowered.busyPlace, span: lowered.busySpan });
+	targets.handlers.push(lowered.spec);
+	for (const transition of lowered.analysis) {
+		targets.analysis.push(transition);
+	}
+	for (const [id, column] of lowered.incidence) {
+		targets.incidence.set(id, column);
+	}
+	for (const [id, span] of lowered.spans) {
+		targets.spans.set(id, span);
+	}
+}
+
+function prepareTransitionInputs(lowering: Lowering, draft: TransitionDraft): PreparedInputs {
+	const variables = inputVariables(lowering, draft.inputs);
+	for (const arc of draft.inputs) {
+		checkTokens(lowering, arc.place, arc.inscription);
+		refuseExpressions(lowering, arc.inscription, "an input arc takes tokens or binds variables");
+	}
+	const values: VariableValues = new Map(
+		[...variables].map(([name, colourSet]) => [name, lowering.colourValues.get(colourSet) ?? []]),
+	);
+	const condition = lowerGuard(lowering, draft.guard, values);
+	return { variables, values, condition };
+}
+
+function lowerOutputs(
+	lowering: Lowering,
+	transitionName: string,
+	arcs: readonly ArcDraft[],
+	prepared: PreparedInputs,
+): readonly OutputArc[] {
+	for (const arc of arcs) {
+		checkTokens(lowering, arc.place, arc.inscription);
+		checkOutputVariables(lowering, transitionName, prepared.variables, arc);
+	}
+	return arcs.map((arc) => outputArc(lowering, arc, { values: prepared.values, condition: prepared.condition }));
+}
+
+function lowerTransition(lowering: Lowering, draft: TransitionDraft): Transition {
+	const prepared = prepareTransitionInputs(lowering, draft);
+	return {
+		id: transitionId(draft.name.text),
+		variables: Object.fromEntries(prepared.variables),
+		guard: prepared.condition.holds,
+		inputs: draft.inputs.flatMap(inputArcs),
+		outputs: lowerOutputs(lowering, draft.name.text, draft.outputs, prepared),
 	};
-	for (const arc of inputs) {
-		add(arc, -1);
-	}
-	for (const arc of outputs) {
-		add(arc, 1);
-	}
-	return change;
 }
 
 /**
@@ -409,7 +821,7 @@ function checkTokens(lowering: Lowering, place: Place, terms: readonly Term[]): 
 
 /** The message, and after a colon the field that is wrong, when the colour set is a record. */
 function because(lowering: Lowering, message: string, colourSet: ColourSet, token: Token): string {
-	return withReason(message, lowering.colours.reasons.get(colourSet)?.(token));
+	return withReason(message, lowering.colourReasons.get(colourSet)?.(token));
 }
 
 function variableTerms(terms: readonly Term[]): readonly { readonly name: string; readonly span: Span }[] {
@@ -475,16 +887,28 @@ function boundValue(name: string, binding: Binding): Token {
 	return bound;
 }
 
-function knownPlace(lowering: Lowering, name: Name): Place | undefined {
-	const entry = lowering.places.get(name.text);
+function knownPlace(lowering: Lowering, name: Name, allowBusy = false): Place | undefined {
+	const entry = findKnownPlace(lowering, name.text, allowBusy);
 	if (entry === undefined) {
 		lowering.problems.push(error("PT208", `place ${name.text} is not in the net`, name.span));
 	}
 	return entry?.place;
 }
 
-function lowerMarking(lowering: Lowering, statements: readonly Extract<Statement, { kind: "marking" }>[]): Marking {
-	const marking = new Map<PlaceId, Token[]>();
+function findKnownPlace(lowering: Lowering, name: string, allowBusy: boolean): PlaceEntry | undefined {
+	const canonical = canonicalPlaceOf(lowering, name);
+	if (canonical !== undefined) {
+		return canonical;
+	}
+	return allowBusy ? lowering.busyPlaces.get(name) : undefined;
+}
+
+function lowerMarking(
+	lowering: Lowering,
+	statements: readonly Extract<Statement, { kind: "marking" }>[],
+	base: Marking,
+): Marking {
+	const marking = new Map<PlaceId, Token[]>(Object.entries(base).map(([id, tokens]) => [placeId(id), [...tokens]]));
 	for (const { place: name, tokens } of statements) {
 		const place = knownPlace(lowering, name);
 		markingVariables(lowering, tokens);
@@ -527,38 +951,57 @@ function lowerFinals(
 function lowerInvariants(
 	lowering: Lowering,
 	statements: readonly Extract<Statement, { kind: "invariant" }>[],
+	imported: readonly DeclaredInvariant[],
 ): readonly DeclaredInvariant[] {
-	const names = new Set<string>();
-	return statements.map(({ name, sum, constant, span }) => {
+	const names = new Set(imported.map(({ name }) => name));
+	const root = statements.map(({ name, sum, constant, span }) => {
 		if (names.has(name)) {
 			lowering.problems.push(error("PT201", `invariant ${JSON.stringify(name)} is declared twice`, span));
 		}
 		names.add(name);
 		return { name, weights: weightsOf(lowering, sum), constant, span };
 	});
+	return [...imported, ...root];
 }
 
 /**
- * The weight of each place; a place named twice gets the sum of its weights. A sum that is not a safe integer is an
- * error, because net-analysis needs exact weights.
+ * The weight of each place; a place named twice gets the exact bigint sum of its weights, checked against
+ * `Number.MAX_SAFE_INTEGER` at the end so term order cannot cause a spurious overflow.
  */
 function weightsOf(lowering: Lowering, sum: readonly WeightedPlace[]): Readonly<Record<PlaceId, number>> {
-	const weights = new Map<PlaceId, number>();
+	const totals = new Map<PlaceId, { sum: bigint; place: Name }>();
 	for (const { weight, place } of sum) {
-		const id = knownPlace(lowering, place)?.id;
+		const id = knownPlace(lowering, place, true)?.id;
 		if (id !== undefined) {
-			weights.set(id, addWeight(lowering, (weights.get(id) ?? 0) + weight, place));
+			addPlaceWeight(totals, id, weight, place);
 		}
 	}
-	return Object.fromEntries(weights);
+	return checkedWeights(lowering, totals);
 }
 
-function addWeight(lowering: Lowering, weight: number, place: Name): number {
-	if (!Number.isSafeInteger(weight)) {
-		const message = `the weights of place ${place.text} add up to a number beyond ±${String(Number.MAX_SAFE_INTEGER)}; write smaller weights`;
-		lowering.problems.push(error("PT214", message, place.span));
+function addPlaceWeight(
+	totals: Map<PlaceId, { sum: bigint; place: Name }>,
+	id: PlaceId,
+	weight: number,
+	place: Name,
+): void {
+	const previous = totals.get(id)?.sum ?? 0n;
+	totals.set(id, { sum: previous + BigInt(weight), place });
+}
+
+function checkedWeights(
+	lowering: Lowering,
+	totals: ReadonlyMap<PlaceId, { readonly sum: bigint; readonly place: Name }>,
+): Readonly<Record<PlaceId, number>> {
+	const weights = new Map<PlaceId, number>();
+	for (const [id, { sum, place }] of totals) {
+		if (!isSafeWeight(sum)) {
+			const message = `the weights of place ${place.text} add up to a number beyond ±${String(Number.MAX_SAFE_INTEGER)}; write smaller weights`;
+			lowering.problems.push(error("PT214", message, place.span));
+		}
+		weights.set(id, Number(sum));
 	}
-	return weight;
+	return Object.fromEntries(weights);
 }
 
 function duplicates(lowering: Lowering, what: string, spans: readonly Span[]): void {

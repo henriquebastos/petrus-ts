@@ -1,0 +1,18 @@
+// Closes modules/ci-fix.pnet: the head advances through three commits while CI runs, as Adopt does in the workflow.
+// Check it with: pnpm net-check examples/pr-readiness/nets/ci-fix.pnet
+net ci_fix_check "The CI module while the head advances through three commits"
+
+use ci = "./modules/ci-fix.pnet"
+
+colour Seq = 0 | 1 | 2 | 3
+place (commits): Seq
+place (head): Seq
+(commits) -n-> [advance] -n-> (head)
+(head) -c-> [advance]
+guard [advance] `n == c + 1`
+fuse head = ci.current
+
+marking initial (commits) <- 1, 2, 3
+marking initial (head) <- 0
+final (head) + (ci.ci_cursor) + (ci.fix_budget) + (ci.ci_green), (head) + (ci.ci_cursor) + (ci.fix_budget) + (ci.ci_green) + (ci.needs_human)
+invariant "one head" (head) = 1

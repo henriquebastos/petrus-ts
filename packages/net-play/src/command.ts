@@ -1,5 +1,5 @@
 import type { Diagnostic, Span } from "@petrus/net-text";
-import { formatDiagnostic, readNet } from "@petrus/net-text";
+import { formatDiagnostic, readNet, resolveNetPath } from "@petrus/net-text";
 import type { PlayStatement } from "./document.ts";
 import { parsePlay } from "./parse.ts";
 import type { PlayReport } from "./run.ts";
@@ -68,12 +68,12 @@ function checkPlay(file: string, text: string, read: ReadPlayFile): PlayReport {
 	if (netLine === undefined) {
 		return notRun(netProblem('the play has no net line, such as net "file.pnet"', startOfFile, []));
 	}
-	const netFile = relativeTo(file, netLine.file);
+	const netFile = resolveNetPath(file, netLine.file);
 	const netText = read(netFile);
 	if (netText === undefined) {
 		return notRun(netProblem(`cannot read the net ${netFile}`, netLine.span, []));
 	}
-	const net = readNet(netText);
+	const net = readNet(netText, { file: netFile, readFile: read });
 	return net.ok
 		? runPlay(document, net.value)
 		: notRun(
@@ -93,11 +93,6 @@ function netProblem(message: string, span: Span, details: readonly string[]): Di
 
 function notRun(problem: Diagnostic): PlayReport {
 	return { passed: false, played: 0, diagnostics: [problem] };
-}
-
-/** The path of `target` from the directory of `file`, with `/` between directories. An absolute target stays. */
-function relativeTo(file: string, target: string): string {
-	return target.startsWith("/") ? target : `${file.slice(0, file.lastIndexOf("/") + 1)}${target}`;
 }
 
 function textOf(report: PlayReport & { readonly file: string }): string {

@@ -1,4 +1,6 @@
 [
+	"double.ts:2 BlockStatement {} CompileError",
+	"double.ts:3 ArithmeticOperator count / 2 Killed",
 	"guard.ts:2 BlockStatement {} CompileError",
 	"guard.ts:3 ConditionalExpression false Killed",
 	"guard.ts:3 ConditionalExpression true Killed",

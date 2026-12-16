@@ -14,6 +14,9 @@ const layers = [
 	"net-layout",
 	"runtime-replay",
 	"net-viewer-react",
+	"drivers",
+	"host",
+	"antigravity",
 ];
 
 const layerRules = layers.slice(0, -1).map((layer, index) => ({
@@ -48,11 +51,25 @@ module.exports = {
 			to: { path: "^packages/runtime/" },
 		},
 		{
+			name: "drivers-do-not-import-view-packages",
+			severity: "error",
+			comment: "Drivers execute transitions on runtime; display and replay stay in sibling packages.",
+			from: { path: "^packages/drivers/" },
+			to: { path: "^packages/(net-view-model|net-layout|runtime-replay|net-viewer-react)/" },
+		},
+		{
 			name: "cross-package-via-root-only",
 			severity: "error",
 			comment: "Another package's files are private: import @petrus/x, not its src files.",
 			from: { path: "^packages/([^/]+)/" },
-			to: { path: "^packages/([^/]+)/src/", pathNot: ["^packages/$1/", "^packages/[^/]+/src/index\\.ts$"] },
+			to: {
+				path: "^packages/([^/]+)/src/",
+				pathNot: [
+					"^packages/$1/",
+					"^packages/[^/]+/src/index\\.ts$",
+					"^packages/net-viewer-react/src/style\\.css$",
+				],
+			},
 		},
 		{
 			name: "examples-use-package-roots",

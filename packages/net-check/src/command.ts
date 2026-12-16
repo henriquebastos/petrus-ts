@@ -39,7 +39,11 @@ export function netCheckCommand(args: readonly string[], read: ReadFile): Comman
 	const reports = texts.map(({ file, text }) => ({
 		file,
 		// The play of a counterexample names the net as a play next to it does.
-		...checkNet(text, { maxStates: options.maxStates, netFile: file.slice(file.lastIndexOf("/") + 1) }),
+		...checkNet(text, {
+			maxStates: options.maxStates,
+			netFile: file.slice(file.lastIndexOf("/") + 1),
+			read: { file, readFile: read },
+		}),
 	}));
 	const passed = reports.every((report) => report.passed);
 	return {

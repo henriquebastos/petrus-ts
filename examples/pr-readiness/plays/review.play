@@ -1,0 +1,39 @@
+// Parity with examples/pr-review: skip-b, arrival-first, and withhold on nets/review.pnet.
+// Commits 2 and 3 arrive while commit 1 is under review: commit 1's report is withheld, commit 2 is skipped,
+// and commit 3 is reviewed with memory of commit 1 and classified ready.
+play review_skip_b_and_withhold "Skip commit 2, withhold superseded commit 1, and classify commit 3"
+net "../nets/review.pnet"
+
+expect enabled [review.adopt]
+expect not enabled [review.select]
+
+fire [review.adopt] n = 1, c = 0
+fire [review.select] c = 1, m = 0
+fire [review.review] w = {"c": 1, "m": 0}
+expect (review.review:busy) == {"w": {"c": 1, "m": 0}}
+expect (review.memory) empty
+
+// Arrival-first: commits 2 and 3 are adopted before commit 1's review settles.
+fire [review.adopt] n = 2, c = 1
+fire [review.adopt] n = 3, c = 2
+expect (review.current) == 3
+expect not enabled [review.select]
+
+// Commit 1's review finishes late; it is withheld rather than classified ready.
+fire [review.review:reviewed] busy = {"w": {"c": 1, "m": 0}}
+expect not enabled [review.classify]
+expect enabled [review.withhold]
+fire [review.withhold] r = 1, c = 3
+expect (review.memory) == 1
+expect (review.review_ready) == 0
+
+// Commit 2 is skipped; commit 3 is selected with prior memory 1 and classified ready.
+fire [review.select] c = 3, m = 1
+fire [review.review] w = {"c": 3, "m": 1}
+fire [review.review:reviewed] busy = {"w": {"c": 3, "m": 1}}
+fire [review.classify] r = 3, c = 3, old = 0
+
+expect (review.current) == 3
+expect (review.memory) == 3
+expect (review.review_ready) == 3
+expect quiescent

@@ -1,6 +1,15 @@
 import type { Diagnostic, Span } from "./diagnostic.ts";
 import { error } from "./diagnostic.ts";
-import type { ChainArc, ChainNode, Name, NetDocument, RecordField, Statement, WeightedPlace } from "./document.ts";
+import type {
+	ChainArc,
+	ChainNode,
+	Name,
+	NetDocument,
+	RecordField,
+	Statement,
+	VariantArc,
+	WeightedPlace,
+} from "./document.ts";
 import type { LineReader } from "./reader.ts";
 import {
 	acceptSymbol,
@@ -11,6 +20,7 @@ import {
 	hereSpan,
 	isAtSymbol,
 	peek,
+	readDottedWord,
 	readInteger,
 	readLines,
 	readLiteral,
@@ -44,6 +54,10 @@ const keywords = new Map<string, (reader: LineReader, start: Span) => Statement>
 	["final", finalStatement],
 	["invariant", invariantStatement],
 	["guard", guardStatement],
+	["handler", handlerStatement],
+	["variant", variantStatement],
+	["use", useStatement],
+	["fuse", fuseStatement],
 ]);
 
 function statement(reader: LineReader): Statement {
@@ -104,7 +118,9 @@ function recordStatement(reader: LineReader, name: Name, start: Span): Statement
 }
 
 function placeStatement(reader: LineReader, start: Span): Statement {
-	const place = readPlace(reader);
+	expectSymbol(reader, "(", "a place: `(` name `)`");
+	const place = readWord(reader, "the name of a place");
+	expectSymbol(reader, ")", "`)`");
 	expectSymbol(reader, ":", "`:` and the colour set of the place");
 	const colour = readWord(reader, "the name of a colour set");
 	return { kind: "place", place, colour, span: spanSince(reader, start) };
@@ -122,6 +138,46 @@ function guardStatement(reader: LineReader, start: Span): Statement {
 	const transition = readTransition(reader);
 	const expression = expressionOf(take(reader, "cel", "a CEL expression in backticks"));
 	return { kind: "guard", transition, expression, span: spanSince(reader, start) };
+}
+
+function handlerStatement(reader: LineReader, start: Span): Statement {
+	expectSymbol(reader, "[", "`[` and the name of a transition");
+	const transition = readWord(reader, "the name of the transition");
+	expectSymbol(reader, "]", "`]`");
+	return { kind: "handler", transition, span: spanSince(reader, start) };
+}
+
+function variantStatement(reader: LineReader, start: Span): Statement {
+	const name = readWord(reader, "the name of the variant");
+	expectSymbol(reader, ":", "`:` and the output arcs of the variant");
+	const outputs = peek(reader) === undefined ? [] : variantArcs(reader);
+	return { kind: "variant", name, outputs, span: spanSince(reader, start) };
+}
+
+function variantArcs(reader: LineReader): readonly VariantArc[] {
+	const list = [variantArc(reader)];
+	while (acceptSymbol(reader, ",") !== undefined) {
+		list.push(variantArc(reader));
+	}
+	return list;
+}
+
+function variantArc(reader: LineReader): VariantArc {
+	return { arc: arc(reader), place: readPlace(reader) };
+}
+
+function useStatement(reader: LineReader, start: Span): Statement {
+	const alias = readWord(reader, "the alias of the imported net");
+	expectSymbol(reader, "=", "`=` and the path of the net file");
+	const file = readString(reader) ?? failExpecting(reader, "the path of the net file, a string").text;
+	return { kind: "use", alias, file, span: spanSince(reader, start) };
+}
+
+function fuseStatement(reader: LineReader, start: Span): Statement {
+	const left = readDottedWord(reader, "the name of a place to fuse");
+	expectSymbol(reader, "=", "`=` and the place to fuse with");
+	const right = readDottedWord(reader, "the name of a place to fuse");
+	return { kind: "fuse", left, right, span: spanSince(reader, start) };
 }
 
 function finalStatement(reader: LineReader, start: Span): Statement {
@@ -181,7 +237,7 @@ function node(reader: LineReader): ChainNode {
 	if (!isAtSymbol(reader, "(")) {
 		failExpecting(
 			reader,
-			"a statement (net, colour, place, marking, final, invariant or guard), a place (name) or a transition [name]",
+			"a statement (net, colour, place, marking, final, invariant, guard, handler, variant, use or fuse), a place (name) or a transition [name]",
 		);
 	}
 	return { kind: "place", name: readPlace(reader) };

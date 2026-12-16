@@ -1,0 +1,70 @@
+// End-to-end integration play on the composed nets/readiness.pnet:
+// commit 1 fails CI, spends fix_budget to produce commit 2 while commit 1's review is withheld;
+// commit 2 is reviewed with memory of 1, passes CI, joins at human gate, and publishes;
+// then commit 3 fails CI with budget 0 and escalates to a live human decision on gate.escalate_ci.
+play readiness_end_to_end "Composed review + CI auto-fix + human gate + budget exhaustion escalation"
+net "../nets/readiness.pnet"
+
+// Commit 1 adopted: review starts and CI runs and fails.
+fire [review.adopt] n = 1, c = 0
+fire [review.select] c = 1, m = 0
+fire [review.review] w = {"c": 1, "m": 0}
+fire [ci.start_ci] c = 1, k = 0
+fire [ci.run_ci] s = 1
+fire [ci.run_ci:fail] busy = {"s": 1}
+fire [ci.ci_failed] e = {"seq": 1, "ok": false}, c = 1, b = 1
+fire [ci.diagnose_and_fix] f = {"seq": 1, "left": 0}
+fire [ci.diagnose_and_fix:fixed] busy = {"f": {"seq": 1, "left": 0}}
+expect (ci.fix_budget) == 0
+
+// Fix commit 2 is adopted while commit 1's review is still running -> commit 1 review is withheld.
+fire [review.adopt] n = 2, c = 1
+fire [review.review:reviewed] busy = {"w": {"c": 1, "m": 0}}
+fire [review.withhold] r = 1, c = 2
+expect (review.memory) == 1
+
+// Commit 2 is reviewed (carrying memory 1) and passes CI; join waits until both are ready.
+fire [review.select] c = 2, m = 1
+fire [review.review] w = {"c": 2, "m": 1}
+fire [review.review:reviewed] busy = {"w": {"c": 2, "m": 1}}
+fire [review.classify] r = 2, c = 2, old = 0
+expect not enabled [gate.join]
+
+fire [ci.start_ci] c = 2, k = 1
+fire [ci.run_ci] s = 2
+fire [ci.run_ci:pass] busy = {"s": 2}
+fire [ci.ci_passed] e = {"seq": 2, "ok": true}, c = 2, g = 0
+
+// Review and CI match commit 2 -> human approves publish -> published.
+expect enabled [gate.join]
+fire [gate.join] review = 2, ci = 2, c = 2, d = 0
+fire [gate.approve_action] d = 2
+fire [gate.approve_action:publish] busy = {"d": 2}
+fire [gate.publish] o = 2
+fire [gate.publish:published] busy = {"o": 2}
+expect (gate.decided) == 2
+
+// Commit 3 arrives, is reviewed, but fails CI with zero budget -> needs_human -> live gate.escalate_ci decision!
+inject (review.commits) <- 3
+fire [review.adopt] n = 3, c = 2
+fire [review.select] c = 3, m = 2
+fire [review.review] w = {"c": 3, "m": 2}
+fire [review.review:reviewed] busy = {"w": {"c": 3, "m": 2}}
+fire [review.classify] r = 3, c = 3, old = 2
+
+fire [ci.start_ci] c = 3, k = 2
+fire [ci.run_ci] s = 3
+fire [ci.run_ci:fail] busy = {"s": 3}
+fire [ci.budget_spent] e = {"seq": 3, "ok": false}, c = 3, b = 0
+expect (ci.needs_human) == 3
+expect not enabled [gate.join]
+expect enabled [gate.escalate_ci]
+
+fire [gate.escalate_ci] n = 3, d = 2
+fire [gate.escalate_ci:acknowledge] busy = {"n": 3, "d": 2}
+
+expect (review.review_ready) == 3
+expect (ci.ci_green) == 2
+expect (ci.needs_human) empty
+expect (gate.decided) == 3
+expect quiescent

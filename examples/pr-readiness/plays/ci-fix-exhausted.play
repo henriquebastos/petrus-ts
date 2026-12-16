@@ -1,0 +1,26 @@
+// Budget exhaustion play on nets/ci-fix.pnet:
+// commit 1 consumes the single fix budget; commit 2 fails CI with budget 0 and routes to needs_human without deadlock.
+play ci_fix_budget_exhausted "Second CI failure with zero budget routes to needs_human"
+net "../nets/ci-fix.pnet"
+
+fire [advance] n = 1, c = 0
+fire [ci.start_ci] c = 1, k = 0
+fire [ci.run_ci] s = 1
+fire [ci.run_ci:fail] busy = {"s": 1}
+fire [ci.ci_failed] e = {"seq": 1, "ok": false}, c = 1, b = 1
+fire [ci.diagnose_and_fix] f = {"seq": 1, "left": 0}
+fire [ci.diagnose_and_fix:fixed] busy = {"f": {"seq": 1, "left": 0}}
+expect (ci.fix_budget) == 0
+
+// Commit 2 fails CI while fix_budget == 0 -> ci_failed is disabled; budget_spent escalates to needs_human.
+fire [advance] n = 2, c = 1
+fire [ci.start_ci] c = 2, k = 1
+fire [ci.run_ci] s = 2
+fire [ci.run_ci:fail] busy = {"s": 2}
+expect not enabled [ci.ci_failed]
+expect enabled [ci.budget_spent]
+fire [ci.budget_spent] e = {"seq": 2, "ok": false}, c = 2, b = 0
+
+expect (ci.needs_human) == 2
+expect (ci.fix_budget) == 0
+expect (ci.ci_green) == 0

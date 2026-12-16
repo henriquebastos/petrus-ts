@@ -12,8 +12,8 @@ importers:
         specifier: 2.6.2
         version: 2.6.2
       '@earendil-works/pi-schema':
-        specifier: 1.7.0
-        version: 1.7.0
+        specifier: 1.10.0
+        version: 1.10.0
       '@eslint-community/eslint-plugin-eslint-comments':
         specifier: 4.8.1
         version: 4.8.1(eslint@10.13.0(jiti@2.7.0))
@@ -78,14 +78,20 @@ importers:
   examples/classics:
     dependencies:
       '@earendil-works/pi-schema':
-        specifier: 1.7.0
-        version: 1.7.0
+        specifier: 1.10.0
+        version: 1.10.0
+      '@petrus/drivers':
+        specifier: workspace:*
+        version: link:../../packages/drivers
       '@petrus/example-pr-review':
         specifier: workspace:*
         version: link:../pr-review
       '@petrus/net-layout':
         specifier: workspace:*
         version: link:../../packages/net-layout
+      '@petrus/net-text':
+        specifier: workspace:*
+        version: link:../../packages/net-text
       '@petrus/net-view-model':
         specifier: workspace:*
         version: link:../../packages/net-view-model
@@ -112,23 +118,20 @@ importers:
         version: 19.3.1(react@19.3.1)
     devDependencies:
       '@earendil-works/chord':
-        specifier: 1.7.0
-        version: 1.7.0(react@19.3.1)(ws@8.22.0)
+        specifier: 1.10.0
+        version: 1.10.0(react@19.3.1)(ws@8.22.0)
       '@earendil-works/pi-ai':
-        specifier: 1.7.0
-        version: 1.7.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
       '@earendil-works/pi-durable':
-        specifier: 1.7.0
-        version: 1.7.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
       '@petrus/net-check':
         specifier: workspace:*
         version: link:../../packages/net-check
       '@petrus/net-play':
         specifier: workspace:*
         version: link:../../packages/net-play
-      '@petrus/net-text':
-        specifier: workspace:*
-        version: link:../../packages/net-text
       '@testing-library/react':
         specifier: 16.3.3
         version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -148,17 +151,17 @@ importers:
   examples/comment-replies:
     dependencies:
       '@earendil-works/chord':
-        specifier: 1.7.0
-        version: 1.7.0(react@19.3.1)(ws@8.22.0)
+        specifier: 1.10.0
+        version: 1.10.0(react@19.3.1)(ws@8.22.0)
       '@earendil-works/pi-ai':
-        specifier: 1.7.0
-        version: 1.7.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
       '@earendil-works/pi-durable':
-        specifier: 1.7.0
-        version: 1.7.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
       '@earendil-works/pi-schema':
-        specifier: 1.7.0
-        version: 1.7.0
+        specifier: 1.10.0
+        version: 1.10.0
       '@petrus/petri-net':
         specifier: workspace:*
         version: link:../../packages/petri-net
@@ -169,17 +172,17 @@ importers:
   examples/markdown-chat:
     dependencies:
       '@earendil-works/chord':
-        specifier: 1.7.0
-        version: 1.7.0(react@19.3.1)(ws@8.22.0)
+        specifier: 1.10.0
+        version: 1.10.0(react@19.3.1)(ws@8.22.0)
       '@earendil-works/pi-ai':
-        specifier: 1.7.0
-        version: 1.7.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
       '@earendil-works/pi-durable':
-        specifier: 1.7.0
-        version: 1.7.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
       '@earendil-works/pi-schema':
-        specifier: 1.7.0
-        version: 1.7.0
+        specifier: 1.10.0
+        version: 1.10.0
       '@petrus/net-layout':
         specifier: workspace:*
         version: link:../../packages/net-layout
@@ -224,20 +227,59 @@ importers:
         specifier: 8.3.5
         version: 8.3.5(@types/node@26.6.5)(jiti@2.7.0)(yaml@2.9.1)
 
+  examples/pr-readiness:
+    dependencies:
+      '@earendil-works/chord':
+        specifier: 1.10.0
+        version: 1.10.0(react@19.3.1)(ws@8.22.0)
+      '@earendil-works/pi-ai':
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+      '@earendil-works/pi-durable':
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+      '@earendil-works/pi-schema':
+        specifier: 1.10.0
+        version: 1.10.0
+      '@petrus/drivers':
+        specifier: workspace:*
+        version: link:../../packages/drivers
+      '@petrus/host':
+        specifier: workspace:*
+        version: link:../../packages/host
+      '@petrus/net-check':
+        specifier: workspace:*
+        version: link:../../packages/net-check
+      '@petrus/net-play':
+        specifier: workspace:*
+        version: link:../../packages/net-play
+      '@petrus/net-text':
+        specifier: workspace:*
+        version: link:../../packages/net-text
+      '@petrus/petri-net':
+        specifier: workspace:*
+        version: link:../../packages/petri-net
+      '@petrus/runtime':
+        specifier: workspace:*
+        version: link:../../packages/runtime
+      '@petrus/runtime-replay':
+        specifier: workspace:*
+        version: link:../../packages/runtime-replay
+
   examples/pr-review:
     dependencies:
       '@earendil-works/chord':
-        specifier: 1.7.0
-        version: 1.7.0(react@19.3.1)(ws@8.22.0)
+        specifier: 1.10.0
+        version: 1.10.0(react@19.3.1)(ws@8.22.0)
       '@earendil-works/pi-ai':
-        specifier: 1.7.0
-        version: 1.7.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
       '@earendil-works/pi-durable':
-        specifier: 1.7.0
-        version: 1.7.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
       '@earendil-works/pi-schema':
-        specifier: 1.7.0
-        version: 1.7.0
+        specifier: 1.10.0
+        version: 1.10.0
       '@petrus/net-view-model':
         specifier: workspace:*
         version: link:../../packages/net-view-model
@@ -250,6 +292,135 @@ importers:
       '@petrus/runtime-replay':
         specifier: workspace:*
         version: link:../../packages/runtime-replay
+
+  packages/antigravity:
+    dependencies:
+      '@earendil-works/pi-schema':
+        specifier: 1.10.0
+        version: 1.10.0
+      '@petrus/drivers':
+        specifier: workspace:*
+        version: link:../drivers
+      '@petrus/host':
+        specifier: workspace:*
+        version: link:../host
+      '@petrus/net-layout':
+        specifier: workspace:*
+        version: link:../net-layout
+      '@petrus/net-text':
+        specifier: workspace:*
+        version: link:../net-text
+      '@petrus/net-view-model':
+        specifier: workspace:*
+        version: link:../net-view-model
+      '@petrus/net-viewer-react':
+        specifier: workspace:*
+        version: link:../net-viewer-react
+      '@petrus/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@xyflow/react':
+        specifier: 12.12.1
+        version: 12.12.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: 19.3.1
+        version: 19.3.1(react@19.3.1)
+    devDependencies:
+      '@earendil-works/chord':
+        specifier: 1.10.0
+        version: 1.10.0(react@19.3.1)(ws@8.22.0)
+      '@earendil-works/pi-ai':
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+      '@earendil-works/pi-durable':
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+      '@petrus/petri-net':
+        specifier: workspace:*
+        version: link:../petri-net
+      '@testing-library/react':
+        specifier: 16.3.3
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@types/react':
+        specifier: 19.3.0
+        version: 19.3.0
+      '@types/react-dom':
+        specifier: 19.3.0
+        version: 19.3.0(@types/react@19.3.0)
+      jsdom:
+        specifier: 31.0.0
+        version: 31.0.0
+      vite:
+        specifier: 8.3.5
+        version: 8.3.5(@types/node@26.6.5)(jiti@2.7.0)(yaml@2.9.1)
+
+  packages/drivers:
+    dependencies:
+      '@earendil-works/pi-schema':
+        specifier: 1.10.0
+        version: 1.10.0
+      '@petrus/net-text':
+        specifier: workspace:*
+        version: link:../net-text
+      '@petrus/petri-net':
+        specifier: workspace:*
+        version: link:../petri-net
+      '@petrus/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+    devDependencies:
+      '@earendil-works/chord':
+        specifier: 1.10.0
+        version: 1.10.0(react@19.3.1)(ws@8.22.0)
+      '@earendil-works/pi-ai':
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+      '@earendil-works/pi-durable':
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+
+  packages/host:
+    dependencies:
+      '@earendil-works/pi-schema':
+        specifier: 1.10.0
+        version: 1.10.0
+      '@petrus/drivers':
+        specifier: workspace:*
+        version: link:../drivers
+      '@petrus/net-check':
+        specifier: workspace:*
+        version: link:../net-check
+      '@petrus/net-play':
+        specifier: workspace:*
+        version: link:../net-play
+      '@petrus/net-text':
+        specifier: workspace:*
+        version: link:../net-text
+      '@petrus/net-view-model':
+        specifier: workspace:*
+        version: link:../net-view-model
+      '@petrus/petri-net':
+        specifier: workspace:*
+        version: link:../petri-net
+      '@petrus/runtime':
+        specifier: workspace:*
+        version: link:../runtime
+      '@petrus/runtime-replay':
+        specifier: workspace:*
+        version: link:../runtime-replay
+    devDependencies:
+      '@earendil-works/chord':
+        specifier: 1.10.0
+        version: 1.10.0(react@19.3.1)(ws@8.22.0)
+      '@earendil-works/pi-ai':
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+      '@earendil-works/pi-durable':
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
 
   packages/net-analysis:
     dependencies:
@@ -302,8 +473,8 @@ importers:
   packages/net-view-model:
     dependencies:
       '@earendil-works/pi-schema':
-        specifier: 1.7.0
-        version: 1.7.0
+        specifier: 1.10.0
+        version: 1.10.0
       '@petrus/petri-net':
         specifier: workspace:*
         version: link:../petri-net
@@ -341,21 +512,21 @@ importers:
   packages/runtime:
     dependencies:
       '@earendil-works/pi-schema':
-        specifier: 1.7.0
-        version: 1.7.0
+        specifier: 1.10.0
+        version: 1.10.0
       '@petrus/petri-net':
         specifier: workspace:*
         version: link:../petri-net
     devDependencies:
       '@earendil-works/chord':
-        specifier: 1.7.0
-        version: 1.7.0(react@19.3.1)(ws@8.22.0)
+        specifier: 1.10.0
+        version: 1.10.0(react@19.3.1)(ws@8.22.0)
       '@earendil-works/pi-ai':
-        specifier: 1.7.0
-        version: 1.7.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
       '@earendil-works/pi-durable':
-        specifier: 1.7.0
-        version: 1.7.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+        specifier: 1.10.0
+        version: 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
 
   packages/runtime-replay:
     dependencies:
@@ -795,8 +966,8 @@ packages:
   '@cacheable/utils@2.5.0':
     resolution: {integrity: sha512-buipgOVDkkPXNR5+xBpDw7Zk2n1EvU7qBJCNUcL7rhQ//kfpOXPAvQ511Os0vpLYJ1pZnvudNytkQt2hst3wqA==}
 
-  '@earendil-works/chord@1.7.0':
-    resolution: {integrity: sha512-/zBlRrJkNbw0dJ4OrUzk08PC48mzOIFZQKTUE1qxQUWoPlf/xms95lEigzC30MllS+k5qqih7Clg0cTzYgPs1w==}
+  '@earendil-works/chord@1.10.0':
+    resolution: {integrity: sha512-RSRSoswPhKkkSTTjQ7l7P0HfG+SDwbvLxWUmvZDu27AAhO4uHt1aZWxgXNSdhPMtuK5zKTMscU/vi/MEw7nWfg==}
     engines: {node: '>=22.19.0'}
     peerDependencies:
       esbuild: ^0.28.2
@@ -810,25 +981,29 @@ packages:
       ws:
         optional: true
 
-  '@earendil-works/pi-ai@1.7.0':
-    resolution: {integrity: sha512-iKryMlUYniwWbU7YU0uS7W0+cGd9c6oJ6PzRLOn8j4+1njG4c+BQq1cNawctx/npDqGeOx8ME7Gkgl6K6arPuw==}
+  '@earendil-works/pi-ai@1.10.0':
+    resolution: {integrity: sha512-hLqgzg3X5kNHgNAHo38LX/er0U3nDpsoO/bWRpGu79LcHzXv95oN1kuGx3xJBBIOu4TdEWhbZ0os2Bz7DEon8g==}
     engines: {node: '>=22.19.0'}
     hasBin: true
 
-  '@earendil-works/pi-codemode@1.7.0':
-    resolution: {integrity: sha512-fhCoh8TLxhdRTOWSEplwp39Uv+JTsu9pCqtgu9gorO8zcaw92vsbVI/G89yFs92csTo2+yB7EsJq/+725Vj+eA==}
+  '@earendil-works/pi-codemode@1.10.0':
+    resolution: {integrity: sha512-IRnv8LrzH/6W7Eb84MZpOMZiMazBX6BrOvOeOGOoFVF09Aan7nAvv4RuFJ68PB33Jpt+GeZsdWKLqdA0ymXXBA==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-durable@1.7.0':
-    resolution: {integrity: sha512-qL9PlFfXrirBNt7QR2bjZfviN6ZVcsGTHEqaj6U4Lxqqx9Vtth7LyIuGNlG2chDKMr3/ABamH8qZ9ggMgTGDOQ==}
+  '@earendil-works/pi-durable@1.10.0':
+    resolution: {integrity: sha512-CrKWDomWRsxL+ees2uGbxNr31buKq+Pe1e4+dXMUwuH+MJfWloUQ+hB4Kb4ZmiclHG8UJYWBnwn25bV8mJA3bQ==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-schema@1.7.0':
-    resolution: {integrity: sha512-skji4McLg9jum3NFWzFa/4QRGEZhMGnSi3QL8b9VljJkc/QopH2/BFuGKI+VcEwYzKGwsd0I8RzvXGnZGfGltQ==}
+  '@earendil-works/pi-images@0.1.1':
+    resolution: {integrity: sha512-VJ9BmagUew162uPN8fpHbqeCwNmAzrolbrTtssw8L+Lt+U6MKPjadfGywrLrj1XMxLD56kEXID+2fS6sQYjmvw==}
     engines: {node: '>=22.19.0'}
 
-  '@earendil-works/pi-telemetry@1.7.0':
-    resolution: {integrity: sha512-QZkngqktohuFZ2TZuJSXDuUntld4sCMW1tkUPaD4moMEX/z1lwcjycXnd9ChO9HNxm/Jfo+UTiC+N2hkAF9b0w==}
+  '@earendil-works/pi-schema@1.10.0':
+    resolution: {integrity: sha512-G3moKAoiX9rrv6OXdT4JFyOuzJB7rqbqWE2iYFS+gu0brg+vttdL3iitEoTqztcmPBVMHwtmCSt0fDE1f7WCBQ==}
+    engines: {node: '>=22.19.0'}
+
+  '@earendil-works/pi-telemetry@1.10.0':
+    resolution: {integrity: sha512-70R8gy/oSRns1e58w1JJQiQjOtWcUdd7+uw5JJmtwRXkPZRsQGsJsmrZVs2qzlzadUKv8eNS9H7E4odUTXIqHw==}
     engines: {node: '>=22.19.0'}
 
   '@emnapi/core@1.11.2':
@@ -4336,21 +4511,21 @@ snapshots:
       hashery: 1.5.1
       keyv: 5.6.0
 
-  '@earendil-works/chord@1.7.0(react@19.3.1)(ws@8.22.0)':
+  '@earendil-works/chord@1.10.0(react@19.3.1)(ws@8.22.0)':
     dependencies:
-      '@earendil-works/pi-schema': 1.7.0
-      '@earendil-works/pi-telemetry': 1.7.0
+      '@earendil-works/pi-schema': 1.10.0
+      '@earendil-works/pi-telemetry': 1.10.0
     optionalDependencies:
       react: 19.3.1
       ws: 8.22.0
 
-  '@earendil-works/pi-ai@1.7.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)':
+  '@earendil-works/pi-ai@1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)':
     dependencies:
       '@anthropic-ai/sdk': 0.129.0(zod@4.6.7)
       '@aws-sdk/client-bedrock-runtime': 3.1127.0
       '@aws-sdk/credential-provider-node': 3.972.82
-      '@earendil-works/pi-schema': 1.7.0
-      '@earendil-works/pi-telemetry': 1.7.0
+      '@earendil-works/pi-schema': 1.10.0
+      '@earendil-works/pi-telemetry': 1.10.0
       '@google/genai': 3.6.1
       '@smithy/node-http-handler': 4.12.1
       http-proxy-agent: 9.1.0
@@ -4370,17 +4545,18 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-codemode@1.7.0':
+  '@earendil-works/pi-codemode@1.10.0':
     dependencies:
       quickjs-wasi: 3.6.2
 
-  '@earendil-works/pi-durable@1.7.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)':
+  '@earendil-works/pi-durable@1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(react@19.3.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)':
     dependencies:
-      '@earendil-works/chord': 1.7.0(react@19.3.1)(ws@8.22.0)
-      '@earendil-works/pi-ai': 1.7.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
-      '@earendil-works/pi-codemode': 1.7.0
-      '@earendil-works/pi-schema': 1.7.0
-      '@earendil-works/pi-telemetry': 1.7.0
+      '@earendil-works/chord': 1.10.0(react@19.3.1)(ws@8.22.0)
+      '@earendil-works/pi-ai': 1.10.0(@smithy/signature-v4@5.7.4)(google-auth-library@10.9.1)(undici@8.12.4)(ws@8.22.0)(zod@4.6.7)
+      '@earendil-works/pi-codemode': 1.10.0
+      '@earendil-works/pi-images': 0.1.1
+      '@earendil-works/pi-schema': 1.10.0
+      '@earendil-works/pi-telemetry': 1.10.0
       '@silvia-odwyer/photon': 0.3.3
       diff: 8.0.4
     transitivePeerDependencies:
@@ -4398,9 +4574,11 @@ snapshots:
       - ws
       - zod
 
-  '@earendil-works/pi-schema@1.7.0': {}
+  '@earendil-works/pi-images@0.1.1': {}
 
-  '@earendil-works/pi-telemetry@1.7.0': {}
+  '@earendil-works/pi-schema@1.10.0': {}
+
+  '@earendil-works/pi-telemetry@1.10.0': {}
 
   '@emnapi/core@1.11.2':
     dependencies:

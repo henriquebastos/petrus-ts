@@ -1,0 +1,46 @@
+// The review module: adopt the newest commit, review the newest adopted commit once, and keep only a review whose
+// commit is still current. It seeds only the places it owns; nets/review.pnet closes it with commits.
+net review "Adopt commits and review the newest; withhold a review that a newer commit superseded"
+
+colour Seq = 0 | 1 | 2 | 3
+colour Work = { c: Seq, m: Seq }
+
+place (commits): Seq
+place (current): Seq
+place (memory): Seq
+place (work): Work
+place (reports): Seq
+place (review_ready): Seq
+
+// Adopt comes first, so definition order gives it priority over Select for Current.
+(commits) -n-> [adopt] -n-> (current)
+(current) -c-> [adopt]
+guard [adopt] `n == c + 1`
+
+// Select reserves memory, the commit last reviewed; the review gets it, so findings carry across skipped commits.
+(current) -c-> [select] -c-> (current)
+(memory) -m-> [select] -`{"c": c, "m": m}`-> (work)
+guard [select] `c > m`
+
+(work) -w-> [review]
+handler [review]
+  variant reviewed: -`w.c`-> (reports)
+  variant aborted: -`w.m`-> (memory)
+
+// Classify and Withhold are the publication cutoff: each reserves Current with the report and gives memory back.
+// Review ready names the last commit whose review was still current when it was classified.
+(reports) -r-> [classify] -r-> (memory)
+(current) -c-> [classify] -c-> (current)
+(review_ready) -old-> [classify] -r-> (review_ready)
+guard [classify] `r == c`
+
+(reports) -r-> [withhold] -r-> (memory)
+(current) -c-> [withhold] -c-> (current)
+guard [withhold] `r != c`
+
+marking initial (current) <- 0
+marking initial (memory) <- 0
+marking initial (review_ready) <- 0
+invariant "one current" (current) = 1
+invariant "one review at a time" (memory) + (work) + (review:busy) + (reports) = 1
+invariant "one review ready" (review_ready) = 1

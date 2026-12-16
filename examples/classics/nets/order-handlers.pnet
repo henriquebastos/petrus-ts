@@ -1,0 +1,46 @@
+// Classical order workflow with declarative handler transitions for Passo 0 driver validation:
+// agent triage, human review, settlement delay, and shell shipping.
+// Check it with: pnpm net-check examples/classics/nets/order-handlers.pnet
+net order_handlers "Order workflow with declarative handlers"
+
+colour Id = 1 | 2
+colour Amount = 50 | 500
+colour Order = { id: Id, amount: Amount }
+colour Total = 60 | 510
+colour Shipment = { id: Id, total: Total }
+
+place (received): Order
+place (in_review): Order
+place (needs_human): Order
+place (cooling): Order
+place (approved): Order
+place (shipped): Shipment
+place (rejected): Order
+
+(received) -o-> [auto_approve] -o-> (cooling)
+(received) -o-> [send_to_review] -o-> (in_review)
+guard [auto_approve] `o.amount <= 100`
+guard [send_to_review] `o.amount > 100`
+
+(in_review) -o-> [triage]
+handler [triage]
+  variant ok: -o-> (cooling)
+  variant escalate: -o-> (needs_human)
+
+(needs_human) -o-> [human_review]
+handler [human_review]
+  variant approve: -o-> (cooling)
+  variant reject: -o-> (rejected)
+
+(cooling) -o-> [cool_down]
+handler [cool_down]
+  variant elapsed: -o-> (approved)
+
+(approved) -o-> [ship]
+handler [ship]
+  variant ok: -`{"id": o.id, "total": o.amount + 10}`-> (shipped)
+  variant fail: -o-> (rejected)
+
+marking initial (received) <- {"id": 1, "amount": 50}, {"id": 2, "amount": 500}
+final (shipped), (rejected), (shipped) + (rejected)
+invariant "each order in one stage" (received) + (in_review) + (triage:busy) + (needs_human) + (human_review:busy) + (cooling) + (cool_down:busy) + (approved) + (ship:busy) + (shipped) + (rejected) = 2

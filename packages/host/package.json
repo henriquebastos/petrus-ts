@@ -1,0 +1,36 @@
+{
+	"name": "@petrus/host",
+	"version": "0.0.0",
+	"private": true,
+	"type": "module",
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"bin": {
+		"petrus": "./bin/petrus.ts"
+	},
+	"scripts": {
+		"test": "vitest run --root ../.. packages/host/test"
+	},
+	"dependencies": {
+		"@earendil-works/pi-schema": "1.10.0",
+		"@petrus/drivers": "workspace:*",
+		"@petrus/net-check": "workspace:*",
+		"@petrus/net-play": "workspace:*",
+		"@petrus/net-text": "workspace:*",
+		"@petrus/net-view-model": "workspace:*",
+		"@petrus/petri-net": "workspace:*",
+		"@petrus/runtime": "workspace:*",
+		"@petrus/runtime-replay": "workspace:*"
+	},
+	"devDependencies": {
+		"@earendil-works/chord": "1.10.0",
+		"@earendil-works/pi-ai": "1.10.0",
+		"@earendil-works/pi-durable": "1.10.0"
+	},
+	"peerDependencies": {
+		"@earendil-works/chord": "1.10.0",
+		"@earendil-works/pi-ai": "1.10.0",
+		"@earendil-works/pi-durable": "1.10.0"
+	}
+}

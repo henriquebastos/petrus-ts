@@ -9,7 +9,7 @@ import type { Incidence } from "./structural.ts";
  */
 export type Semiflow = ReadonlyMap<PlaceId, bigint>;
 
-/** Every minimal P-semiflow of the net, each once. Every place invariant with weights of 0 or more sums them. */
+/** Every minimal P-semiflow of the net, each once. Every nonzero nonnegative structural place invariant is a nonnegative rational combination of them. */
 export type Semiflows = { readonly status: "proved"; readonly semiflows: readonly Semiflow[] };
 
 /** How many candidate rows Farkas' algorithm may keep at one transition: a positive integer. */

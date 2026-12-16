@@ -1,0 +1,39 @@
+// Isolated CI and auto-fix play on nets/ci-fix.pnet:
+// stale CI result is discarded without spending budget; commit 2 fails CI, spends fix_budget and fixes;
+// commit 3 passes CI and marks ci_green.
+play ci_fix_stale_and_recover "Discard stale CI, spend fix budget to repair commit 2, and pass CI on commit 3"
+net "../nets/ci-fix.pnet"
+
+// Commit 1 starts CI, then commit 2 advances before commit 1 finishes -> stale failure discarded cleanly.
+fire [advance] n = 1, c = 0
+fire [ci.start_ci] c = 1, k = 0
+fire [ci.run_ci] s = 1
+fire [advance] n = 2, c = 1
+fire [ci.run_ci:fail] busy = {"s": 1}
+expect not enabled [ci.ci_failed] [ci.budget_spent]
+fire [ci.discard_stale_ci] e = {"seq": 1, "ok": false}, c = 2
+expect (ci.fix_budget) == 1
+expect (ci.needs_human) empty
+
+// Commit 2 fails CI -> consumes fix_budget (1 -> 0) -> diagnose_and_fix repairs it.
+fire [ci.start_ci] c = 2, k = 1
+fire [ci.run_ci] s = 2
+fire [ci.run_ci:fail] busy = {"s": 2}
+fire [ci.ci_failed] e = {"seq": 2, "ok": false}, c = 2, b = 1
+expect (ci.fix_budget) empty
+fire [ci.diagnose_and_fix] f = {"seq": 2, "left": 0}
+fire [ci.diagnose_and_fix:fixed] busy = {"f": {"seq": 2, "left": 0}}
+expect (ci.fix_budget) == 0
+
+// Commit 3 (the fix commit) passes CI and reaches ci_green.
+fire [advance] n = 3, c = 2
+fire [ci.start_ci] c = 3, k = 2
+fire [ci.run_ci] s = 3
+fire [ci.run_ci:pass] busy = {"s": 3}
+fire [ci.ci_passed] e = {"seq": 3, "ok": true}, c = 3, g = 0
+
+expect (head) == 3
+expect (ci.ci_green) == 3
+expect (ci.fix_budget) == 0
+expect (ci.needs_human) empty
+expect quiescent

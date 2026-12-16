@@ -29,7 +29,7 @@ export function runPlay(document: PlayDocument, lowered: LoweredNet): PlayReport
 	}
 	let marking = lowered.initial;
 	for (const [index, step] of steps.entries()) {
-		const next = play(lowered.net, marking, step);
+		const next = play(lowered.analysisNet, marking, step);
 		if (!next.ok) {
 			return { passed: false, played: index, diagnostics: [next.error] };
 		}

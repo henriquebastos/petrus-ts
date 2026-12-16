@@ -4,6 +4,7 @@ import type { Diagnostic } from "./diagnostic.ts";
 import { error } from "./diagnostic.ts";
 import type { Name, RecordField, Statement } from "./document.ts";
 import { maxBindings } from "./expressions.ts";
+import { maxTokenDepth } from "./reader.ts";
 import { tokenText } from "./token-text.ts";
 
 /** Jensen's colour set UNIT, with one value, `()`. A place that no `place` line declares has this colour set. */
@@ -39,6 +40,7 @@ type Declaring = {
 	readonly problems: Diagnostic[];
 	readonly byName: Map<string, ColourSet>;
 	readonly values: Map<ColourSet, readonly Token[]>;
+	readonly depths: Map<ColourSet, number>;
 	readonly reasons: Map<ColourSet, Reason>;
 };
 
@@ -52,6 +54,7 @@ export function declareColourSets(statements: readonly ColourStatement[], proble
 		problems,
 		byName: new Map([[unit.name, unit]]),
 		values: new Map([[unit, [null]]]),
+		depths: new Map([[unit, 0]]),
 		reasons: new Map(),
 	};
 	for (const statement of statements) {
@@ -72,26 +75,120 @@ function declare(declaring: Declaring, statement: ColourStatement): void {
 }
 
 function enumeration(declaring: Declaring, name: Name, literals: readonly { readonly token: Token }[]): ColourSet {
-	const values = literals.map(({ token }) => token);
-	const keys = new Set(values.map(tokenKey));
-	const colourSet: ColourSet = { name: name.text, contains: (token) => keys.has(tokenKey(token)) };
+	const depth = maxDepthOf(literals);
+	if (!checkDepth(declaring, name, depth)) {
+		return unknownColour;
+	}
+	const unique = new Map<string, Token>();
+	for (const { token } of literals) {
+		unique.set(tokenKey(token), token);
+	}
+	const values = [...unique.values()];
+	const colourSet: ColourSet = { name: name.text, contains: (token) => unique.has(tokenKey(token)) };
 	declaring.values.set(colourSet, values);
+	declaring.depths.set(colourSet, depth);
 	return colourSet;
 }
 
-type Field = { readonly name: string; readonly colourSet: ColourSet; readonly values: readonly Token[] };
+function maxDepthOf(literals: readonly { readonly token: Token }[]): number {
+	return literals.reduce<number>((deepest, { token }) => Math.max(deepest, tokenDepth(token)), 0);
+}
+
+type CompositeToken = readonly Token[] | Readonly<Record<string, Token>>;
+type DepthFrame = {
+	readonly token: CompositeToken;
+	readonly children: readonly Token[];
+	index: number;
+	deepest: number;
+};
+
+function tokenDepth(root: Token): number {
+	if (!isComposite(root)) {
+		return 0;
+	}
+	const heights = new Map<object, number>();
+	const stack: DepthFrame[] = [openFrame(root)];
+	let last = 0;
+	for (let top = stack.at(-1); top !== undefined; top = stack.at(-1)) {
+		const child = top.children[top.index];
+		if (child === undefined) {
+			last = 1 + top.deepest;
+			heights.set(top.token, last);
+			stack.pop();
+			const parent = stack.at(-1);
+			if (parent !== undefined) {
+				parent.deepest = Math.max(parent.deepest, last);
+			}
+		} else {
+			top.index += 1;
+			stepChild(child, top, heights, stack);
+		}
+	}
+	return last;
+}
+
+function stepChild(child: Token, parent: DepthFrame, heights: ReadonlyMap<object, number>, stack: DepthFrame[]): void {
+	if (!isComposite(child)) {
+		return;
+	}
+	const known = heights.get(child);
+	if (known !== undefined) {
+		parent.deepest = Math.max(parent.deepest, known);
+		return;
+	}
+	stack.push(openFrame(child));
+}
+
+function openFrame(token: CompositeToken): DepthFrame {
+	return { token, children: Object.values(token), index: 0, deepest: 0 };
+}
+
+function isComposite(token: Token): token is CompositeToken {
+	return typeof token === "object" && token !== null;
+}
+
+type Field = {
+	readonly name: string;
+	readonly colourSet: ColourSet;
+	readonly values: readonly Token[];
+	readonly depth: number;
+};
 
 function record(declaring: Declaring, { name, fields }: Extract<ColourStatement, { kind: "record" }>): ColourSet {
 	const known = fields.map((field) => knownField(declaring, field, name));
 	const resolved = known.flatMap((field) => (field === undefined ? [] : [field]));
-	if (resolved.length < known.length || !isSmall(declaring, name, resolved)) {
+	if (resolved.length < known.length || !recordWithinLimits(declaring, name, resolved)) {
 		return unknownColour;
 	}
 	const reason = recordReason(name.text, resolved, declaring.reasons);
 	const colourSet: ColourSet = { name: name.text, contains: (token) => reason(token) === undefined };
 	declaring.values.set(colourSet, product(resolved));
+	declaring.depths.set(colourSet, recordDepthOf(resolved));
 	declaring.reasons.set(colourSet, reason);
 	return colourSet;
+}
+
+function recordWithinLimits(declaring: Declaring, name: Name, fields: readonly Field[]): boolean {
+	const small = isSmall(declaring, name, fields);
+	const shallow = isShallow(declaring, name, fields);
+	return small && shallow;
+}
+
+function recordDepthOf(fields: readonly Field[]): number {
+	return 1 + fields.reduce((deepest, field) => Math.max(deepest, field.depth), 0);
+}
+
+function isShallow(declaring: Declaring, name: Name, fields: readonly Field[]): boolean {
+	return checkDepth(declaring, name, recordDepthOf(fields));
+}
+
+function checkDepth(declaring: Declaring, name: Name, depth: number): boolean {
+	if (depth > maxTokenDepth) {
+		const message = `colour set ${name.text} nests objects and arrays deeper than the ${String(maxTokenDepth)} that lowering allows`;
+		declaring.problems.push(error("PT215", message, name.span));
+		return false;
+	}
+	return true;
 }
 
 function knownField(declaring: Declaring, field: RecordField, record: Name): Field | undefined {
@@ -99,9 +196,11 @@ function knownField(declaring: Declaring, field: RecordField, record: Name): Fie
 	if (colourSet === undefined) {
 		const message = `colour set ${field.colour.text} is not declared before record ${record.text}`;
 		declaring.problems.push(error("PT202", message, field.colour.span));
+		return undefined;
 	}
-	const values = colourSet === undefined ? undefined : declaring.values.get(colourSet);
-	return colourSet === undefined || values === undefined ? undefined : { name: field.name.text, colourSet, values };
+	const values = declaring.values.get(colourSet);
+	const depth = declaring.depths.get(colourSet);
+	return values === undefined || depth === undefined ? undefined : { name: field.name.text, colourSet, values, depth };
 }
 
 /** Whether the record has at most `maxValues` values. The count is exact, so a huge one is not `Infinity`. */
@@ -169,6 +268,6 @@ export function withReason(message: string, reason: string | undefined): string 
 	return reason === undefined ? message : `${message}: ${reason}`;
 }
 
-function isObject(token: Token): token is Readonly<Record<string, Token>> {
+export function isObject(token: Token): token is Readonly<Record<string, Token>> {
 	return typeof token === "object" && token !== null && !Array.isArray(token);
 }

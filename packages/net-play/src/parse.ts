@@ -75,16 +75,19 @@ function bindingTerms(reader: LineReader): readonly BindingTerm[] {
 	return terms;
 }
 
+/** Plays may carry a 32-deep net token wrapped inside a handler busy binding object (+1 depth). */
+const playMaxDepth = 33;
+
 function bindingTerm(reader: LineReader): BindingTerm {
 	const variable = readWord(reader, "a variable of the transition");
 	expectSymbol(reader, "=", "`=` and the value of the variable");
-	return { variable, value: readLiteral(reader) };
+	return { variable, value: readLiteral(reader, playMaxDepth) };
 }
 
 function injectStep(reader: LineReader, start: Span): PlayStatement {
 	const place = readPlace(reader);
 	expectSymbol(reader, "<-", "`<-` and the tokens to add");
-	const tokens = readTerms(reader);
+	const tokens = readTerms(reader, playMaxDepth);
 	return { kind: "inject", place, tokens, span: spanSince(reader, start) };
 }
 
@@ -96,7 +99,7 @@ function expectStep(reader: LineReader, start: Span): PlayStatement {
 function placeCondition(reader: LineReader): Condition {
 	const place = readPlace(reader);
 	if (acceptSymbol(reader, "==") !== undefined) {
-		return { kind: "holds", place, tokens: readTerms(reader) };
+		return { kind: "holds", place, tokens: readTerms(reader, playMaxDepth) };
 	}
 	if (acceptSymbol(reader, "count") !== undefined) {
 		return { kind: "count", place, count: readInteger(reader, "a count of tokens") };

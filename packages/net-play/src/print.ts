@@ -1,5 +1,5 @@
 import type { Name } from "@petrus/net-text";
-import { printTerms, tokenText } from "@petrus/net-text";
+import { maxTermCount, printTerms, tokenText } from "@petrus/net-text";
 import type { BindingElement, Marking, PlaceId, Token } from "@petrus/petri-net";
 import { tokenKey, tokensAt } from "@petrus/petri-net";
 import type { Condition, PlayDocument, PlayStatement } from "./document.ts";
@@ -78,7 +78,7 @@ export function counterexamplePlay({ net, path, marking, quiescent, empty }: Cou
 	];
 }
 
-/** Equal tokens as one term with a count, in order of first appearance: `2 * "a", "b"`. */
+/** Equal tokens as one or more counted terms, in order of first appearance: `2 * "a", "b"`. */
 function multisetText(tokens: readonly Token[]): string {
 	const counts = new Map<string, { readonly token: Token; count: number }>();
 	for (const token of tokens) {
@@ -86,7 +86,15 @@ function multisetText(tokens: readonly Token[]): string {
 		entry.count += 1;
 		counts.set(tokenKey(token), entry);
 	}
-	return [...counts.values()]
-		.map(({ token, count }) => (count === 1 ? tokenText(token) : `${String(count)} * ${tokenText(token)}`))
-		.join(", ");
+	return [...counts.values()].flatMap(({ token, count }) => countedTerms(token, count)).join(", ");
+}
+
+function countedTerms(token: Token, count: number): readonly string[] {
+	const text = tokenText(token);
+	const terms: string[] = [];
+	for (let left = count; left > 0; left -= maxTermCount) {
+		const chunk = Math.min(left, maxTermCount);
+		terms.push(chunk === 1 ? text : `${String(chunk)} * ${text}`);
+	}
+	return terms;
 }

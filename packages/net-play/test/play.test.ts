@@ -2,8 +2,8 @@ import { fc, test } from "@fast-check/vitest";
 import { describe, expect } from "vitest";
 import type { LoweredNet } from "@petrus/net-text";
 import { formatDiagnostic, readNet } from "@petrus/net-text";
-import type { BindingElement, Marking } from "@petrus/petri-net";
-import { enabledElements, fireStep, placeId } from "@petrus/petri-net";
+import type { BindingElement, Marking, Token } from "@petrus/petri-net";
+import { enabledElements, fireStep, placeId, transitionId } from "@petrus/petri-net";
 import type { PlayReport } from "../src/index.ts";
 import { counterexamplePlay, netPlayCommand, parsePlay, printPlay, runPlay } from "../src/index.ts";
 
@@ -346,6 +346,180 @@ describe("command", () => {
 			stderr: "a.play: error: cannot read the file\nb.play: error: cannot read the file\n",
 			exitCode: 2,
 		});
+	});
+
+	test("plays a net with declarative handlers and a composed net using use and fuse", () => {
+		const subA = [
+			'colour Item = "x" | "y"',
+			"place (in): Item",
+			"place (out): Item",
+			"(in) -i-> [work]",
+			"handler [work]",
+			"  variant ok: -i-> (out)",
+			"  variant err: -i-> (in)",
+			'marking initial (in) <- "x"',
+		].join("\n");
+		const subB = [
+			'colour Item = "x" | "y"',
+			"place (ready): Item",
+			"place (done): Item",
+			"(ready) -i-> [finish] -i-> (done)",
+		].join("\n");
+		const main = ['use a = "./a.pnet"', 'use b = "./b.pnet"', "fuse a.out = b.ready"].join("\n");
+		const play = [
+			'net "../nets/main.pnet"',
+			'fire [a.work] i = "x"',
+			"expect (a.work:busy) count 1",
+			"expect enabled [a.work:ok] [a.work:err]",
+			"fire [a.work:ok]",
+			'expect (a.out) == "x"',
+			'expect (b.ready) == "x"',
+			'fire [b.finish] i = "x"',
+			'expect (b.done) == "x"',
+			"expect quiescent",
+		].join("\n");
+		const files: Readonly<Record<string, string>> = {
+			"nets/a.pnet": subA,
+			"nets/b.pnet": subB,
+			"nets/main.pnet": main,
+			"plays/run.play": play,
+		};
+		expect(netPlayCommand(["plays/run.play"], (file) => files[file])).toStrictEqual({
+			stdout: "plays/run.play: passed (9 steps played)\n",
+			stderr: "",
+			exitCode: 0,
+		});
+	});
+
+	test("rejects injecting a guard-violating binding into a handler busy place with PL207", () => {
+		const guarded = lowered(
+			[
+				"colour Num = 0 | 1 | 2",
+				"place (in_n): Num",
+				"place (out_n): Num",
+				"(in_n) -x-> [div]",
+				"guard [div] `x != 0`",
+				"handler [div]",
+				"  variant ok: -`2 / x`-> (out_n)",
+			].join("\n"),
+		);
+		const { document } = parsePlay('inject (div:busy) <- {"x": 0}\nfire [div:ok]\n');
+		const report = runPlay(document, guarded);
+		expect(report.passed).toBe(false);
+		expect(report.diagnostics.map((d) => formatDiagnostic("f.play", d))).toStrictEqual([
+			'f.play:1:22: error[PL207]: token {"x": 0} is not in div binding, the colour set of place div:busy',
+		]);
+	});
+
+	test("counterexample plays split counts above 10,000 and round-trip 32-deep handler busy bindings", () => {
+		const bigNet = lowered("(p) -> [t] -> (q)\n");
+		const many = Array.from({ length: 10_001 }, () => null);
+		const bigLines = counterexamplePlay({
+			net: undefined,
+			path: [],
+			marking: { [placeId("p")]: many },
+			quiescent: false,
+			empty: [],
+		});
+		expect(bigLines).toStrictEqual(["expect (p) == 10000 * (), ()"]);
+		const parsedBig = parsePlay(`${bigLines.join("\n")}\n`);
+		expect(parsedBig.diagnostics).toStrictEqual([]);
+		expect(runPlay(parsedBig.document, { ...bigNet, initial: { [placeId("p")]: many } }).passed).toBe(true);
+
+		const exact = Array.from({ length: 10_000 }, () => null);
+		expect(
+			counterexamplePlay({
+				net: undefined,
+				path: [],
+				marking: { [placeId("p")]: exact },
+				quiescent: false,
+				empty: [],
+			}),
+		).toStrictEqual(["expect (p) == 10000 * ()"]);
+
+		const two = Array.from({ length: 10_002 }, () => null);
+		expect(
+			counterexamplePlay({
+				net: undefined,
+				path: [],
+				marking: { [placeId("p")]: two },
+				quiescent: false,
+				empty: [],
+			}),
+		).toStrictEqual(["expect (p) == 10000 * (), 2 * ()"]);
+
+		const deep = `${"[".repeat(32)}1${"]".repeat(32)}`;
+		const deepNet = lowered(
+			[
+				`colour Deep = ${deep}`,
+				"place (in_d): Deep",
+				"place (out_d): Deep",
+				"(in_d) -d-> [h]",
+				"handler [h]",
+				"  variant ok: -d-> (out_d)",
+				`marking initial (in_d) <- ${deep}`,
+			].join("\n"),
+		);
+		const deepToken = Array.from({ length: 32 }).reduce<Token>((inner) => [inner], 1);
+		const busyLines = counterexamplePlay({
+			net: undefined,
+			path: [
+				{ transition: transitionId("h"), binding: { d: deepToken } },
+				{ transition: transitionId("h:ok"), binding: { busy: { d: deepToken } } },
+			],
+			marking: { [placeId("out_d")]: [deepToken] },
+			quiescent: true,
+			empty: [placeId("in_d"), placeId("h:busy")],
+		});
+		const parsedDeep = parsePlay(`${busyLines.join("\n")}\n`);
+		expect(parsedDeep.diagnostics).toStrictEqual([]);
+		expect(runPlay(parsedDeep.document, deepNet).passed).toBe(true);
+
+		const midLines = counterexamplePlay({
+			net: undefined,
+			path: [{ transition: transitionId("h"), binding: { d: deepToken } }],
+			marking: { [placeId("h:busy")]: [{ d: deepToken }] },
+			quiescent: false,
+			empty: [],
+		});
+		const parsedMid = parsePlay(`${midLines.join("\n")}\n`);
+		expect(parsedMid.diagnostics).toStrictEqual([]);
+		expect(runPlay(parsedMid.document, deepNet).passed).toBe(true);
+
+		const deep31 = `${"[".repeat(31)}1${"]".repeat(31)}`;
+		const deepRecordNet = lowered(
+			[
+				`colour A = ${deep31}`,
+				"colour R = { v: A }",
+				"place (in_a): A",
+				"place (in_r): R",
+				"place (out_r): R",
+				'(in_a) -x-> [wrap] -`{"v": x}`-> (in_r)',
+				"(in_r) -r-> [h]",
+				"handler [h]",
+				"  variant ok: -r-> (out_r)",
+				`marking initial (in_a) <- ${deep31}`,
+			].join("\n"),
+		);
+		const deep31Token = Array.from({ length: 31 }).reduce<Token>((inner) => [inner], 1);
+		const recordLines = counterexamplePlay({
+			net: undefined,
+			path: [
+				{ transition: transitionId("wrap"), binding: { x: deep31Token } },
+				{ transition: transitionId("h"), binding: { r: { v: deep31Token } } },
+			],
+			marking: { [placeId("h:busy")]: [{ r: { v: deep31Token } }] },
+			quiescent: false,
+			empty: [],
+		});
+		const parsedRecord = parsePlay(`${recordLines.join("\n")}\n`);
+		expect(parsedRecord.diagnostics).toStrictEqual([]);
+		expect(runPlay(parsedRecord.document, deepRecordNet).passed).toBe(true);
+
+		const tooDeep = parsePlay(`expect (p) == ${"[".repeat(34)}1${"]".repeat(34)}\n`);
+		expect(tooDeep.diagnostics.map((d) => formatDiagnostic("f.play", d))).toStrictEqual([
+			"f.play:1:48: error[PT103]: expected a token that nests objects and arrays at most 33 deep, found `[`",
+		]);
 	});
 });
 
