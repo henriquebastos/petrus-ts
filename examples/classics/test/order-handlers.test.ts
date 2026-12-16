@@ -641,10 +641,10 @@ describe("Passo 0: declarative order-handlers net on @petrus/drivers", () => {
 		const pa305 = suggested.diagnostics.find(({ code }) => code === "PA305");
 		expect(pa305?.severity).toBe("note");
 		const details = pa305?.details.join("\n") ?? "";
-		expect(details).toContain("(triage:busy)");
-		expect(details).toContain("(human_review:busy)");
-		expect(details).toContain("(cool_down:busy)");
-		expect(details).toContain("(ship:busy)");
+		expect(details).toContain("[triage]");
+		expect(details).toContain("[human_review]");
+		expect(details).toContain("[cool_down]");
+		expect(details).toContain("[ship]");
 
 		const playOutput = netPlayCommand([orderHandlersPlayPath], (file) => readFileSync(file, "utf8"));
 		expect(playOutput.exitCode).toBe(0);

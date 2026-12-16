@@ -214,10 +214,13 @@ describe("composable analysis context and pipeline", () => {
 		expect(minimalSemiflowsAnalyzer.analyze(context)).toStrictEqual({
 			status: "proved",
 			semiflows: [
-				new Map([
-					[a.id, 2n],
-					[b.id, 1n],
-				]),
+				{
+					places: new Map([
+						[a.id, 2n],
+						[b.id, 1n],
+					]),
+					handlers: new Map(),
+				},
 			],
 		});
 
@@ -313,6 +316,7 @@ describe("composable analysis context and pipeline", () => {
 		expect(noDeadTransitionsAnalyzer.analyze(lazyCtx)).toStrictEqual({
 			status: "refuted",
 			transitions: [never.id],
+			variants: [],
 		});
 	});
 
@@ -350,6 +354,7 @@ describe("composable analysis context and pipeline", () => {
 		expect(noDeadTransitionsAnalyzer.analyze(suppliedCtx)).toStrictEqual({
 			status: "refuted",
 			transitions: [never.id],
+			variants: [],
 		});
 		const snappedSpace = suppliedCtx.stateSpace();
 		expect(snappedSpace.parents[1]).toBe(snappedSpace.successors[0]?.[0]);
@@ -405,10 +410,16 @@ describe("composable analysis context and pipeline", () => {
 		const [snappedTransition] = ctx.net.transitions;
 		expect(snappedPlace?.colourSet).toBe(oneColour);
 		expectJoinKeysPreserved(snappedTransition);
-		expect(boundednessAnalyzer.analyze(ctx)).toStrictEqual(
-			boundedness(exploreStateSpace(net, start, { maxStates: 4 })),
-		);
-		expect(boundednessAnalyzer.analyze(ctx).status).toBe("refuted");
+		const directBound = boundedness(exploreStateSpace(net, start, { maxStates: 4 }));
+		expect(directBound.status).toBe("refuted");
+		if (directBound.status === "refuted") {
+			expect(boundednessAnalyzer.analyze(ctx)).toStrictEqual({
+				status: "refuted",
+				target: { kind: "place", place: directBound.place },
+				prefix: directBound.prefix.map((element) => ({ kind: "fire", ...element })),
+				pump: directBound.pump.map((element) => ({ kind: "fire", ...element })),
+			});
+		}
 	});
 
 	test("explores the state space lazily and shares one exploration across multiple analyzers", () => {
@@ -438,6 +449,7 @@ describe("composable analysis context and pipeline", () => {
 		expect(bounded).toStrictEqual({
 			status: "proved",
 			bounds: { waiting: 2, mutex: 1, inside: 1, finished: 2 },
+			handlerBounds: {},
 		});
 		expect(deadlockFreedomAnalyzer.analyze(context)).toStrictEqual({ status: "proved" });
 		expect(noDeadTransitionsAnalyzer.analyze(context)).toStrictEqual({ status: "proved" });
@@ -463,7 +475,12 @@ describe("composable analysis context and pipeline", () => {
 
 		const deadNet: Net = { places: [unitPlace("p")], transitions: [] };
 		const deadCtx = createAnalysisContext({ net: deadNet, initial: {}, finals: [[ghost]] });
-		expect(deadlockFreedomAnalyzer.analyze(deadCtx)).toStrictEqual({ status: "refuted", path: [], marking: {} });
+		expect(deadlockFreedomAnalyzer.analyze(deadCtx)).toStrictEqual({
+			status: "refuted",
+			path: [],
+			marking: {},
+			inFlight: [],
+		});
 	});
 
 	test("checks place invariants structurally first and falls back to the state space with structural reason", () => {
@@ -583,7 +600,7 @@ describe("composable analysis context and pipeline", () => {
 		]);
 		expect(boundedResult).toStrictEqual({
 			id: "boundedness",
-			result: { status: "proved", bounds: { waiting: 2, mutex: 1, inside: 1, finished: 2 } },
+			result: { status: "proved", bounds: { waiting: 2, mutex: 1, inside: 1, finished: 2 }, handlerBounds: {} },
 		});
 		expect(deadlockResult).toStrictEqual({ id: "deadlock-freedom", result: { status: "proved" } });
 		expect(countResult).toStrictEqual({ id: "state-count", result: 8 });
@@ -633,24 +650,61 @@ function expectPipelineMatchesDirect(
 	invariant: { readonly weights: Readonly<Record<ReturnType<typeof placeId>, number>>; readonly constant: undefined },
 ): void {
 	const places = context.net.places.map(({ id }) => id);
-	expect(boundednessAnalyzer.analyze(context)).toStrictEqual(boundedness(space));
+	expectBoundedMatches(boundednessAnalyzer.analyze(context), boundedness(space));
 	expectDeadlockMatches(
 		deadlockFreedomAnalyzer.analyze(context),
 		deadlockFreedom(space, (marking) => isFinalMarking(context.finals, places, marking)),
 	);
-	expect(noDeadTransitionsAnalyzer.analyze(context)).toStrictEqual(noDeadTransitions(space));
-	expect(minimalSemiflowsAnalyzer.analyze(context)).toStrictEqual(minimalSemiflows(incidence, { maxRows: 1000 }));
+	expectDeadTransitionsMatches(noDeadTransitionsAnalyzer.analyze(context), noDeadTransitions(space));
+	expectSemiflowsMatches(minimalSemiflowsAnalyzer.analyze(context), minimalSemiflows(incidence, { maxRows: 1000 }));
 	expectInvariantMatches(context, space, incidence, invariant);
 }
 
+function expectBoundedMatches(
+	actual: ReturnType<typeof boundednessAnalyzer.analyze>,
+	expected: ReturnType<typeof boundedness>,
+): void {
+	expect(actual.status).toBe(expected.status);
+	if (actual.status === "proved" && expected.status === "proved") {
+		expect(actual.bounds).toStrictEqual(expected.bounds);
+		expect(actual.handlerBounds).toStrictEqual({});
+	} else if (actual.status === "refuted" && expected.status === "refuted") {
+		expect(actual.target).toStrictEqual({ kind: "place", place: expected.place });
+		expect(actual.prefix).toStrictEqual(expected.prefix.map((element) => ({ kind: "fire", ...element })));
+		expect(actual.pump).toStrictEqual(expected.pump.map((element) => ({ kind: "fire", ...element })));
+	}
+}
+
 function expectDeadlockMatches(
-	actual: ReturnType<typeof deadlockFreedom>,
+	actual: ReturnType<typeof deadlockFreedomAnalyzer.analyze>,
 	expected: ReturnType<typeof deadlockFreedom>,
 ): void {
 	expect(actual.status).toBe(expected.status);
 	if (actual.status === "refuted" && expected.status === "refuted") {
-		expect(actual.path).toStrictEqual(expected.path);
+		expect(actual.path).toStrictEqual(expected.path.map((element) => ({ kind: "fire", ...element })));
 		expect(Object.entries(actual.marking)).toStrictEqual(Object.entries(expected.marking));
+		expect(actual.inFlight).toStrictEqual([]);
+	}
+}
+
+function expectDeadTransitionsMatches(
+	actual: ReturnType<typeof noDeadTransitionsAnalyzer.analyze>,
+	expected: ReturnType<typeof noDeadTransitions>,
+): void {
+	expect(actual.status).toBe(expected.status);
+	if (actual.status === "refuted" && expected.status === "refuted") {
+		expect(actual.transitions).toStrictEqual(expected.transitions);
+		expect(actual.variants).toStrictEqual([]);
+	}
+}
+
+function expectSemiflowsMatches(
+	actual: ReturnType<typeof minimalSemiflowsAnalyzer.analyze>,
+	expected: ReturnType<typeof minimalSemiflows>,
+): void {
+	expect(actual.status).toBe(expected.status);
+	if (actual.status === "proved" && expected.status === "proved") {
+		expect(actual.semiflows).toStrictEqual(expected.semiflows.map((flow) => ({ places: flow, handlers: new Map() })));
 	}
 }
 
@@ -682,10 +736,16 @@ function expectStateSpaceInvariant(
 	}
 	expect(actual.status).toBe(direct.status);
 	if (actual.status === "refuted" && direct.status === "refuted") {
-		expect({ path: actual.path, sum: actual.sum, expected: actual.expected }).toStrictEqual({
-			path: direct.path,
+		expect({
+			path: actual.path,
+			sum: actual.sum,
+			expected: actual.expected,
+			inFlight: actual.inFlight,
+		}).toStrictEqual({
+			path: direct.path.map((element) => ({ kind: "fire", ...element })),
 			sum: direct.sum,
 			expected: direct.expected,
+			inFlight: [],
 		});
 	}
 }

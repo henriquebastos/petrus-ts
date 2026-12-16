@@ -1,7 +1,15 @@
 import type { Diagnostic, LoweredNet, Span } from "@petrus/net-text";
 import { tokenText } from "@petrus/net-text";
-import type { BindingElement, Marking, Net, Token } from "@petrus/petri-net";
-import { addTokens, enabledElements, fire, tokenKey, tokensAt } from "@petrus/petri-net";
+import type { Binding, BindingElement, Marking, Net, Token, TransitionId } from "@petrus/petri-net";
+import {
+	addTokens,
+	completeHandler,
+	enabledElements,
+	fire,
+	reserveHandler,
+	tokenKey,
+	tokensAt,
+} from "@petrus/petri-net";
 import type { PlayDocument } from "./document.ts";
 import type { ResolvedCondition, ResolvedStep } from "./resolve.ts";
 import { resolvePlay } from "./resolve.ts";
@@ -13,10 +21,13 @@ export type PlayReport = {
 	readonly diagnostics: readonly Diagnostic[];
 };
 
+type PlayActivation = { readonly transition: TransitionId; readonly binding: Binding };
+type PlayState = { readonly marking: Marking; readonly inFlight: readonly PlayActivation[] };
+
 /**
  * Plays the steps from the net's initial marking, in order, and stops at the first that fails: PL301 (the
- * transition is not enabled), PL302 (no enabled binding, or more than one, has the given values) or PL307 (a
- * condition does not hold). A play whose names or tokens are not in the net does not run; it gives those errors.
+ * transition is not enabled or handler has no in-flight activation), PL302 (no matching or ambiguous binding)
+ * or PL307 (a condition does not hold).
  */
 export function runPlay(document: PlayDocument, lowered: LoweredNet): PlayReport {
 	const { steps, problems } = resolvePlay(document, lowered);
@@ -27,30 +38,47 @@ export function runPlay(document: PlayDocument, lowered: LoweredNet): PlayReport
 			diagnostics: problems.toSorted((one, other) => one.span.start - other.span.start),
 		};
 	}
-	let marking = lowered.initial;
+	let state: PlayState = { marking: lowered.initial, inFlight: [] };
 	for (const [index, step] of steps.entries()) {
-		const next = play(lowered.analysisNet, marking, step);
+		const next = play(lowered.net, state, step);
 		if (!next.ok) {
 			return { passed: false, played: index, diagnostics: [next.error] };
 		}
-		marking = next.value;
+		state = next.value;
 	}
 	return { passed: true, played: steps.length, diagnostics: [] };
 }
 
-type Played = { readonly ok: true; readonly value: Marking } | { readonly ok: false; readonly error: Diagnostic };
+type Played = { readonly ok: true; readonly value: PlayState } | { readonly ok: false; readonly error: Diagnostic };
 
-function play(net: Net, marking: Marking, step: ResolvedStep): Played {
+function play(net: Net, state: PlayState, step: ResolvedStep): Played {
+	if (step.kind === "inject") {
+		return { ok: true, value: { ...state, marking: addTokens(state.marking, step.place, step.tokens) } };
+	}
+	if (step.kind === "expect") {
+		return expectStep(net, state, step);
+	}
+	return playTransitionStep(net, state, step);
+}
+
+function playTransitionStep(
+	net: Net,
+	state: PlayState,
+	step: Extract<ResolvedStep, { kind: "fire" | "reserve" | "complete" }>,
+): Played {
 	switch (step.kind) {
 		case "fire":
-			return fireStep(net, marking, step);
-		case "inject":
-			return { ok: true, value: addTokens(marking, step.place, step.tokens) };
-		case "expect": {
-			const failure = conditionFailure(net, marking, step.condition);
-			return failure === undefined ? { ok: true, value: marking } : { ok: false, error: failed(failure, step.span) };
-		}
+			return fireStep(net, state, step);
+		case "reserve":
+			return reserveStep(net, state, step);
+		case "complete":
+			return completeStep(state, step);
 	}
+}
+
+function expectStep(net: Net, state: PlayState, step: Extract<ResolvedStep, { kind: "expect" }>): Played {
+	const failure = conditionFailure(net, state, step.condition);
+	return failure === undefined ? { ok: true, value: state } : { ok: false, error: failed(failure, step.span) };
 }
 
 type Failure = { readonly code: string; readonly message: string; readonly details: readonly string[] };
@@ -59,20 +87,97 @@ function failed({ code, message, details }: Failure, span: Span): Diagnostic {
 	return { code, severity: "error", message, span, details };
 }
 
-function fireStep(net: Net, marking: Marking, step: Extract<ResolvedStep, { kind: "fire" }>): Played {
-	const enabled = enabledElements(net, marking);
-	const own = enabled.filter(({ transition }) => transition === step.transition.id);
-	const matching = own.filter(({ binding }) => matches(binding, step.binding));
-	const [only] = matching;
-	if (only === undefined || matching.length > 1) {
-		return { ok: false, error: failed(fireFailure(step, enabled, own, matching.length), step.span) };
+function fireStep(net: Net, state: PlayState, step: Extract<ResolvedStep, { kind: "fire" }>): Played {
+	const selected = selectEnabled(net, state.marking, step.transition.id, step.binding);
+	if (!selected.ok) {
+		return { ok: false, error: failed(selected.error, step.span) };
 	}
-	const fired = fire(step.transition, only.binding, marking);
+	const fired = fire(step.transition, selected.value.binding, state.marking);
 	if (!fired.ok) {
 		// Stryker disable next-line StringLiteral: enabledElements gave this binding element, so no test reaches this line.
-		throw new Error(`enabledElements gave ${elementText(only)}, but it does not fire`);
+		throw new Error(`enabledElements gave ${elementText(selected.value)}, but it does not fire`);
 	}
-	return fired;
+	return { ok: true, value: { ...state, marking: fired.value } };
+}
+
+function reserveStep(net: Net, state: PlayState, step: Extract<ResolvedStep, { kind: "reserve" }>): Played {
+	const selected = selectEnabled(net, state.marking, step.handler.id, step.binding);
+	if (!selected.ok) {
+		return { ok: false, error: failed(selected.error, step.span) };
+	}
+	const reserved = reserveHandler(step.handler, selected.value.binding, state.marking);
+	if (!reserved.ok) {
+		// Stryker disable next-line StringLiteral: enabledElements gave this handler binding, so no test reaches this line.
+		throw new Error(`enabledElements gave ${elementText(selected.value)}, but it does not reserve`);
+	}
+	return {
+		ok: true,
+		value: {
+			marking: reserved.value,
+			inFlight: [...state.inFlight, { transition: step.handler.id, binding: selected.value.binding }],
+		},
+	};
+}
+
+function selectEnabled(
+	net: Net,
+	marking: Marking,
+	transitionId: TransitionId,
+	binding: Binding,
+): { readonly ok: true; readonly value: BindingElement } | { readonly ok: false; readonly error: Failure } {
+	const enabled = enabledElements(net, marking);
+	const own = enabled.filter(({ transition }) => transition === transitionId);
+	const matching = own.filter((element) => matches(element.binding, binding));
+	const [only] = matching;
+	if (only === undefined || matching.length > 1) {
+		return { ok: false, error: fireFailure(transitionId, binding, enabled, own, matching.length) };
+	}
+	return { ok: true, value: only };
+}
+
+function completeStep(state: PlayState, step: Extract<ResolvedStep, { kind: "complete" }>): Played {
+	const own = state.inFlight
+		.map((activation, index) => ({ activation, index }))
+		.filter(({ activation }) => activation.transition === step.handler.id);
+	const matching = own.filter(({ activation }) => matches(activation.binding, step.binding));
+	const distinctCount = new Set(matching.map(({ activation }) => tokenKey(activation.binding))).size;
+	const [only] = matching;
+	if (only === undefined || distinctCount > 1) {
+		return { ok: false, error: failed(completeFailure(step, own, distinctCount), step.span) };
+	}
+	const completed = completeHandler(
+		step.handler,
+		only.activation.binding,
+		{ variant: step.variant, value: step.value },
+		state.marking,
+	);
+	if (!completed.ok) {
+		// Stryker disable next-line StringLiteral: resolvePlay checked variant and value, and reserve checked binding.
+		throw new Error(`in-flight activation of ${step.handler.id} did not complete`);
+	}
+	const inFlight = state.inFlight.filter((_, index) => index !== only.index);
+	return { ok: true, value: { marking: completed.value, inFlight } };
+}
+
+function completeFailure(
+	step: Extract<ResolvedStep, { kind: "complete" }>,
+	own: readonly { readonly activation: PlayActivation }[],
+	matching: number,
+): Failure {
+	const name = step.handler.id;
+	if (own.length === 0) {
+		return { code: "PL301", message: `handler ${name} has no in-flight activation to complete`, details: [] };
+	}
+	const given = elementText({ transition: name, binding: step.binding });
+	const message =
+		matching === 0
+			? `no in-flight activation of ${given} matches`
+			: `${String(matching)} in-flight activations of ${given} match; give the value of more variables`;
+	return {
+		code: "PL302",
+		message,
+		details: ["in-flight activations:", ...own.map(({ activation }) => `  ${elementText(activation)}`)],
+	};
 }
 
 function matches(binding: Readonly<Record<string, Token>>, given: Readonly<Record<string, Token>>): boolean {
@@ -83,16 +188,16 @@ function matches(binding: Readonly<Record<string, Token>>, given: Readonly<Recor
 }
 
 function fireFailure(
-	step: Extract<ResolvedStep, { kind: "fire" }>,
+	name: TransitionId,
+	binding: Binding,
 	enabled: readonly BindingElement[],
 	own: readonly BindingElement[],
 	matching: number,
 ): Failure {
-	const name = step.transition.id;
 	if (own.length === 0) {
 		return { code: "PL301", message: `transition ${name} is not enabled`, details: enabledNow(enabled) };
 	}
-	const given = elementText({ transition: name, binding: step.binding });
+	const given = elementText({ transition: name, binding });
 	const message =
 		matching === 0
 			? `no enabled binding of ${given} matches`
@@ -110,22 +215,32 @@ function enabledNow(enabled: readonly BindingElement[]): readonly string[] {
 		: ["enabled now:", ...enabled.map((element) => `  ${elementText(element)}`)];
 }
 
-/** `[t] x = "a", y = 1`, the text of a binding element in a `fire` step. */
+/** `[t] x = "a", y = 1`, the text of a binding element in a `fire` or `reserve` step. */
 export function elementText({ transition, binding }: BindingElement): string {
 	const values = Object.entries(binding).map(([name, token]) => `${name} = ${tokenText(token)}`);
 	return [`[${transition}]`, values.join(", ")].join(" ").trimEnd();
 }
 
-function conditionFailure(net: Net, marking: Marking, condition: ResolvedCondition): Failure | undefined {
-	return isPlaceCondition(condition)
-		? placeFailure(marking, condition)
-		: enablingFailure(enabledElements(net, marking), condition);
+function conditionFailure(net: Net, state: PlayState, condition: ResolvedCondition): Failure | undefined {
+	if (isPlaceCondition(condition)) {
+		return placeFailure(state.marking, condition);
+	}
+	if (isHandlerCondition(condition)) {
+		return handlerFailure(state.inFlight, condition);
+	}
+	return enablingFailure(enabledElements(net, state.marking), state.inFlight, condition);
 }
 
 function isPlaceCondition(
 	condition: ResolvedCondition,
 ): condition is Extract<ResolvedCondition, { kind: "holds" | "empty" | "count" }> {
 	return condition.kind === "holds" || condition.kind === "empty" || condition.kind === "count";
+}
+
+function isHandlerCondition(
+	condition: ResolvedCondition,
+): condition is Extract<ResolvedCondition, { kind: "in-flight-empty" | "in-flight-count" }> {
+	return condition.kind === "in-flight-empty" || condition.kind === "in-flight-count";
 }
 
 function placeFailure(
@@ -145,6 +260,23 @@ function placeFailure(
 			};
 }
 
+function handlerFailure(
+	inFlight: readonly PlayActivation[],
+	condition: Extract<ResolvedCondition, { kind: "in-flight-empty" | "in-flight-count" }>,
+): Failure | undefined {
+	const actual = inFlight.filter(({ transition }) => transition === condition.handler).length;
+	const expected = condition.kind === "in-flight-count" ? condition.count : 0;
+	if (actual === expected) {
+		return undefined;
+	}
+	const claim = condition.kind === "in-flight-count" ? `${String(expected)} in-flight` : "no in-flight";
+	return {
+		code: "PL307",
+		message: `expected [${condition.handler}] to have ${claim}, but it has ${String(actual)}`,
+		details: [],
+	};
+}
+
 function sameMultiset(one: readonly Token[], other: readonly Token[]): boolean {
 	const keys = (tokens: readonly Token[]): string => JSON.stringify(tokens.map(tokenKey).toSorted());
 	return keys(one) === keys(other);
@@ -156,25 +288,39 @@ function tokensText(tokens: readonly Token[]): string {
 
 function enablingFailure(
 	enabled: readonly BindingElement[],
+	inFlight: readonly PlayActivation[],
 	condition: Extract<ResolvedCondition, { kind: "enabled" | "not enabled" | "quiescent" }>,
 ): Failure | undefined {
 	const on = new Set(enabled.map(({ transition }) => transition));
 	const wanted = condition.kind === "enabled";
-	const listed = condition.kind === "quiescent" ? [...on] : condition.transitions.map(({ id }) => id);
+	const listed = condition.kind === "quiescent" ? [...on] : condition.transitions;
 	const wrong = listed.filter((id) => on.has(id) !== wanted);
-	return wrong.length === 0
-		? undefined
-		: {
-				code: "PL307",
-				message: `expected ${claimText(condition)}; ${wanted ? "not enabled" : "enabled"}: ${namesText(wrong)}`,
-				details: enabledNow(enabled),
-			};
+	if (wrong.length > 0) {
+		return {
+			code: "PL307",
+			message: `expected ${claimText(condition)}; ${wanted ? "not enabled" : "enabled"}: ${namesText(wrong)}`,
+			details: enabledNow(enabled),
+		};
+	}
+	return condition.kind === "quiescent" ? quiescentInFlightFailure(inFlight) : undefined;
+}
+
+function quiescentInFlightFailure(inFlight: readonly PlayActivation[]): Failure | undefined {
+	if (inFlight.length === 0) {
+		return undefined;
+	}
+	const names = namesText([...new Set(inFlight.map(({ transition }) => transition))]);
+	return {
+		code: "PL307",
+		message: `expected no transition to be enabled and no handler in flight; in flight: ${names}`,
+		details: [],
+	};
 }
 
 function claimText(condition: Extract<ResolvedCondition, { kind: "enabled" | "not enabled" | "quiescent" }>): string {
 	return condition.kind === "quiescent"
 		? "no transition to be enabled"
-		: `${namesText(condition.transitions.map(({ id }) => id))} ${condition.kind === "enabled" ? "to be enabled" : "not to be enabled"}`;
+		: `${namesText(condition.transitions)} ${condition.kind === "enabled" ? "to be enabled" : "not to be enabled"}`;
 }
 
 function namesText(names: readonly string[]): string {

@@ -268,6 +268,6 @@ export function withReason(message: string, reason: string | undefined): string 
 	return reason === undefined ? message : `${message}: ${reason}`;
 }
 
-export function isObject(token: Token): token is Readonly<Record<string, Token>> {
+function isObject(token: Token): token is Readonly<Record<string, Token>> {
 	return typeof token === "object" && token !== null && !Array.isArray(token);
 }

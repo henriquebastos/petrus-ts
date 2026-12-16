@@ -43,4 +43,4 @@ handler [ship]
 
 marking initial (received) <- {"id": 1, "amount": 50}, {"id": 2, "amount": 500}
 final (shipped), (rejected), (shipped) + (rejected)
-invariant "each order in one stage" (received) + (in_review) + (triage:busy) + (needs_human) + (human_review:busy) + (cooling) + (cool_down:busy) + (approved) + (ship:busy) + (shipped) + (rejected) = 2
+invariant "each order in one stage" (received) + (in_review) + [triage] + (needs_human) + [human_review] + (cooling) + [cool_down] + (approved) + [ship] + (shipped) + (rejected) = 2

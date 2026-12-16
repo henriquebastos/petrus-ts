@@ -23,9 +23,9 @@ const budgets: Readonly<Record<string, Budget>> = {
 		forbid: [/^node:/, /node_modules\//, /^packages\/(?!petri-net\/)/],
 	},
 	// The petri-net root, the state space and one module for each of the four checks.
-	// The structural invariant and Farkas' semiflows add two; the composable analysis pipeline adds one.
+	// The structural invariant and Farkas' semiflows add two; the composable analysis pipeline adds one; boundary.ts adds one.
 	"packages/net-analysis/src/index.ts": {
-		maxFiles: 25,
+		maxFiles: 26,
 		forbid: [/^node:/, /node_modules\//, /^packages\/(?!(petri-net|net-analysis)\/)/],
 	},
 	// The petri-net root, and the lexer, parser, document, lowering, printer, reader and diagnostics.
@@ -43,7 +43,7 @@ const budgets: Readonly<Record<string, Budget>> = {
 	},
 	// The roots of petri-net, net-analysis, net-text and net-play, the check, rules, command and counterexample lines.
 	"packages/net-check/src/index.ts": {
-		maxFiles: 50,
+		maxFiles: 51,
 		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-analysis|net-text|net-play|net-check)\/)/],
 	},
 	// Native coordination replaces operation-run; execution and the pure adapter add two value modules.
@@ -76,13 +76,13 @@ const budgets: Readonly<Record<string, Budget>> = {
 	// Chord Unix socket Link framing (`socket-link.ts`), and external subcommand dispatch (`cli-dispatch.ts`).
 	// Never pulls browser React UI or ELK layout.
 	"packages/host/src/index.ts": {
-		maxFiles: 108,
+		maxFiles: 109,
 		forbid: [/^packages\/(net-layout|net-viewer-react)\//],
 	},
 	// Antigravity plugin bundle, AgentPort, thin MCP server, Stop hook, sidecar server, and local fallback host.
 	// Kept pure `.ts` so Node 26 can import `@petrus/antigravity` directly without loading browser `.tsx` modules.
 	"packages/antigravity/src/index.ts": {
-		maxFiles: 131,
+		maxFiles: 132,
 		forbid: [/^examples\//, /^packages\/(net-layout|net-viewer-react)\//],
 	},
 };

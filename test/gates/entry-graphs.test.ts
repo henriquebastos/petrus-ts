@@ -25,10 +25,10 @@ test("an `export *` of a node:sqlite module in the petri-net root breaks the pet
 	const run = await runScript(script, [], root);
 	expect(run.exitCode).toBe(1);
 	expect(run.stderr).toContain("packages/petri-net/src/index.ts reaches 17 files, budget 16");
-	expect(run.stderr).toContain("packages/net-analysis/src/index.ts reaches 26 files, budget 25");
+	expect(run.stderr).toContain("packages/net-analysis/src/index.ts reaches 27 files, budget 26");
 	expect(run.stderr).toContain("packages/net-text/src/index.ts reaches 31 files, budget 30");
 	expect(run.stderr).toContain("packages/net-play/src/index.ts reaches 37 files, budget 36");
-	expect(run.stderr).toContain("packages/net-check/src/index.ts reaches 51 files, budget 50");
+	expect(run.stderr).toContain("packages/net-check/src/index.ts reaches 52 files, budget 51");
 	expect(run.stderr).toContain("packages/runtime/src/index.ts reaches 32 files, budget 31");
 	expect(run.stderr).toContain("packages/drivers/src/index.ts reaches 44 files, budget 43");
 	expect(run.stderr).toContain("packages/petri-net/src/index.ts must not reach /^node:/:\n    node:sqlite");

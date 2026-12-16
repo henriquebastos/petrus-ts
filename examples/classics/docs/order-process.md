@@ -77,9 +77,9 @@ with declarative `handler [...]` transitions bound through `@petrus/drivers` (`b
 What the Passo 0 tests prove:
 
 - `net-check` emits PA301–PA304 on `nets/order-handlers.pnet` (boundedness, proper completion, zero dead transitions,
-  and structural token-count conservation across all authored and handler `*:busy` places, with zero undeclared
-  minimal P-semiflows), emits PA305 semiflow discovery naming all four `*:busy` places when the declared `invariant`
-  line is removed, and `net-play` replays `nets/order-handlers.play`.
+  and structural token-count conservation across all authored places and `[handler]` activations, with zero undeclared
+  minimal P-semiflows), emits PA305 semiflow discovery naming all four `[handler]` counters when the declared
+  `invariant` line is removed, and `net-play` replays `nets/order-handlers.play`.
   Test: `test/order-handlers.test.ts` "proves nets/order-handlers.pnet (PA301-PA305) and plays nets/order-handlers.play".
 - Durable execution survives process reopens while sleeping on `agent`, `human`, and `delay`, keeps `PendingOpsDoc`
   accurate with zero ghost ops after settlement, stores shell output in `ArtifactDoc`, matches `@petrus/runtime-replay`,

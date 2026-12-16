@@ -30,8 +30,8 @@ export type ChainNode = { readonly kind: "place" | "transition"; readonly name: 
 /** An arc of a chain, from one node to the next. An empty inscription, `->`, carries one `()`. */
 export type ChainArc = { readonly inscription: readonly Term[]; readonly span: Span };
 
-/** A place and a weight in a sum: `2 (p)`, or `- (p)` for the weight -1. */
-export type WeightedPlace = { readonly weight: number; readonly place: Name };
+/** A place `(p)` or handler `[h]` and a weight in a sum: `2 (p)`, `[work]`, or `- (p)` for weight -1. */
+export type WeightedTerm = { readonly kind: "place" | "handler"; readonly weight: number; readonly name: Name };
 
 /** A field of a record colour set: its name and the colour set of its values. */
 export type RecordField = { readonly name: Name; readonly colour: Name };
@@ -63,7 +63,7 @@ export type Statement =
 	| {
 			readonly kind: "invariant";
 			readonly name: string;
-			readonly sum: readonly WeightedPlace[];
+			readonly sum: readonly WeightedTerm[];
 			readonly constant: number;
 			readonly span: Span;
 	  };

@@ -97,8 +97,8 @@ broken invariant and PA305 a suggested one.
 
 ## 3 Play it: petrus_play
 
-Write one short \`.play\` per behaviour (\`fire [t] x = ...\`, \`fire [t:ok]\`, \`expect (p) == ...\`,
-\`expect quiescent\`) and run it with petrus_play. Cover each variant of each handler.
+Write one short \`.play\` per behaviour (\`fire [t] x = ...\`, \`reserve [h] x = ...\`, \`complete [h] ok x = ...\`,
+\`expect (p) == ...\`, \`expect quiescent\`) and run it with petrus_play. Cover each variant of each handler.
 
 ## 4 Deploy it: petrus_deploy
 

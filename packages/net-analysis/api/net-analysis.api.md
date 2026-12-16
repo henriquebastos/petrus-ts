@@ -4,19 +4,21 @@
 
 ```ts
 
+import type { Binding } from '@petrus/petri-net';
 import type { BindingElement } from '@petrus/petri-net';
 import type { Marking } from '@petrus/petri-net';
 import type { Net } from '@petrus/petri-net';
 import type { PlaceId } from '@petrus/petri-net';
+import type { Token } from '@petrus/petri-net';
 import type { TransitionId } from '@petrus/petri-net';
 
 // @public
 export type AnalysisContext = {
     readonly net: Net;
     readonly initial: Marking;
-    readonly incidence: Incidence | undefined;
+    readonly incidence: BoundaryIncidence | undefined;
     readonly finals: readonly (readonly PlaceId[])[] | undefined;
-    readonly invariants: readonly PlaceInvariant[];
+    readonly invariants: readonly BoundaryInvariant[];
     readonly maxStates: number;
     readonly maxSemiflowRows: number;
     readonly stateSpace: () => StateSpace;
@@ -26,9 +28,9 @@ export type AnalysisContext = {
 export type AnalysisInput = {
     readonly net: Net;
     readonly initial: Marking;
-    readonly incidence?: Incidence | undefined;
+    readonly incidence?: BoundaryIncidence | undefined;
     readonly finals?: readonly (readonly PlaceId[])[] | undefined;
-    readonly invariants?: readonly PlaceInvariant[] | undefined;
+    readonly invariants?: readonly BoundaryInvariant[] | undefined;
     readonly stateSpace?: StateSpace | undefined;
     readonly maxStates?: number | undefined;
     readonly maxSemiflowRows?: number | undefined;
@@ -49,6 +51,91 @@ export type AnalyzerOutputs<TAnalyzers extends readonly NetAnalyzer[]> = {
 };
 
 // @public
+export type BoundaryBounded = {
+    readonly status: "proved";
+    readonly bounds: Readonly<Record<PlaceId, number>>;
+    readonly handlerBounds: Readonly<Record<TransitionId, number>>;
+};
+
+// @public
+export type BoundaryDeadlock = {
+    readonly status: "refuted";
+    readonly path: readonly BoundaryStep[];
+    readonly marking: Marking;
+    readonly inFlight: readonly HandlerActivation[];
+};
+
+// @public
+export type BoundaryDeadTransitions = {
+    readonly status: "refuted";
+    readonly transitions: readonly TransitionId[];
+    readonly variants: readonly DeadVariant[];
+};
+
+// @public
+export type BoundaryIncidence = Incidence & {
+    readonly handlerChanges?: ReadonlyMap<TransitionId, HandlerIncidence> | undefined;
+};
+
+// @public
+export type BoundaryInvariant = PlaceInvariant & {
+    readonly handlerWeights?: Readonly<Record<TransitionId, number>> | undefined;
+};
+
+// @public
+export type BoundaryInvariantBroken = {
+    readonly status: "refuted";
+    readonly path: readonly BoundaryStep[];
+    readonly marking: Marking;
+    readonly inFlight: readonly HandlerActivation[];
+    readonly sum: bigint;
+    readonly expected: bigint;
+};
+
+// @public
+export type BoundarySemiflow = {
+    readonly places: ReadonlyMap<PlaceId, bigint>;
+    readonly handlers: ReadonlyMap<TransitionId, bigint>;
+};
+
+// @public
+export type BoundarySemiflows = {
+    readonly status: "proved";
+    readonly semiflows: readonly BoundarySemiflow[];
+};
+
+// @public
+export type BoundaryStep = {
+    readonly kind: "fire";
+    readonly transition: TransitionId;
+    readonly binding: Binding;
+} | {
+    readonly kind: "reserve";
+    readonly transition: TransitionId;
+    readonly binding: Binding;
+} | {
+    readonly kind: "complete";
+    readonly transition: TransitionId;
+    readonly binding: Binding;
+    readonly variant: string;
+    readonly value: Token;
+};
+
+// @public
+export type BoundaryUnbounded = {
+    readonly status: "refuted";
+    readonly target: {
+        readonly kind: "place";
+        readonly place: PlaceId;
+    } | {
+        readonly kind: "handler";
+        readonly handler: TransitionId;
+    };
+    readonly prefix: readonly BoundaryStep[];
+    readonly pump: readonly BoundaryStep[];
+};
+
+// @public
 export type Bounded = {
     readonly status: "proved";
     readonly bounds: Readonly<Record<PlaceId, number>>;
@@ -58,13 +145,13 @@ export type Bounded = {
 export function boundedness(space: StateSpace): Bounded | Unbounded | Unknown;
 
 // @public
-export const boundednessAnalyzer: NetAnalyzer<Bounded | Unbounded | Unknown, "boundedness">;
+export const boundednessAnalyzer: NetAnalyzer<BoundaryBounded | BoundaryUnbounded | Unknown, "boundedness">;
 
 // @public
-export type BuiltInVerdict = Bounded | Unbounded | NoDeadlock | Deadlock | NoDeadTransition | DeadTransitions | Semiflows | Unknown | readonly InvariantVerdict[];
+export type BuiltInVerdict = BoundaryBounded | BoundaryUnbounded | NoDeadlock | BoundaryDeadlock | NoDeadTransition | BoundaryDeadTransitions | BoundarySemiflows | Unknown | readonly InvariantVerdict[];
 
 // @public
-export function checkPlaceInvariant(context: AnalysisContext, invariant: PlaceInvariant): InvariantVerdict;
+export function checkPlaceInvariant(context: AnalysisContext, invariant: BoundaryInvariant): InvariantVerdict;
 
 // @public
 export function createAnalysisContext(input: AnalysisInput): AnalysisContext;
@@ -80,12 +167,18 @@ export type Deadlock = {
 export function deadlockFreedom(space: StateSpace, isFinal: (marking: Marking) => boolean): NoDeadlock | Deadlock | Unknown;
 
 // @public
-export const deadlockFreedomAnalyzer: NetAnalyzer<NoDeadlock | Deadlock | Unknown, "deadlock-freedom">;
+export const deadlockFreedomAnalyzer: NetAnalyzer<NoDeadlock | BoundaryDeadlock | Unknown, "deadlock-freedom">;
 
 // @public
 export type DeadTransitions = {
     readonly status: "refuted";
     readonly transitions: readonly TransitionId[];
+};
+
+// @public
+export type DeadVariant = {
+    readonly handler: TransitionId;
+    readonly variant: string;
 };
 
 // @public
@@ -106,6 +199,18 @@ export type Edge = {
 
 // @public
 export function exploreStateSpace(net: Net, initial: Marking, limits: StateSpaceLimits): StateSpace;
+
+// @public
+export type HandlerActivation = {
+    readonly transition: TransitionId;
+    readonly binding: Binding;
+};
+
+// @public
+export type HandlerIncidence = {
+    readonly inputs: ReadonlyMap<PlaceId, number>;
+    readonly variants: ReadonlyMap<string, ReadonlyMap<PlaceId, number>>;
+};
 
 // @public
 export type Incidence = {
@@ -142,7 +247,7 @@ export type InvariantUnknown = Unknown & {
 };
 
 // @public
-export type InvariantVerdict = InvariantProved | InvariantBroken | InvariantUnknown;
+export type InvariantVerdict = InvariantProved | BoundaryInvariantBroken | InvariantUnknown;
 
 // @public
 export function isFinalMarking(finals: readonly (readonly PlaceId[])[] | undefined, places: readonly PlaceId[], marking: Marking): boolean;
@@ -151,7 +256,7 @@ export function isFinalMarking(finals: readonly (readonly PlaceId[])[] | undefin
 export function minimalSemiflows(incidence: Incidence, limits: SemiflowLimits): Semiflows | Unknown;
 
 // @public
-export const minimalSemiflowsAnalyzer: NetAnalyzer<Semiflows | Unknown, "minimal-semiflows">;
+export const minimalSemiflowsAnalyzer: NetAnalyzer<BoundarySemiflows | Unknown, "minimal-semiflows">;
 
 // @public
 export type NetAnalyzer<TResult = unknown, TId extends string = string> = {
@@ -173,7 +278,7 @@ export type NoDeadTransition = {
 export function noDeadTransitions(space: StateSpace): NoDeadTransition | DeadTransitions | Unknown;
 
 // @public
-export const noDeadTransitionsAnalyzer: NetAnalyzer<NoDeadTransition | DeadTransitions | Unknown, "no-dead-transitions">;
+export const noDeadTransitionsAnalyzer: NetAnalyzer<NoDeadTransition | BoundaryDeadTransitions | Unknown, "no-dead-transitions">;
 
 // @public
 export type PlaceInvariant = {

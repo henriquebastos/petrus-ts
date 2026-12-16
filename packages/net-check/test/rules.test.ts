@@ -216,7 +216,7 @@ describe("composable check rules", () => {
 		const exactMaxWeightContext: CheckContext = {
 			lowered: base.value,
 			analysis: createAnalysisContext({
-				net: base.value.analysisNet,
+				net: base.value.net,
 				initial: {},
 				incidence: {
 					places: [a, b],
@@ -297,7 +297,7 @@ describe("composable check rules", () => {
 		expectSnappedCheckContext(read.value, firstInvariant);
 	});
 
-	test("keeps handler lowered.net distinct from analysisNet and preserves record ColourSet identity for whyNotIn", () => {
+	test("preserves record ColourSet identity on handler nets for whyNotIn", () => {
 		const recordHandler = [
 			"colour Id = 1 | 2",
 			"colour Item = { id: Id }",
@@ -313,8 +313,7 @@ describe("composable check rules", () => {
 			throw new Error("expected recordHandler to read");
 		}
 		const recordCtx = createCheckContext(parsedRecord.value, { maxStates: 100 });
-		expect(recordCtx.lowered.net).not.toBe(recordCtx.lowered.analysisNet);
-		const inboxPlace = recordCtx.lowered.analysisNet.places.find(({ id }) => id === placeId("inbox"));
+		const inboxPlace = recordCtx.lowered.net.places.find(({ id }) => id === placeId("inbox"));
 		expect(inboxPlace).toBeDefined();
 		if (inboxPlace !== undefined) {
 			expect(recordCtx.lowered.whyNotIn(inboxPlace.colourSet, { id: 99 })).toContain("id");
@@ -338,22 +337,22 @@ handler [work]
 marking initial (waiting) <- "p1"
 marking initial (mutex) <- "lock"
 final (done) + (mutex), (failed) + (mutex)
-invariant "one holder" (mutex) + (work:busy) = 1
+invariant "one holder" (mutex) + [work] = 1
 `;
 
-	test("proves PA301-PA305 on analysisNet for a standalone handler net with 2PL invariant", () => {
+	test("proves PA301-PA305 for a standalone handler net with [h] invariant", () => {
 		const report = checkNet(handlerLock, { maxStates: 1000 });
 		expect(report.passed).toBe(true);
 		const lines = formatReport("h.pnet", report).trimEnd().split("\n");
 		expect(lines).toContain("h.pnet:1:1: note[PA301]: the net is bounded (proved on the state space)");
-		expect(lines).toContain("  (work:busy) holds at most 1");
+		expect(lines).toContain("  [work] holds at most 1");
 		expect(lines).toContain("h.pnet:1:1: note[PA303]: every transition can occur (proved on the state space)");
 		expect(lines).toContain(
 			'h.pnet:16:1: note[PA304]: invariant "one holder" holds in every reachable marking (proved structurally: each transition keeps the sum)',
 		);
 	});
 
-	test("points dead handler, dead variant and unbounded busy place findings at handler and variant spans", () => {
+	test("points dead handler, dead variant and unbounded handler findings at handler and variant spans", () => {
 		const deadHandler = [
 			"net dead_handler",
 			"(idle) -> [run] -> (done)",
@@ -370,8 +369,8 @@ invariant "one holder" (mutex) + (work:busy) = 1
 			.filter((line) => line.includes("PA303"));
 		expect(deadLines).toStrictEqual([
 			"dead.pnet:4:1: error[PA303]: transition unused is dead: no reachable marking enables it",
-			"dead.pnet:5:3: error[PA303]: transition unused:ok is dead: no reachable marking enables it",
-			"dead.pnet:6:3: error[PA303]: transition unused:err is dead: no reachable marking enables it",
+			"dead.pnet:5:3: error[PA303]: variant ok of handler unused is dead: no reachable marking completes it",
+			"dead.pnet:6:3: error[PA303]: variant err of handler unused is dead: no reachable marking completes it",
 		]);
 
 		const unboundedBusy = ["net pump_handler", "handler [work]", "  variant ok: -> (done)"].join("\n");
@@ -380,8 +379,22 @@ invariant "one holder" (mutex) + (work:busy) = 1
 			.split("\n")
 			.filter((line) => line.includes("PA301"));
 		expect(unboundedLines).toStrictEqual([
-			"pump.pnet:2:1: error[PA301]: place work:busy is unbounded: a sequence of firings adds tokens to it and can repeat forever",
+			"pump.pnet:2:1: error[PA301]: handler work is unbounded: a sequence of firings adds in-flight activations to it and can repeat forever",
 		]);
+	});
+
+	test("PA305 distinguishes same-name place (work) and handler [work] without PT201 name collision", () => {
+		const sameName = [
+			"net same_name",
+			"(work) -> [work]",
+			"handler [work]",
+			"  variant ok: -> (work)",
+			"marking initial (work) <- ()",
+		].join("\n");
+		const report = checkNet(sameName, { maxStates: 50, rules: [minimalSemiflowsRule] });
+		const suggested = report.diagnostics.flatMap(({ details }) => details);
+		expect(suggested).toStrictEqual(['invariant "work + [work]" (work) + [work] = 1']);
+		expect(readNet(`${sameName}\n${suggested.join("\n")}\n`).ok).toBe(true);
 	});
 
 	test("checks composed nets via use/fuse and reports sub-module file paths and fuse spans", () => {
@@ -408,7 +421,7 @@ invariant "one holder" (mutex) + (work:busy) = 1
 					'use b = "./sub-b.pnet"',
 					"fuse a.out = b.ready",
 					"final (b.done)",
-					'invariant "conservation" (a.start) + (a.work:busy) + (a.out) + (b.done) = 1',
+					'invariant "conservation" (a.start) + [a.work] + (a.out) + (b.done) = 1',
 				].join("\n"),
 			],
 		]);
@@ -462,7 +475,13 @@ function expectSnappedCheckContext(lowered: LoweredNet, firstInvariant: Declared
 	const mutableWeights = { ...firstInvariant.weights };
 	const mutableSpan = { ...firstInvariant.span };
 	const mutableInvariants = [
-		{ name: firstInvariant.name, weights: mutableWeights, constant: firstInvariant.constant, span: mutableSpan },
+		{
+			name: firstInvariant.name,
+			weights: mutableWeights,
+			handlerWeights: { ...firstInvariant.handlerWeights },
+			constant: firstInvariant.constant,
+			span: mutableSpan,
+		},
 	];
 	const mutableDelta = new Map(lowered.incidence.get(transitionId("enter")) ?? []);
 	const mutableIncidence = new Map([...lowered.incidence, [transitionId("enter"), mutableDelta]]);
@@ -475,7 +494,7 @@ function expectSnappedCheckContext(lowered: LoweredNet, firstInvariant: Declared
 		},
 		{ maxStates: 100 },
 	);
-	expect(snappedContext.lowered.net).toBe(snappedContext.lowered.analysisNet);
+	expect(snappedContext.lowered.net).toBe(snappedContext.analysis.net);
 	expect(snappedContext.lowered.incidence).toBe(snappedContext.analysis.incidence?.changes);
 	mutableInitialTokens.push(null, null);
 	mutableWeights[placeId("mutex")] = 99;

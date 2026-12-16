@@ -33,8 +33,8 @@ bad.pnet: failed (errors: 2, warnings: 0, notes: 3)
 
 `checkNet(text, { maxStates, netFile, rules, read })` returns `CheckReport`, `checkLoweredNet` checks a `LoweredNet`,
 `formatReport(file, report)` formats lines, and `netCheckCommand(args, read)` runs the CLI (resolving `use` via `read`).
-PA301–PA305 are `CheckRule` plugins (`defaultCheckRules`) sharing one lazy `AnalysisContext` over `analysisNet`; pass
-custom or subset rules via `options.rules`.
+PA301–PA305 are `CheckRule` plugins (`defaultCheckRules`) sharing one lazy `AnalysisContext` over `lowered.net`
+and `handlerIncidence`; pass custom or subset rules via `options.rules`.
 
 ## 2 Findings
 
@@ -106,9 +106,8 @@ Paths are relative to this package.
 - `examples/classics/nets/mutual-exclusion.pnet` is the classical net of `examples/classics/src/mutual-exclusion.ts`
   as one closed net, and it passes. Test: `examples/classics/test/net-text.test.ts`
   "proves the mutual exclusion net of nets/mutual-exclusion.pnet bounded, free of deadlock and with one holder".
-- PA301–PA305 compose as `CheckRule` plugins on `analysisNet` (`test/rules.test.ts` "runs a structural subset without
-  triggering state-space exploration" and "checks composed nets via use/fuse and reports sub-module file paths and fuse
-  spans").
+- PA301–PA305 compose as `CheckRule` plugins (`test/rules.test.ts` "runs a structural subset without triggering
+  state-space exploration" and "checks composed nets via use/fuse and reports sub-module file paths and fuse spans").
 
 ## 4 Limits
 
@@ -117,6 +116,5 @@ Paths are relative to this package.
   on interleavings a policy never chooses.
 - A marking is final when each place of one `final` alternative holds a token and every other place is empty
   (van der Aalst's proper completion); kept resources belong in the alternative, e.g. `final (done) + (mutex)`.
-- `analysisNet` expands each `handler [t]` to `[t] -> (t:busy) -> [t:v]` and keeps plain transitions atomic.
-  `@petrus/runtime` expands every plain transition via native execution and can encounter faults, so proofs cover the
-  closed net up to declared variants, not runtime intermediate markings or faults.
+- `@petrus/net-analysis` compiles first-class handlers internally for closed-net exploration and structural proofs
+  while keeping plain transitions atomic. Proofs cover declared variants of the net, not runtime faults.

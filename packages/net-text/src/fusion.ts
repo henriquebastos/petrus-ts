@@ -1,18 +1,29 @@
-import type { ColourSet, InputArc, Marking, Place, PlaceId, Token, Transition, TransitionId } from "@petrus/petri-net";
+import type {
+	ColourSet,
+	HandlerTransition,
+	InputArc,
+	Marking,
+	Place,
+	PlaceId,
+	Token,
+	Transition,
+	TransitionId,
+} from "@petrus/petri-net";
 import { placeId } from "@petrus/petri-net";
 import { unknownColour } from "./colours.ts";
 import type { Diagnostic, Span } from "./diagnostic.ts";
 import { error } from "./diagnostic.ts";
 import type { Name, Statement } from "./document.ts";
-import type { HandlerSpec } from "./handlers.ts";
+import type { HandlerIncidence } from "./handlers.ts";
 
 /** Internal place table entry used by lowering, fusion and module composition. */
 export type PlaceEntry = { readonly place: Place; readonly span: Span };
 
-/** A place invariant of a net: the sum of each weight times the tokens on its place is `constant`. */
+/** A place invariant of a net: the sum of weighted place tokens and weighted in-flight handlers `[h]` is `constant`. */
 export type DeclaredInvariant = {
 	readonly name: string;
 	readonly weights: Readonly<Record<PlaceId, number>>;
+	readonly handlerWeights: Readonly<Record<TransitionId, number>>;
 	readonly constant: number;
 	readonly span: Span;
 };
@@ -278,13 +289,13 @@ export function rewriteTransition(
 	};
 }
 
-/** Rewrites a handler spec's id, places and colour sets using the provided mappers. */
+/** Rewrites a handler transition's id, places and colour sets using the provided mappers. */
 export function rewriteHandler(
-	handler: HandlerSpec,
+	handler: HandlerTransition,
 	id: TransitionId,
 	mapPlace: (place: Place) => Place,
 	mapColour: (colourSet: ColourSet) => ColourSet,
-): HandlerSpec {
+): HandlerTransition {
 	return {
 		id,
 		variables: rewriteVariables(handler.variables, mapColour),
@@ -294,7 +305,7 @@ export function rewriteHandler(
 			Object.entries(handler.variants).map(([name, variant]) => [
 				name,
 				{
-					value: variant.value,
+					...variant,
 					outputs: variant.outputs.map((arc) => ({ place: mapPlace(arc.place), expression: arc.expression })),
 				},
 			]),
@@ -330,6 +341,24 @@ export function rewriteIncidence(
 	placeParent: ReadonlyMap<string, string>,
 ): ReadonlyMap<TransitionId, ReadonlyMap<PlaceId, number>> {
 	return new Map([...incidence].map(([tid, column]) => [tid, remapColumn(column, placeParent)]));
+}
+
+/** Remaps handler incidence matrices through fusion, summing token deltas on fused places. */
+export function rewriteHandlerIncidence(
+	incidence: ReadonlyMap<TransitionId, HandlerIncidence>,
+	placeParent: ReadonlyMap<string, string>,
+): ReadonlyMap<TransitionId, HandlerIncidence> {
+	return new Map(
+		[...incidence].map(([tid, spec]) => [
+			tid,
+			{
+				inputs: remapColumn(spec.inputs, placeParent),
+				variants: new Map(
+					[...spec.variants].map(([variant, column]) => [variant, remapColumn(column, placeParent)]),
+				),
+			},
+		]),
+	);
 }
 
 function remapColumn(

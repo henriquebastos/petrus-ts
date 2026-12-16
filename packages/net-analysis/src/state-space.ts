@@ -132,9 +132,7 @@ type Search = {
  * A `maxStates` that is not a positive integer is a bug in the caller, so it throws a RangeError.
  */
 export function exploreStateSpace(net: Net, initial: Marking, limits: StateSpaceLimits): StateSpace {
-	if (!Number.isSafeInteger(limits.maxStates) || limits.maxStates < 1) {
-		throw new RangeError(`maxStates must be a positive integer, not ${String(limits.maxStates)}`);
-	}
+	validateExplorationInput(net, limits);
 	const transitions = new Map(net.transitions.map((transition) => [transition.id, transition]));
 	const root = cloneMarking(initial);
 	const search: Search = { markings: [root], parents: [undefined], successors: [], index: new Map() };
@@ -149,6 +147,19 @@ export function exploreStateSpace(net: Net, initial: Marking, limits: StateSpace
 		search.successors.push(edges);
 	}
 	return { ...space, complete: true };
+}
+
+function validateExplorationInput(net: Net, limits: StateSpaceLimits): void {
+	if (!Number.isSafeInteger(limits.maxStates) || limits.maxStates < 1) {
+		throw new RangeError(`maxStates must be a positive integer, not ${String(limits.maxStates)}`);
+	}
+	requirePlainNet(net);
+}
+
+function requirePlainNet(net: Net): void {
+	if (net.handlers !== undefined && net.handlers.length > 0) {
+		throw new RangeError("exploreStateSpace requires a plain net without handlers; use createAnalysisContext");
+	}
 }
 
 /** The outgoing edges of one state, or `undefined` when a new marking would exceed the limit. */

@@ -42,5 +42,5 @@ marking initial (current) <- 0
 marking initial (memory) <- 0
 marking initial (review_ready) <- 0
 invariant "one current" (current) = 1
-invariant "one review at a time" (memory) + (work) + (review:busy) + (reports) = 1
+invariant "one review at a time" (memory) + (work) + [review] + (reports) = 1
 invariant "one review ready" (review_ready) = 1

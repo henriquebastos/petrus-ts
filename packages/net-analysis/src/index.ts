@@ -1,3 +1,18 @@
+export type {
+	BoundaryBounded,
+	BoundaryDeadlock,
+	BoundaryDeadTransitions,
+	BoundaryIncidence,
+	BoundaryInvariant,
+	BoundaryInvariantBroken,
+	BoundarySemiflow,
+	BoundarySemiflows,
+	BoundaryStep,
+	BoundaryUnbounded,
+	DeadVariant,
+	HandlerActivation,
+	HandlerIncidence,
+} from "./boundary.ts";
 export type { Bounded, Unbounded } from "./boundedness.ts";
 export { boundedness } from "./boundedness.ts";
 export type { DeadTransitions, NoDeadTransition } from "./dead-transitions.ts";

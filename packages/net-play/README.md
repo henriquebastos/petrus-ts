@@ -20,12 +20,16 @@ expect (waiting) == "p1", "p2", "p3"
 
 - `play name "title"` names the play. It is optional.
 - `net "file.pnet"` names the net, relative to the play. The command needs it.
-- `fire [t] x = "a", y = 1` fires one binding element of `t`. The values pick it among the enabled ones; the play
-  fails when no enabled binding has them, or when more than one has them. A play does not guess.
+- `fire [t] x = "a", y = 1` fires one binding element of plain transition `t`. The values pick it among the enabled
+  ones; the play fails when no enabled binding has them, or when more than one has them. A play does not guess.
+- `reserve [h] x = "a"` starts an in-flight activation of handler `h` with a matching enabled binding.
+- `complete [h] variant x = "a"` (with optional `<- token` when the variant carries a non-unit value) completes one
+  matching in-flight activation of handler `h`, producing the variant's output tokens.
 - `inject (p) <- terms` adds tokens to a place: the terms of a `.pnet` marking, such as `2 * "a", ()`. A token
   may be an object or an array, such as `{"id": 1, "amount": 50}`; the order of its keys does not count.
 - `expect` checks one condition and changes nothing: `(p) == terms` (exactly these tokens, in any order),
-  `(p) empty`, `(p) count N`, `enabled [a] [b]`, `not enabled [a] [b]`, or `quiescent` (no transition is enabled).
+  `(p) empty`, `(p) count N`, `[h] empty`, `[h] count N`, `enabled [a] [b]`, `not enabled [a] [b]`, or `quiescent`
+  (no transition is enabled and no handler is in flight).
 
 Each step plays against the marking that the step before it left, from the initial marking of the net.
 
@@ -45,13 +49,13 @@ bad.play:2:1: error[PL301]: transition leave is not enabled
 bad.play: failed (0 steps played)
 ```
 
-`parsePlay(text)` gives a document and the syntax errors. `runPlay(document, lowered)` plays it on
-`lowered.analysisNet` (so handler starts `[t]`, variant ends `[t:v]`, busy places `(t:busy)` and composed `alias.name`
-nodes work) and gives a `PlayReport`. `netPlayCommand(args, read)` is the command: it reads each play, its net and any
+`parsePlay(text)` gives a document and the syntax errors. `runPlay(document, lowered)` plays it directly on
+`lowered.net` (firing plain transitions and reserving/completing first-class handlers, with composed `alias.name`
+nodes) and gives a `PlayReport`. `netPlayCommand(args, read)` is the command: it reads each play, its net and any
 `use`d sub-nets via `read`. `printPlay(document)` writes a document back as text.
-`counterexamplePlay({ net, path, marking, quiescent, empty })` gives the lines of a play that replays a path and
-expects the tokens of each place that holds any, and `empty` for each place of `empty` that holds none; net-check
-writes each deadlock and broken invariant with it.
+`counterexamplePlay({ net, path, marking, inFlight, quiescent, empty })` gives the lines of a play that replays a
+boundary path and expects the tokens of each place, in-flight handler counts, and `empty` for each place of `empty`
+that holds none; net-check writes each deadlock and broken invariant with it.
 
 ## 3 Diagnostics
 
@@ -97,11 +101,11 @@ Paths are relative to this package.
   "stops at a transition that is not enabled and lists what is",
   "refuses to guess between two bindings, and names a binding that is not enabled" and
   "reports each condition that does not hold with what the marking has".
-- Plays support declarative handlers (`[t]`, `[t:v]`, `(t:busy)` with guard-checked busy colour sets), composed nets
-  (`use`/`fuse`, fused place aliases, normalized relative paths), and counterexamples with >10,000 tokens or 32-deep
-  handler busy bindings. Tests: `test/play.test.ts`
+- Plays support first-class handlers (`reserve [h]`, `complete [h] variant`, `expect [h] count N` / `empty`), composed
+  nets (`use`/`fuse`, fused place aliases, normalized relative paths), and counterexamples with >10,000 tokens or
+  32-deep tokens. Tests: `test/play.test.ts`
   "plays a net with declarative handlers and a composed net using use and fuse",
-  "rejects injecting a guard-violating binding into a handler busy place with PL207" and
+  "rejects reserving a guard-violating binding on a handler and rejects legacy :busy places" and
   "counterexample plays split counts above 10,000 and round-trip 32-deep handler busy bindings".
 - The scenarios of `examples/classics/nets/mutual-exclusion.play` and `order.play` pass. Tests:
   `examples/classics/test/net-text.test.ts` "plays the scenario of nets/mutual-exclusion.play on the net it names" and

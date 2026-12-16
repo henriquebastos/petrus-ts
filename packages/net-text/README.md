@@ -58,8 +58,9 @@ A guard and a term of an output arc are CEL (`docs/expressions.md`). Declarative
 ## 3 The functions
 
 - `parseNet(text)` gives a `NetDocument` and syntax errors; a bad line gives one error and is left out.
-- `lowerNet(document)` builds a `LoweredNet`: the base `net`, the closed `analysisNet`, `handlers`, initial marking,
-  finals, invariants, incidence matrix of `analysisNet` and source spans (`places`, `transitions`, `uses`, `fuses`).
+- `lowerNet(document)` builds a `LoweredNet`: the authored `net` (with first-class `net.handlers`), `handlers`,
+  initial marking, finals, invariants (place weights and `handlerWeights`), plain `incidence`, `handlerIncidence`,
+  and source spans (`places`, `transitions`, `variants`, `uses`, `fuses`).
 - `readNet(text, options?)` parses and lowers; pass `{ file, readFile }` to resolve `use` imports purely.
 - `printNet(document)` writes a document back as text, dropping comments and spacing.
 - `src/reader.ts` (`readLines`, `readTerms`, `readPlace`, `readTransition`, …) shares lexing and PT101–PT104 with

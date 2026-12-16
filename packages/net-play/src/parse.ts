@@ -34,6 +34,8 @@ const keywords = new Map<string, (reader: LineReader, start: Span) => PlayStatem
 	["play", playStatement],
 	["net", netStatement],
 	["fire", fireStep],
+	["reserve", reserveStep],
+	["complete", completeStep],
 	["inject", injectStep],
 	["expect", expectStep],
 ]);
@@ -43,7 +45,7 @@ function statement(reader: LineReader): PlayStatement {
 	const keyword = keywords.get(String(peek(reader)?.text));
 	if (keyword === undefined) {
 		// The line has an error now, so it gives no statement; the stand-in is never read.
-		const failed = failExpecting(reader, "a statement: play, net, fire, inject or expect");
+		const failed = failExpecting(reader, "a statement: play, net, fire, reserve, complete, inject or expect");
 		return { kind: "net", file: failed.text, span: failed.span };
 	}
 	reader.index += 1;
@@ -67,6 +69,20 @@ function fireStep(reader: LineReader, start: Span): PlayStatement {
 	return { kind: "fire", transition, binding, span: spanSince(reader, start) };
 }
 
+function reserveStep(reader: LineReader, start: Span): PlayStatement {
+	const transition = readTransition(reader);
+	const binding = peek(reader) === undefined ? [] : bindingTerms(reader);
+	return { kind: "reserve", transition, binding, span: spanSince(reader, start) };
+}
+
+function completeStep(reader: LineReader, start: Span): PlayStatement {
+	const transition = readTransition(reader);
+	const variant = readWord(reader, "the name of the variant");
+	const binding = peek(reader) === undefined || isAtSymbol(reader, "<-") ? [] : bindingTerms(reader);
+	const value = acceptSymbol(reader, "<-") === undefined ? undefined : readLiteral(reader);
+	return { kind: "complete", transition, variant, binding, value, span: spanSince(reader, start) };
+}
+
 function bindingTerms(reader: LineReader): readonly BindingTerm[] {
 	const terms = [bindingTerm(reader)];
 	while (acceptSymbol(reader, ",") !== undefined) {
@@ -75,31 +91,32 @@ function bindingTerms(reader: LineReader): readonly BindingTerm[] {
 	return terms;
 }
 
-/** Plays may carry a 32-deep net token wrapped inside a handler busy binding object (+1 depth). */
-const playMaxDepth = 33;
-
 function bindingTerm(reader: LineReader): BindingTerm {
 	const variable = readWord(reader, "a variable of the transition");
 	expectSymbol(reader, "=", "`=` and the value of the variable");
-	return { variable, value: readLiteral(reader, playMaxDepth) };
+	return { variable, value: readLiteral(reader) };
 }
 
 function injectStep(reader: LineReader, start: Span): PlayStatement {
 	const place = readPlace(reader);
 	expectSymbol(reader, "<-", "`<-` and the tokens to add");
-	const tokens = readTerms(reader, playMaxDepth);
+	const tokens = readTerms(reader);
 	return { kind: "inject", place, tokens, span: spanSince(reader, start) };
 }
 
 function expectStep(reader: LineReader, start: Span): PlayStatement {
-	const condition = isAtSymbol(reader, "(") ? placeCondition(reader) : netCondition(reader);
+	const condition = isAtSymbol(reader, "(")
+		? placeCondition(reader)
+		: isAtSymbol(reader, "[")
+			? handlerCondition(reader)
+			: netCondition(reader);
 	return { kind: "expect", condition, span: spanSince(reader, start) };
 }
 
 function placeCondition(reader: LineReader): Condition {
 	const place = readPlace(reader);
 	if (acceptSymbol(reader, "==") !== undefined) {
-		return { kind: "holds", place, tokens: readTerms(reader, playMaxDepth) };
+		return { kind: "holds", place, tokens: readTerms(reader) };
 	}
 	if (acceptSymbol(reader, "count") !== undefined) {
 		return { kind: "count", place, count: readInteger(reader, "a count of tokens") };
@@ -108,20 +125,32 @@ function placeCondition(reader: LineReader): Condition {
 	return { kind: "empty", place };
 }
 
+function handlerCondition(reader: LineReader): Condition {
+	const handler = readTransition(reader);
+	if (acceptSymbol(reader, "count") !== undefined) {
+		return { kind: "in-flight-count", handler, count: readInteger(reader, "a count of in-flight activations") };
+	}
+	expectSymbol(reader, "empty", "`empty` or `count` and a number");
+	return { kind: "in-flight-empty", handler };
+}
+
 function netCondition(reader: LineReader): Condition {
 	if (acceptSymbol(reader, "quiescent") !== undefined) {
 		return { kind: "quiescent" };
 	}
 	const negated = acceptSymbol(reader, "not") !== undefined;
-	expectSymbol(reader, "enabled", negated ? "`enabled`" : "a place `(p)`, `enabled`, `not enabled` or `quiescent`");
-	const transitions = transitionList(reader);
-	return negated ? { kind: "not enabled", transitions } : { kind: "enabled", transitions };
+	expectSymbol(
+		reader,
+		"enabled",
+		negated ? "`enabled`" : "`(place)`, `[handler]`, `enabled`, `not enabled` or `quiescent`",
+	);
+	return { kind: negated ? "not enabled" : "enabled", transitions: transitions(reader) };
 }
 
-function transitionList(reader: LineReader): readonly Name[] {
-	const transitions = [readTransition(reader)];
+function transitions(reader: LineReader): readonly Name[] {
+	const list = [readTransition(reader)];
 	while (isAtSymbol(reader, "[")) {
-		transitions.push(readTransition(reader));
+		list.push(readTransition(reader));
 	}
-	return transitions;
+	return list;
 }

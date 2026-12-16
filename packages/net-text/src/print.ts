@@ -1,4 +1,4 @@
-import type { ChainArc, ChainNode, Name, NetDocument, Statement, Term, VariantArc, WeightedPlace } from "./document.ts";
+import type { ChainArc, ChainNode, Name, NetDocument, Statement, Term, VariantArc, WeightedTerm } from "./document.ts";
 import { tokenText } from "./token-text.ts";
 
 /**
@@ -81,13 +81,14 @@ function valueText(value: Term["value"]): string {
 	}
 }
 
-/** `(a) + 2 (b) - (c)`: a weight of 1 is not written, and a negative weight is a `-` and its size. */
-function sum(places: readonly WeightedPlace[]): string {
-	return places
-		.map(({ weight, place: name }, index) => {
+/** `(a) + 2 [work] - (c)`: a weight of 1 is not written, and a negative weight is a `-` and its size. */
+function sum(terms: readonly WeightedTerm[]): string {
+	return terms
+		.map(({ kind, weight, name }, index) => {
 			const size = Math.abs(weight) === 1 ? "" : `${String(Math.abs(weight))} `;
 			const sign = weight < 0 ? "- " : index === 0 ? "" : "+ ";
-			return `${sign}${size}${place(name)}`;
+			const target = kind === "handler" ? `[${name.text}]` : place(name);
+			return `${sign}${size}${target}`;
 		})
 		.join(" ");
 }

@@ -1,4 +1,4 @@
-import type { Incidence } from "@petrus/net-analysis";
+import type { BoundaryIncidence } from "@petrus/net-analysis";
 import { createAnalysisContext } from "@petrus/net-analysis";
 import type { DeclaredInvariant, LoweredNet, ReadNetOptions } from "@petrus/net-text";
 import { formatDiagnostic, readNet } from "@petrus/net-text";
@@ -37,17 +37,18 @@ const maxSemiflowRows = 1000;
 
 /**
  * Builds the shared `CheckContext` for a lowered net so multiple `CheckRule` plugins share one lazy state-space
- * exploration and one incidence matrix over `lowered.analysisNet`, with `initial`, `finals`, `invariants` and
- * `analysisNet` snapshotted consistently across `lowered` and `analysis`.
+ * exploration and one incidence matrix over `lowered.net`, with `initial`, `finals`, `invariants` and `net`
+ * snapshotted consistently across `lowered` and `analysis`.
  */
 export function createCheckContext(lowered: LoweredNet, options: CheckOptions): CheckContext {
-	const incidence: Incidence = {
-		places: lowered.analysisNet.places.map(({ id }) => id),
+	const incidence: BoundaryIncidence = {
+		places: lowered.net.places.map(({ id }) => id),
 		changes: lowered.incidence,
+		handlerChanges: lowered.handlerIncidence,
 	};
 	const invariants = lowered.invariants.map(snapshotDeclaredInvariant);
 	const analysis = createAnalysisContext({
-		net: lowered.analysisNet,
+		net: lowered.net,
 		initial: lowered.initial,
 		incidence,
 		finals: lowered.finals,
@@ -55,14 +56,16 @@ export function createCheckContext(lowered: LoweredNet, options: CheckOptions): 
 		maxStates: options.maxStates,
 		maxSemiflowRows,
 	});
+	const snappedIncidence = analysis.incidence;
 	const snappedLowered: LoweredNet = {
 		...lowered,
-		net: lowered.analysisNet === lowered.net ? analysis.net : lowered.net,
-		analysisNet: analysis.net,
+		net: analysis.net,
+		handlers: analysis.net.handlers ?? [],
 		initial: analysis.initial,
 		finals: analysis.finals,
 		invariants,
-		incidence: analysis.incidence?.changes ?? lowered.incidence,
+		incidence: snappedIncidence === undefined ? lowered.incidence : snappedIncidence.changes,
+		handlerIncidence: snappedIncidence?.handlerChanges ?? lowered.handlerIncidence,
 	};
 	return { lowered: snappedLowered, analysis, netFile: options.netFile };
 }
@@ -71,6 +74,7 @@ function snapshotDeclaredInvariant(invariant: DeclaredInvariant): DeclaredInvari
 	return {
 		name: invariant.name,
 		weights: { ...invariant.weights },
+		handlerWeights: { ...invariant.handlerWeights },
 		constant: invariant.constant,
 		span: { ...invariant.span },
 	};
@@ -101,9 +105,8 @@ export function checkLoweredNet(lowered: LoweredNet, options: CheckOptions): Che
 }
 
 /**
- * Reads a net file, builds its net and runs `options.rules` (defaulting to `defaultCheckRules`: PA301–PA305) over
- * `analysisNet`. Pass `options.read` (`{ file, readFile }`) to resolve composed `.pnet` modules with `use`/`fuse`.
- * Each finding points at the text it is about, so an agent can correct the line and check again.
+ * Reads a net file, builds its net and runs `options.rules` (defaulting to `defaultCheckRules`: PA301–PA305).
+ * Pass `options.read` (`{ file, readFile }`) to resolve composed `.pnet` modules with `use`/`fuse`.
  */
 export function checkNet(source: string, options: CheckOptions): CheckReport {
 	const read = readNet(source, options.read);

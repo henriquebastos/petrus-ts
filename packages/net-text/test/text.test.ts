@@ -70,7 +70,13 @@ describe("examples", () => {
 		expect(initial).toStrictEqual({ waiting: ["p1", "p2"], mutex: ["lock"] });
 		expect(finals).toStrictEqual([["finished"]]);
 		expect(invariants).toStrictEqual([
-			{ name: "one holder", weights: { mutex: 1, busy: 1 }, constant: 1, span: invariants[0]?.span },
+			{
+				name: "one holder",
+				weights: { mutex: 1, busy: 1 },
+				handlerWeights: {},
+				constant: 1,
+				span: invariants[0]?.span,
+			},
 		]);
 	});
 
@@ -467,11 +473,12 @@ const statementArbitrary: fc.Arbitrary<Statement> = fc.oneof(
 		name: textArbitrary,
 		sum: fc.array(
 			fc.record({
+				kind: fc.constantFrom("place" as const, "handler" as const),
 				weight: fc.oneof(
 					fc.integer({ min: -5, max: 5 }),
 					fc.constantFrom(Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER),
 				),
-				place: nameArbitrary,
+				name: nameArbitrary,
 			}),
 			{
 				minLength: 1,
