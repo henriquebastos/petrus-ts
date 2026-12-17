@@ -109,9 +109,9 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		}
 		return {
 			enqueue: (batch, context) => {
-				const reserved = hostBatchProblems(batch);
-				if (reserved.length > 0) {
-					return Promise.reject(new Error(`invalid batch ${batch.requestId}: ${reserved.join("; ")}`));
+				const [reserved] = hostBatchProblems(batch);
+				if (reserved !== undefined) {
+					return Promise.reject(new Error(`invalid batch ${batch.requestId}: ${reserved}`));
 				}
 				// The time is read inside the commit, so the log's times never go back in log order.
 				return host.commit((tx) => {

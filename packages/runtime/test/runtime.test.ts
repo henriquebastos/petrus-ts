@@ -44,6 +44,8 @@ const batch = { requestId: "delivery-1", tokens: { [ready.id]: ["j1", "j2"] } };
 
 describe("createRuntime, examples", () => {
 	test("a conversation with no instance has no tokens, an empty log and nothing in flight", async () => {
+		const runtime = createRuntime(contestedOptions(definitionOrder, createClock()));
+		expect(runtime.net.handlers).toBeUndefined();
 		const { instance } = await opened();
 		expect(await instance.state(context)).toStrictEqual({ marking: {}, log: [] });
 		expect(await instance.inFlight(context)).toStrictEqual([]);

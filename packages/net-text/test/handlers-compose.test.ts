@@ -1239,4 +1239,19 @@ describe("modular composition via use and fuse", () => {
 		]);
 		expect(counts.get("gone.pnet")).toBe(1);
 	});
+
+	test("prefixes handler weights of sub-module invariants during use composition", () => {
+		const sub = [
+			"net worker",
+			"(ready) -> [run]",
+			"handler [run]",
+			"  variant ok: -> (done)",
+			"marking initial (ready) <- ()",
+			'invariant "conserved" (ready) + [run] + (done) = 1',
+		].join("\n");
+		const parent = 'net top\nuse sub = "./sub.pnet"\n';
+		const lowered = mustLower(parent, "top.pnet", { "sub.pnet": sub });
+		expect(lowered.invariants).toHaveLength(1);
+		expect(lowered.invariants[0]?.handlerWeights).toStrictEqual({ [transitionId("sub.run")]: 1 });
+	});
 });

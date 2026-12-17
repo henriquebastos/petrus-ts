@@ -110,9 +110,22 @@ export function plan(
 		at,
 		budget,
 	);
+	return toPlanned(planned);
+}
+
+function toPlanned(planned: PlannedEntry<Ingress>): Planned {
 	return planned.kind === "repeated"
 		? { kind: "repeated", ingress: planned.entry }
-		: { ...planned, ingress: planned.entry };
+		: {
+				kind: "applied",
+				ingress: planned.entry,
+				fired: planned.fired,
+				reserved: planned.reserved,
+				indexed: planned.indexed,
+				appended: planned.appended,
+				started: planned.started,
+				budget: planned.budget,
+			};
 }
 
 function planEntry<TEntry extends Ingress | Complete>(
@@ -249,9 +262,7 @@ export function commitToRecord(
 		at,
 		conversationId,
 	);
-	return planned.kind === "repeated"
-		? { kind: "repeated", ingress: planned.entry }
-		: { ...planned, ingress: planned.entry };
+	return toPlanned(planned);
 }
 
 /** The part of a completion commit on the stored instance. Exposed for direct cost and unit tests. */

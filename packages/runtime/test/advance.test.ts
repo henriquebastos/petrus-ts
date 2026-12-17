@@ -1,8 +1,8 @@
-import type { Marking, SelectionPolicy } from "@petrus/petri-net";
+import type { HandlerTransition, Marking, Net, SelectionPolicy, Transition } from "@petrus/petri-net";
 import { definitionOrder, indexMarking, markingOfIndexed, placeId, transitionId } from "@petrus/petri-net";
 import { describe, expect, test } from "vitest";
 import type { Occurrence } from "../src/index.ts";
-import { advance, advanceUntilQuiet, stepLimit } from "../src/advance.ts";
+import { advance, advanceOperations, advanceUntilQuiet, stepLimit } from "../src/advance.ts";
 import { BrokenNetInstance } from "../src/net-instance.ts";
 import { contested, counted, counter, initialState } from "./properties.ts";
 
@@ -58,5 +58,51 @@ describe("advanceUntilQuiet", () => {
 		expect(() => advanceUntilQuiet(definitionOrder, indexMarking(counter(stepLimit + 1), start), 7)).toThrow(
 			new BrokenNetInstance("the net did not become quiet after 1000 steps"),
 		);
+	});
+});
+
+describe("advanceOperations", () => {
+	test("still fires plain transitions atomically when handler starts pause on a zero start budget", () => {
+		const text = { name: "Text", contains: (value: unknown): value is string => typeof value === "string" };
+		const plainIn = { id: placeId("plainIn"), colourSet: text };
+		const plainOut = { id: placeId("plainOut"), colourSet: text };
+		const handlerIn = { id: placeId("handlerIn"), colourSet: text };
+		const handlerOut = { id: placeId("handlerOut"), colourSet: text };
+		const work: HandlerTransition<"x"> = {
+			id: transitionId("work"),
+			variables: { x: text },
+			guard: () => true,
+			inputs: [{ place: handlerIn, variables: ["x"] }],
+			variants: { done: { value: text, outputs: [{ place: handlerOut, expression: ({ x }) => [x] }] } },
+		};
+		const step: Transition<"x"> = {
+			id: transitionId("step"),
+			variables: { x: text },
+			guard: () => true,
+			inputs: [{ place: plainIn, variables: ["x"] }],
+			outputs: [{ place: plainOut, expression: ({ x }) => [x] }],
+		};
+		const net: Net = {
+			places: [plainIn, plainOut, handlerIn, handlerOut],
+			transitions: [step],
+			handlers: [work],
+		};
+		const result = advanceOperations(
+			definitionOrder,
+			indexMarking(net, { [plainIn.id]: ["p1"], [handlerIn.id]: ["h1"] }),
+			7,
+			new Set([work.id]),
+			{ used: 0, ceiling: 0, paused: false },
+			1,
+		);
+		expect(result.budget.paused).toBe(true);
+		expect(result.reserved).toStrictEqual([]);
+		expect(result.fired).toStrictEqual([
+			{ kind: "occurrence", transition: transitionId("step"), binding: { x: "p1" }, at: 7 },
+		]);
+		expect(markingOfIndexed(result.indexed)).toStrictEqual({
+			[plainOut.id]: ["p1"],
+			[handlerIn.id]: ["h1"],
+		});
 	});
 });

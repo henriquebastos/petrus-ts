@@ -138,9 +138,7 @@ export function writeNetInstance(
 	for (const op of journal) {
 		replayMarking(draft.marking, op);
 	}
-	for (let index = 0; index < appended.length; index += 1) {
-		const entry = appended[index];
-		if (entry === undefined) continue;
+	for (const [index, entry] of appended.entries()) {
 		draft.log.push(storedEntry(entry));
 		const key = idempotencyKey(entry);
 		if (key !== undefined) {

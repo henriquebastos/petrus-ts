@@ -240,27 +240,42 @@ describe("the net instance record", () => {
 
 		const missingEntry = netInstanceRecord.definition.initial();
 		insertIngress(missingEntry.ingresses, `${completionKeyPrefix}work/0`, 5);
-		expect(() => readNetInstanceView(missingEntry).completionOf("work/0")).toThrow(BrokenNetInstance);
+		expect(() => readNetInstanceView(missingEntry).completionOf("work/0")).toThrow(
+			new BrokenNetInstance("corrupt completion index for work/0"),
+		);
 
 		const pointsToReserve = netInstanceRecord.definition.initial();
 		writeNetInstance(pointsToReserve, "contested", [], [reserve]);
 		insertIngress(pointsToReserve.ingresses, `${completionKeyPrefix}work/0`, 0);
-		expect(() => readNetInstanceView(pointsToReserve).completionOf("work/0")).toThrow(BrokenNetInstance);
+		expect(() => readNetInstanceView(pointsToReserve).completionOf("work/0")).toThrow(
+			new BrokenNetInstance("corrupt completion index for work/0"),
+		);
 
 		const pointsToOther = netInstanceRecord.definition.initial();
 		writeNetInstance(pointsToOther, "contested", [], [otherComplete]);
 		insertIngress(pointsToOther.ingresses, `${completionKeyPrefix}work/0`, 0);
-		expect(() => readNetInstanceView(pointsToOther).completionOf("work/0")).toThrow(BrokenNetInstance);
+		expect(() => readNetInstanceView(pointsToOther).completionOf("work/0")).toThrow(
+			new BrokenNetInstance("corrupt completion index for work/0"),
+		);
 	});
 
-	test("startedOperation rejects a damaged reserve whose transition does not match its operation id", () => {
-		const damaged = netInstanceRecord.definition.initial();
+	test("startedOperation rejects a damaged reserve whose transition or opId does not match its operation id", () => {
+		const wrongTransition = netInstanceRecord.definition.initial();
 		writeNetInstance(
-			damaged,
+			wrongTransition,
 			"contested",
 			[],
 			[{ kind: "reserve", opId: "work/0", transition: transitionId("other"), binding: {}, at: 1 }],
 		);
-		expect(startedOperation(readNetInstanceView(damaged), "work/0")).toBeUndefined();
+		expect(startedOperation(readNetInstanceView(wrongTransition), "work/0")).toBeUndefined();
+
+		const wrongOpId = netInstanceRecord.definition.initial();
+		writeNetInstance(
+			wrongOpId,
+			"contested",
+			[],
+			[{ kind: "reserve", opId: "other/0", transition: transitionId("work"), binding: {}, at: 1 }],
+		);
+		expect(startedOperation(readNetInstanceView(wrongOpId), "work/0")).toBeUndefined();
 	});
 });

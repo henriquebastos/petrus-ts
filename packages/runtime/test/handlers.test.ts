@@ -176,7 +176,19 @@ describe("operations", () => {
 				{ variant: "done", value: "receipt 1" },
 				9,
 			),
-		).toThrow(BrokenNetInstance);
+		).toThrow(
+			new BrokenNetInstance("cannot complete work/0: work: variable j has no value; work: variable s has no value"),
+		);
+
+		const otherCompletion = {
+			kind: "complete" as const,
+			opId: "work/99",
+			transition: work.id,
+			variant: "done",
+			value: "receipt 99",
+			at: 8,
+		};
+		expect(viewOf({ marking: {}, log: [started, otherCompletion] }).completionOf("work/0")).toBeUndefined();
 
 		const message = "invalid result for work/0: work: unknown variant lost";
 		expect(() =>

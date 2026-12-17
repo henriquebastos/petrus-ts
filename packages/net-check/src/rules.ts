@@ -283,14 +283,13 @@ function leftOut(count: number, span: Span): readonly Finding[] {
 	return count > 0 ? [finding("PA305", "note", message, span)] : [];
 }
 
-function freshName(semiflow: BoundarySemiflow, names: Set<string>): string {
+function freshName(semiflow: BoundarySemiflow, names: ReadonlySet<string>): string {
 	const parts = [...[...semiflow.places.keys()], ...[...semiflow.handlers.keys()].map((handler) => `[${handler}]`)];
 	const base = parts.join(" + ");
 	let name = base;
 	for (let suffix = 2; names.has(name); suffix += 1) {
 		name = `${base} (${String(suffix)})`;
 	}
-	names.add(name);
 	return name;
 }
 

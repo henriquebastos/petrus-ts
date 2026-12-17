@@ -397,6 +397,38 @@ invariant "one holder" (mutex) + [work] = 1
 		expect(readNet(`${sameName}\n${suggested.join("\n")}\n`).ok).toBe(true);
 	});
 
+	test("PA305 sorts semiflows by places + handlers, prints weighted [h] terms, and ignores zero handler weights", () => {
+		const weightedAndOrdered = [
+			"net weighted_handlers",
+			"(a) -> [step] -> (b)",
+			"(b) -> [back] -> (a)",
+			"(c) -> [h1]",
+			"handler [h1]",
+			"  variant ok: -> (c)",
+			"(c) -> [h2]",
+			"handler [h2]",
+			"  variant ok: -> (c)",
+			"(d) -2 * ()-> [pair]",
+			"handler [pair]",
+			"  variant ok: -2 * ()-> (d)",
+			"marking initial (a) <- ()",
+			"marking initial (c) <- ()",
+			"marking initial (d) <- 2 * ()",
+		].join("\n");
+		const report = checkNet(weightedAndOrdered, { maxStates: 100, rules: [minimalSemiflowsRule] });
+		const suggested = report.diagnostics.flatMap(({ details }) => details);
+		expect(suggested).toStrictEqual([
+			'invariant "a + b" (a) + (b) = 1',
+			'invariant "d + [pair]" (d) + 2 [pair] = 2',
+			'invariant "c + [h1] + [h2]" (c) + [h1] + [h2] = 1',
+		]);
+
+		// A declared invariant with 0 [h1] still matches (a) + (b) = 1 proportionally.
+		const withZeroHandler = `${weightedAndOrdered}\ninvariant "ab" (a) + (b) + 0 [h1] = 1\ninvariant "dd" (d) + 2 [pair] = 2\ninvariant "cc" (c) + [h1] + [h2] = 1\n`;
+		const covered = checkNet(withZeroHandler, { maxStates: 100, rules: [minimalSemiflowsRule] });
+		expect(covered.diagnostics).toStrictEqual([]);
+	});
+
 	test("checks composed nets via use/fuse and reports sub-module file paths and fuse spans", () => {
 		const files = new Map([
 			[

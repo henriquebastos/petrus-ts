@@ -111,9 +111,9 @@ function checkedOperationAndResult(
 	if (handler === undefined) {
 		throw new BrokenNetInstance(`no handler ${operation.transition} in net`);
 	}
-	const problems = resultProblems(handler, result);
-	if (problems.length > 0) {
-		throw new Error(`invalid result for ${operationId}: ${problems.join("; ")}`);
+	const [problem] = resultProblems(handler, result);
+	if (problem !== undefined) {
+		throw new Error(`invalid result for ${operationId}: ${problem}`);
 	}
 	return { operation, handler };
 }

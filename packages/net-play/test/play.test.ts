@@ -494,6 +494,7 @@ describe("command", () => {
 			quiescent: false,
 			empty: [],
 		});
+		expect(midLines.at(-1)).toBe("expect [h] count 1");
 		const parsedMid = parsePlay(`${midLines.join("\n")}\n`);
 		expect(parsedMid.diagnostics).toStrictEqual([]);
 		expect(runPlay(parsedMid.document, deepNet).passed).toBe(true);
@@ -539,49 +540,145 @@ describe("command", () => {
 		const handlerNet = lowered(
 			[
 				'colour Item = "a" | "b"',
+				'colour Tag = "t1" | "t2"',
 				"place (in_p): Item",
+				"place (tag_p): Tag",
+				"place (other_p): Item",
 				"place (out_p): Item",
 				"(in_p) -x-> [work]",
+				"(tag_p) -y-> [work]",
 				"handler [work]",
 				"  variant ok: -x-> (out_p)",
 				"  variant drop:",
+				"(other_p) -x-> [other]",
+				"handler [other]",
+				"  variant done: -x-> (out_p)",
 				'marking initial (in_p) <- "a", "b"',
+				'marking initial (tag_p) <- "t1", "t2"',
+				'marking initial (other_p) <- "a"',
 			].join("\n"),
 		);
 		const script = [
 			"expect [work] empty",
-			'reserve [work] x = "a"',
+			"expect enabled [work] [other]",
+			'reserve [work] x = "a", y = "t1"',
+			'reserve [other] x = "a"',
+			"expect not enabled [other]",
 			"expect [work] count 1",
-			'reserve [work] x = "b"',
+			"expect [other] count 1",
+			'reserve [work] x = "b", y = "t2"',
 			"expect [work] count 2",
-			'complete [work] ok x = "a"',
+			'complete [other] done x = "a"',
+			"expect [other] empty",
+			'complete [work] ok x = "a", y = "t1" <- ()',
 			"expect [work] count 1",
 			"complete [work] drop",
 			"expect [work] empty",
-			'expect (out_p) == "a"',
+			'expect (out_p) == 2 * "a"',
 			"expect quiescent",
 		].join("\n");
 		const parsed = parsePlay(`${script}\n`);
 		expect(parsed.diagnostics).toStrictEqual([]);
 		expect(printPlay(parsed.document)).toBe(`${script}\n`);
-		expect(runPlay(parsed.document, handlerNet)).toStrictEqual({ passed: true, played: 11, diagnostics: [] });
+		expect(runPlay(parsed.document, handlerNet)).toStrictEqual({ passed: true, played: 17, diagnostics: [] });
 
-		const codes = (text: string): readonly string[] =>
-			runPlay(parsePlay(text).document, handlerNet).diagnostics.map((d) => d.code);
+		// Empty-binding complete with explicit value round-trips parse, print, and playStepText.
+		const noBindVal = parsePlay("complete [work] ok <- ()\n");
+		expect(noBindVal.diagnostics).toStrictEqual([]);
+		expect(printPlay(noBindVal.document)).toBe("complete [work] ok <- ()\n");
+		expect(
+			counterexamplePlay({
+				net: undefined,
+				path: [
+					{
+						kind: "complete",
+						transition: transitionId("work"),
+						binding: { x: "a", y: "t1" },
+						variant: "ok",
+						value: "ok",
+					},
+					{ kind: "complete", transition: transitionId("work"), binding: {}, variant: "drop", value: null },
+				],
+				marking: {},
+				quiescent: false,
+				empty: [],
+			}),
+		).toStrictEqual(['complete [work] ok x = "a", y = "t1" <- "ok"', "complete [work] drop"]);
 
-		// Ambiguous complete, missing in-flight, quiescent with in-flight, and fire on handler.
-		const fireHandler = parsePlay('fire [work] x = "a"\n');
-		expect(runPlay(fireHandler.document, handlerNet).diagnostics.map((d) => d.message)).toStrictEqual([
-			"work is a handler; use reserve [work] and complete [work] <variant>",
+		// Parse errors on malformed complete and handler expect statements.
+		expect(parsePlay("complete [work]\n").diagnostics.map((d) => d.message)).toStrictEqual([
+			"expected the name of the variant, found the end of the line",
 		]);
-		expect(codes("complete [work] missing\n")).toStrictEqual(["PL203"]);
-		expect(codes("reserve [ghost]\nexpect [ghost] empty\n")).toStrictEqual(["PL203", "PL203"]);
-		expect(codes("complete [work] ok\n")).toStrictEqual(["PL301"]);
-		expect(codes('reserve [work] x = "a"\nreserve [work] x = "b"\ncomplete [work] ok\n')).toStrictEqual(["PL302"]);
-		expect(codes('reserve [work] x = "a"\ncomplete [work] ok x = "b"\n')).toStrictEqual(["PL302"]);
-		expect(codes('reserve [work] x = "a"\nreserve [work] x = "b"\nexpect quiescent\n')).toStrictEqual(["PL307"]);
-		expect(codes('reserve [work] x = "a"\nexpect [work] empty\n')).toStrictEqual(["PL307"]);
-		expect(codes('reserve [work] x = "a"\nexpect [work] count 2\n')).toStrictEqual(["PL307"]);
+		expect(parsePlay("expect [work] count bad\n").diagnostics.map((d) => d.message)).toStrictEqual([
+			"expected a count of in-flight activations, found `bad`",
+		]);
+
+		const diagSummary = (
+			text: string,
+		): readonly { readonly code: string; readonly message: string; readonly details: readonly string[] }[] =>
+			runPlay(parsePlay(text).document, handlerNet).diagnostics.map(({ code, message, details }) => ({
+				code,
+				message,
+				details,
+			}));
+
+		// Fire on handler, unknown variant, wrong variant value colour, unknown handler, unknown transition in enabled.
+		expect(diagSummary('fire [work] x = "a"\n')).toStrictEqual([
+			{
+				code: "PL203",
+				message: "work is a handler; use reserve [work] and complete [work] <variant>",
+				details: [],
+			},
+		]);
+		expect(diagSummary("complete [work] missing\n")).toStrictEqual([
+			{ code: "PL203", message: "handler work has no variant missing; its variants: ok, drop", details: [] },
+		]);
+		expect(diagSummary('complete [work] ok <- "bad"\n')).toStrictEqual([
+			{ code: "PL207", message: 'token "bad" is not in UNIT, the colour set of variant ok of work', details: [] },
+		]);
+		expect(diagSummary("reserve [ghost]\nexpect [ghost] empty\nexpect enabled [ghost]\n")).toStrictEqual([
+			{ code: "PL203", message: "handler ghost is not in the net", details: [] },
+			{ code: "PL203", message: "handler ghost is not in the net", details: [] },
+			{ code: "PL203", message: "transition ghost is not in the net", details: [] },
+		]);
+
+		// Runtime diagnostics: missing in-flight, ambiguous match, no match, quiescent with in-flight, handler counts.
+		expect(diagSummary("complete [work] ok\n")).toStrictEqual([
+			{ code: "PL301", message: "handler work has no in-flight activation to complete", details: [] },
+		]);
+		expect(
+			diagSummary('reserve [work] x = "a", y = "t1"\nreserve [work] x = "b", y = "t2"\ncomplete [work] ok\n'),
+		).toStrictEqual([
+			{
+				code: "PL302",
+				message: "2 in-flight activations of [work] match; give the value of more variables",
+				details: ["in-flight activations:", '  [work] x = "a", y = "t1"', '  [work] x = "b", y = "t2"'],
+			},
+		]);
+		expect(diagSummary('reserve [work] x = "a", y = "t1"\ncomplete [work] ok x = "b"\n')).toStrictEqual([
+			{
+				code: "PL302",
+				message: 'no in-flight activation of [work] x = "b" matches',
+				details: ["in-flight activations:", '  [work] x = "a", y = "t1"'],
+			},
+		]);
+		expect(
+			diagSummary(
+				'reserve [work] x = "a", y = "t1"\nreserve [work] x = "b", y = "t2"\nreserve [other] x = "a"\nexpect quiescent\n',
+			),
+		).toStrictEqual([
+			{
+				code: "PL307",
+				message: "expected no transition to be enabled and no handler in flight; in flight: [work] [other]",
+				details: [],
+			},
+		]);
+		expect(diagSummary('reserve [work] x = "a", y = "t1"\nexpect [work] empty\n')).toStrictEqual([
+			{ code: "PL307", message: "expected [work] to have no in-flight, but it has 1", details: [] },
+		]);
+		expect(diagSummary('reserve [work] x = "a", y = "t1"\nexpect [work] count 2\n')).toStrictEqual([
+			{ code: "PL307", message: "expected [work] to have 2 in-flight, but it has 1", details: [] },
+		]);
 
 		// Multiple identical in-flight reservations are interchangeable and can complete one by one.
 		const unitHandlerNet = lowered("(p) -> [h]\nhandler [h]\n  variant ok: -> (q)\nmarking initial (p) <- 2 * ()\n");
