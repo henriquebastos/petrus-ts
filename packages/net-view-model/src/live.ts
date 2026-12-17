@@ -1,4 +1,4 @@
-import type { Recording, ViewFrame, ViewMarking, ViewNote } from "./model.ts";
+import type { Recording, ViewFrame, ViewInFlight, ViewMarking, ViewNote } from "./model.ts";
 
 /**
  * What a host sends to a display that follows a running net instance.
@@ -22,6 +22,7 @@ export type LiveMessage =
 			readonly from: number;
 			readonly frames: readonly ViewFrame[];
 			readonly committedMarking: ViewMarking;
+			readonly committedInFlight: readonly ViewInFlight[];
 	  }
 	| { readonly type: "note"; readonly seq: number; readonly note: ViewNote }
 	| { readonly type: "starting" }
@@ -67,7 +68,12 @@ function withFrames(view: LiveView, update: Extract<LiveMessage, { type: "frames
 	if (held === null || view.status.type !== "following" || update.from !== held.frames.length) return "resync";
 	return {
 		...view,
-		recording: { ...held, frames: [...held.frames, ...update.frames], committedMarking: update.committedMarking },
+		recording: {
+			...held,
+			frames: [...held.frames, ...update.frames],
+			committedMarking: update.committedMarking,
+			committedInFlight: update.committedInFlight,
+		},
 	};
 }
 

@@ -34,11 +34,9 @@ async function remindedAt5(handler: Execution): Promise<Opened> {
 	return { disk, process, instance };
 }
 
-/** The time at which the log holds the result of the operation `remind/1`, or undefined when it holds none. */
+/** The time at which the log holds the completion of the operation `remind/1`, or undefined when it holds none. */
 function resultTime(disk: Disk): number | undefined {
-	return lastState(disk.history()).log.find(
-		(entry) => entry.kind === "ingress" && entry.requestId === "result:remind/1",
-	)?.at;
+	return lastState(disk.history()).log.find((entry) => entry.kind === "complete" && entry.opId === "remind/1")?.at;
 }
 
 describe("delayed results", () => {
@@ -75,7 +73,7 @@ describe("delayed results", () => {
 			]);
 			expect(handler.runs()).toBe(1);
 			expect(resultTime(disk)).toBeUndefined();
-			expect(lastState(disk.history()).marking).toStrictEqual({ "remind:busy": [{ r: "r1" }] });
+			expect(lastState(disk.history()).marking).toStrictEqual({});
 		},
 	);
 
@@ -90,7 +88,7 @@ describe("delayed results", () => {
 		expect(more).toStrictEqual([]);
 		expect(() => {
 			throw report;
-		}).toThrow(/^invalid batch result:remind\/1: /);
+		}).toThrow(/^invalid result for remind\/1: /);
 		expect(handler.runs()).toBe(1);
 		expect(disk.clock.now()).toBe(15);
 		expect(resultTime(disk)).toBeUndefined();

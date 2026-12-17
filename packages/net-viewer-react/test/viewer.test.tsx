@@ -618,3 +618,72 @@ test("the tape of a recording without frames has no tick, and no mark at a place
 	const marks = [...document.querySelectorAll<HTMLElement>(".tape-cursor")].map((mark) => mark.style.left);
 	expect(marks).toStrictEqual(["75%"]);
 });
+
+test("renders handler nodes with in-flight badges, reserve/complete inspector details, and variant history labels", () => {
+	const handlerRecording = {
+		format: "petrus-recording-2" as const,
+		source: "handler fixture",
+		title: "Handler flow",
+		nodes: [
+			{ id: "place:inbox", name: "inbox", kind: "place" as const, detail: "Item" },
+			{ id: "handler:check", name: "check", kind: "handler" as const, detail: "item" },
+			{ id: "place:reports", name: "reports", kind: "place" as const, detail: "Report" },
+		],
+		arcs: [
+			{ id: "in", source: "place:inbox", target: "handler:check", label: "item" },
+			{ id: "out", source: "handler:check", target: "place:reports", label: "pass | warn" },
+		],
+		frames: [
+			{ kind: "initial" as const, label: "Empty", at: null, binding: {}, marking: {}, enabled: [], inFlight: [] },
+			{
+				kind: "reserve" as const,
+				label: "check",
+				opId: "check/1",
+				at: 1,
+				binding: { item: "pr-1" },
+				marking: {},
+				enabled: [],
+				inFlight: [{ opId: "check/1", transition: "check", binding: { item: "pr-1" } }],
+			},
+			{
+				kind: "complete" as const,
+				label: "check",
+				opId: "check/1",
+				variant: "warn",
+				value: { status: "warn" },
+				at: 2,
+				binding: { item: "pr-1" },
+				marking: { reports: [{ status: "warn" }] },
+				enabled: [],
+				inFlight: [],
+			},
+		],
+		committedMarking: { reports: [{ status: "warn" }] },
+		committedInFlight: [],
+	};
+	const handlerLayout: NetLayout = {
+		positions: {
+			"place:inbox": { x: 0, y: 0 },
+			"handler:check": { x: 100, y: 0 },
+			"place:reports": { x: 200, y: 0 },
+		},
+		routes: {},
+		inscriptionPoints: {},
+	};
+	render(
+		<Viewer recording={handlerRecording} layout={handlerLayout} timer={idle} feed={undefined} clock={undefined} />,
+	);
+	press("]");
+	expect(sentence()).toBe("reserved check");
+	expect(node("handler:check").getAttribute("data-in-flight")).toBe("1");
+	expect(node("handler:check").querySelector(".pending-badge")?.textContent).toBe("1");
+	expect(node("handler:check").querySelector('[data-flash="true"]')).not.toBeNull();
+	expect(screen.getByText("check/1")).toBeDefined();
+	fireEvent.click(node("handler:check"));
+	expect(screen.getByRole("list", { name: "In-flight activations" }).textContent).toContain("check/1");
+	press("]");
+	expect(sentence()).toBe("completed check");
+	expect(node("handler:check").getAttribute("data-in-flight")).toBe("0");
+	expect(screen.getByText("warn")).toBeDefined();
+	expect(screen.getByLabelText("Result value").textContent).toBe('{"status":"warn"}');
+});

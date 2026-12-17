@@ -182,74 +182,36 @@ function sumTokens(marking: Readonly<Record<string, readonly unknown[]>>, places
 	return places.reduce((sum, name) => sum + (marking[name]?.length ?? 0), 0);
 }
 
-/** Asserts all structural `PA304` conservation invariants hold on `marking` (including runtime `:busy` places). */
-function assertStructuralInvariants(marking: Readonly<Record<string, readonly unknown[]>>): void {
+function sumInFlight(inFlight: readonly { readonly transition: string }[], handlers: readonly string[]): number {
+	const set = new Set(handlers);
+	return inFlight.filter(({ transition }) => set.has(transition)).length;
+}
+
+/** Asserts all structural `PA304` conservation invariants hold on `(marking, inFlight)` using authored places & handlers. */
+function assertStructuralInvariants(
+	marking: Readonly<Record<string, readonly unknown[]>>,
+	inFlight: readonly { readonly transition: string }[],
+): void {
+	expect(sumTokens(marking, ["review.current"])).toBe(1);
 	expect(
-		sumTokens(marking, [
-			"review.current",
-			"review.adopt:busy",
-			"review.select:busy",
-			"review.classify:busy",
-			"review.withhold:busy",
-			"ci.start_ci:busy",
-			"ci.discard_stale_ci:busy",
-			"ci.ci_passed:busy",
-			"ci.ci_failed:busy",
-			"ci.budget_spent:busy",
-			"gate.join:busy",
-		]),
+		sumTokens(marking, ["review.memory", "review.work", "review.reports"]) + sumInFlight(inFlight, ["review.review"]),
+	).toBe(1);
+	expect(sumTokens(marking, ["review.review_ready"])).toBe(1);
+	expect(
+		sumTokens(marking, ["ci.ci_cursor", "ci.ci_queue", "ci.ci_event"]) + sumInFlight(inFlight, ["ci.run_ci"]),
 	).toBe(1);
 	expect(
-		sumTokens(marking, [
-			"review.memory",
-			"review.select:busy",
-			"review.work",
-			"review.review:busy",
-			"review.reports",
-			"review.classify:busy",
-			"review.withhold:busy",
-		]),
+		sumTokens(marking, ["ci.fix_budget", "ci.fix_request"]) + sumInFlight(inFlight, ["ci.diagnose_and_fix"]),
 	).toBe(1);
-	expect(sumTokens(marking, ["review.review_ready", "review.classify:busy", "gate.join:busy"])).toBe(1);
+	expect(sumTokens(marking, ["ci.ci_green"])).toBe(1);
 	expect(
-		sumTokens(marking, [
-			"ci.ci_cursor",
-			"ci.start_ci:busy",
-			"ci.ci_queue",
-			"ci.run_ci:busy",
-			"ci.ci_event",
-			"ci.discard_stale_ci:busy",
-			"ci.ci_passed:busy",
-			"ci.ci_failed:busy",
-			"ci.budget_spent:busy",
-		]),
-	).toBe(1);
-	expect(
-		sumTokens(marking, [
-			"ci.fix_budget",
-			"ci.ci_failed:busy",
-			"ci.budget_spent:busy",
-			"ci.fix_request",
-			"ci.diagnose_and_fix:busy",
-		]),
-	).toBe(1);
-	expect(sumTokens(marking, ["ci.ci_green", "ci.ci_passed:busy", "gate.join:busy"])).toBe(1);
-	expect(
-		sumTokens(marking, [
-			"gate.decided",
-			"gate.pr_aborted",
-			"gate.join:busy",
-			"gate.decision",
-			"gate.approve_action:busy",
-			"gate.outbox",
-			"gate.publish:busy",
-			"gate.escalate_ci:busy",
-		]),
+		sumTokens(marking, ["gate.decided", "gate.pr_aborted", "gate.decision", "gate.outbox"]) +
+			sumInFlight(inFlight, ["gate.approve_action", "gate.publish", "gate.escalate_ci"]),
 	).toBe(1);
 }
 
 function hasInitializedCurrent(marking: Readonly<Record<string, readonly unknown[]>>): boolean {
-	return sumTokens(marking, ["review.current", "review.adopt:busy"]) > 0;
+	return sumTokens(marking, ["review.current"]) > 0;
 }
 
 /**
@@ -263,7 +225,7 @@ export function assertReplayMatchesState(state: NetInstanceState): void {
 	expect(equal(frames.at(-1)?.marking, state.marking)).toBe(true);
 	for (const frame of frames.slice(1)) {
 		if (hasInitializedCurrent(frame.marking)) {
-			assertStructuralInvariants(frame.marking);
+			assertStructuralInvariants(frame.marking, frame.inFlight);
 		}
 	}
 }

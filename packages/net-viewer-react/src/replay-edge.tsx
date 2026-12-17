@@ -3,10 +3,16 @@ import type { Edge, EdgeProps } from "@xyflow/react";
 import { BaseEdge, getBezierPath } from "@xyflow/react";
 import type { Point } from "@petrus/net-view-model";
 
+export type PulseKind = "occurrence" | "reserve" | "complete";
+
 type ArcData = {
 	readonly pulse: number;
-	/** The id of the transition that fired in the last forward step, or null after a jump. */
+	/** The id of the transition or handler that stepped in the last forward step, or null after a jump. */
 	readonly firedId: string | null;
+	/** What kind of step produced the pulse. Defaults to `"occurrence"`. */
+	readonly pulseKind?: PulseKind | undefined;
+	/** Target place node ids that received tokens during a `"complete"` pulse. */
+	readonly producedTargets?: ReadonlySet<string> | undefined;
 	/** The points of the layout's route, and none for an arc that the layout does not route. */
 	readonly route: readonly Point[];
 	/** The layout's inscription point of the arc, or `undefined` when the layout gives none. */
@@ -14,37 +20,60 @@ type ArcData = {
 };
 type ReplayArc = Edge<ArcData> & { readonly data: ArcData };
 type Role = "input" | "output";
+type TravelSpec = { readonly role: Role; readonly startMs: number };
 
 /** A lead dot and two fading dots behind it, in milliseconds after the start of their phase. */
 const trailDelays = [0, 36, 54] as const;
-/**
- * Input arcs carry their dots first. Output arcs start when those arrive: a dot travels for 300 ms, as `style.css`
- * says.
- */
-const phaseStart: Readonly<Record<Role, number>> = { input: 0, output: 300 };
 const cornerRadius = 10;
 /** The arrowhead stops short of the node, so it does not touch the shape. */
 const nodeGap = 6;
 
-/** What an arc is to the transition that fired, or null for an arc of another transition. */
-function roleOf(source: string, target: string, firedId: string | null): Role | null {
-	if (target === firedId) return "input";
-	return source === firedId ? "output" : null;
+function travelForOccurrence(source: string, target: string, firedId: string): TravelSpec | null {
+	if (target === firedId) return { role: "input", startMs: 0 };
+	return source === firedId ? { role: "output", startMs: 300 } : null;
+}
+
+function travelForComplete(
+	source: string,
+	target: string,
+	firedId: string,
+	producedTargets: ReadonlySet<string> | undefined,
+): TravelSpec | null {
+	if (source !== firedId) return null;
+	if (producedTargets !== undefined && !producedTargets.has(target)) return null;
+	return { role: "output", startMs: 0 };
+}
+
+function travelForReserve(target: string, firedId: string): TravelSpec | null {
+	return target === firedId ? { role: "input", startMs: 0 } : null;
+}
+
+function travelByKind(source: string, target: string, firedId: string, data: ArcData): TravelSpec | null {
+	const kind = data.pulseKind ?? "occurrence";
+	if (kind === "reserve") return travelForReserve(target, firedId);
+	if (kind === "complete") return travelForComplete(source, target, firedId, data.producedTargets);
+	return travelForOccurrence(source, target, firedId);
+}
+
+/** What an arc carries for the active pulse, or null when the arc is idle. */
+function travelOf(source: string, target: string, data: ArcData): TravelSpec | null {
+	if (data.pulse === 0 || data.firedId === null) return null;
+	return travelByKind(source, target, data.firedId, data);
 }
 
 function Travel({ path, source, target, data }: EdgeProps<ReplayArc> & { readonly path: string }): ReactElement | null {
-	const role = roleOf(source, target, data.firedId);
-	if (data.pulse === 0 || role === null) return null;
+	const travel = travelOf(source, target, data);
+	if (travel === null) return null;
 	return (
 		<>
 			{trailDelays.map((delay, index) => (
 				<circle
 					key={`${String(data.pulse)}-${String(index)}`}
 					className="travel-token"
-					data-role={role}
+					data-role={travel.role}
 					data-trail={index > 0 ? "true" : undefined}
 					r={index === 0 ? 5 : 3}
-					style={{ offsetPath: `path("${path}")`, animationDelay: `${String(phaseStart[role] + delay)}ms` }}
+					style={{ offsetPath: `path("${path}")`, animationDelay: `${String(travel.startMs + delay)}ms` }}
 				/>
 			))}
 		</>

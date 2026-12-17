@@ -28,7 +28,11 @@ export function createStaleReadRuntime(options: RuntimeOptions): Runtime {
 						writeNetInstance(draft, options.name, planned.indexed.journal, planned.appended);
 						for (const operation of planned.started) await parts.start(tx, conversationId, operation, at);
 					}
-					return { ingress: planned.ingress, fired: planned.kind === "applied" ? planned.fired : [] };
+					return {
+						ingress: planned.ingress,
+						fired: planned.kind === "applied" ? planned.fired : [],
+						reserved: planned.kind === "applied" ? planned.reserved : [],
+					};
 				}, context);
 			},
 		}),

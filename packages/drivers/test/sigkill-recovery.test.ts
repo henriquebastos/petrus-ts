@@ -6,9 +6,8 @@ import { join } from "node:path";
 import { copyJson } from "@earendil-works/chord/json";
 import { arr, compile, int, lit, map, obj, opt, str, union, unknown } from "@earendil-works/pi-schema";
 import { readNet } from "@petrus/net-text";
-import type { Marking, Net, PlaceId, Token } from "@petrus/petri-net";
-import { fire, placeId, transitionId } from "@petrus/petri-net";
-import { withHandlers } from "@petrus/runtime";
+import type { Binding, Marking, Net, PlaceId, Token } from "@petrus/petri-net";
+import { completeHandler, fire, placeId, reserveHandler, transitionId } from "@petrus/petri-net";
 import { afterEach, describe, expect, onTestFinished, test } from "vitest";
 import { SIGKILL_PNET, SIGKILL_WORKER_PATH } from "./sigkill-worker.ts";
 
@@ -32,6 +31,21 @@ const logEntrySchema = union([
 		kind: lit("occurrence"),
 		transition: str(),
 		binding: map(unknown()),
+		at: int({ minimum: 0 }),
+	}),
+	obj({
+		kind: lit("reserve"),
+		opId: str(),
+		transition: str(),
+		binding: map(unknown()),
+		at: int({ minimum: 0 }),
+	}),
+	obj({
+		kind: lit("complete"),
+		opId: str(),
+		transition: str(),
+		variant: str(),
+		value: unknown(),
 		at: int({ minimum: 0 }),
 	}),
 ]);
@@ -66,6 +80,21 @@ type LogEntryRecord =
 			readonly kind: "occurrence";
 			readonly transition: string;
 			readonly binding: Readonly<Record<string, unknown>>;
+			readonly at: number;
+	  }
+	| {
+			readonly kind: "reserve";
+			readonly opId: string;
+			readonly transition: string;
+			readonly binding: Readonly<Record<string, unknown>>;
+			readonly at: number;
+	  }
+	| {
+			readonly kind: "complete";
+			readonly opId: string;
+			readonly transition: string;
+			readonly variant: string;
+			readonly value: unknown;
 			readonly at: number;
 	  };
 
@@ -215,10 +244,65 @@ function mergeIngress(marking: Marking, tokens: Readonly<Record<string, readonly
 
 function replayLogToMarking(net: Net, log: readonly LogEntryRecord[]): Marking {
 	let marking: Marking = {};
+	const inFlight = new Map<string, Binding>();
 	for (const entry of log) {
-		marking = entry.kind === "ingress" ? mergeIngress(marking, entry.tokens) : applyOccurrence(net, marking, entry);
+		marking = applyLogEntry(net, marking, inFlight, entry);
 	}
 	return marking;
+}
+
+function applyLogEntry(net: Net, marking: Marking, inFlight: Map<string, Binding>, entry: LogEntryRecord): Marking {
+	if (entry.kind === "ingress") {
+		return mergeIngress(marking, entry.tokens);
+	}
+	if (entry.kind === "occurrence") {
+		return applyOccurrence(net, marking, entry);
+	}
+	if (entry.kind === "reserve") {
+		return applyReserve(net, marking, inFlight, entry);
+	}
+	return applyComplete(net, marking, inFlight, entry);
+}
+
+function applyReserve(
+	net: Net,
+	marking: Marking,
+	inFlight: Map<string, Binding>,
+	entry: Extract<LogEntryRecord, { readonly kind: "reserve" }>,
+): Marking {
+	const handler = (net.handlers ?? []).find((item) => item.id === transitionId(entry.transition));
+	if (handler === undefined) {
+		throw new Error(`unknown handler in log: ${entry.transition}`);
+	}
+	const binding: Record<string, Token> = {};
+	for (const [key, value] of Object.entries(entry.binding)) {
+		binding[key] = toToken(value);
+	}
+	const stepped = reserveHandler(handler, binding, marking);
+	if (!stepped.ok) {
+		throw new Error(`reserve replay failed on ${entry.transition}: ${stepped.error.kind}`);
+	}
+	inFlight.set(entry.opId, binding);
+	return stepped.value;
+}
+
+function applyComplete(
+	net: Net,
+	marking: Marking,
+	inFlight: Map<string, Binding>,
+	entry: Extract<LogEntryRecord, { readonly kind: "complete" }>,
+): Marking {
+	const handler = (net.handlers ?? []).find((item) => item.id === transitionId(entry.transition));
+	const binding = inFlight.get(entry.opId);
+	if (handler === undefined || binding === undefined) {
+		throw new Error(`unknown completion in log: ${entry.opId}`);
+	}
+	const stepped = completeHandler(handler, binding, { variant: entry.variant, value: toToken(entry.value) }, marking);
+	if (!stepped.ok) {
+		throw new Error(`complete replay failed on ${entry.opId}: ${stepped.error.kind}`);
+	}
+	inFlight.delete(entry.opId);
+	return stepped.value;
 }
 
 function applyOccurrence(
@@ -272,7 +356,7 @@ describe("real SIGKILL crash recovery over SQLite storage", () => {
 		if (!parsed.ok) {
 			throw new Error("invalid sigkill pnet");
 		}
-		const replayNet = withHandlers(parsed.value.net, parsed.value.handlers);
+		const replayNet = parsed.value.net;
 		const dir = mkdtempSync(join(tmpdir(), "petrus-drivers-sigkill-"));
 		onTestFinished(() => {
 			rmSync(dir, { recursive: true, force: true });

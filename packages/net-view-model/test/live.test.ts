@@ -1,6 +1,6 @@
 import { fc, test } from "@fast-check/vitest";
 import { describe, expect } from "vitest";
-import type { LiveMessage, LiveView, Recording, ViewFrame, ViewMarking, ViewNote } from "../src/index.ts";
+import type { LiveMessage, LiveView, Recording, ViewFrame, ViewInFlight, ViewMarking, ViewNote } from "../src/index.ts";
 import { applyLive, readLiveMessage } from "../src/index.ts";
 
 /** Values that JSON keeps as they are. */
@@ -16,21 +16,53 @@ const marking: fc.Arbitrary<ViewMarking> = fc.dictionary(
 	fc.array(token, { maxLength: 3 }),
 	plain,
 );
+const inFlightList: fc.Arbitrary<readonly ViewInFlight[]> = fc.array(
+	fc.record(
+		{
+			opId: fc.constantFrom("read/1", "read/2"),
+			transition: fc.constant("read"),
+			binding: fc.dictionary(fc.constantFrom("save", "turn"), token, plain),
+		},
+		plain,
+	),
+	{ maxLength: 2 },
+);
 /** The fields that a frame of an entry of the log has, whatever its kind. */
 const entryFields = {
-	label: fc.constantFrom("save:1", "read", "read:nothing"),
+	label: fc.constantFrom("save:1", "read"),
 	at: fc.nat({ max: 9 }),
 	marking,
 	enabled: fc.array(fc.record({ transition: fc.constant("read"), binding: fc.constant({}) }, plain), {
 		maxLength: 2,
 	}),
+	inFlight: inFlightList,
 };
-/** A frame of an entry of the log. Only an occurrence has a binding that holds values. */
+/** A frame of an entry of the log. */
 const frame: fc.Arbitrary<ViewFrame> = fc.oneof(
 	fc.record({ kind: fc.constant<"ingress">("ingress"), binding: fc.constant({}), ...entryFields }, plain),
 	fc.record(
 		{
 			kind: fc.constant<"occurrence">("occurrence"),
+			binding: fc.dictionary(fc.constantFrom("save", "turn"), token, plain),
+			...entryFields,
+		},
+		plain,
+	),
+	fc.record(
+		{
+			kind: fc.constant<"reserve">("reserve"),
+			opId: fc.constantFrom("read/1", "read/2"),
+			binding: fc.dictionary(fc.constantFrom("save", "turn"), token, plain),
+			...entryFields,
+		},
+		plain,
+	),
+	fc.record(
+		{
+			kind: fc.constant<"complete">("complete"),
+			opId: fc.constantFrom("read/1", "read/2"),
+			variant: fc.constantFrom("ok", "nothing"),
+			value: token,
 			binding: fc.dictionary(fc.constantFrom("save", "turn"), token, plain),
 			...entryFields,
 		},
@@ -44,17 +76,23 @@ const initial: ViewFrame = {
 	binding: {},
 	marking: {},
 	enabled: [],
+	inFlight: [],
 };
 
-function recordingOf(frames: readonly ViewFrame[], committedMarking: ViewMarking): Recording {
+function recordingOf(
+	frames: readonly ViewFrame[],
+	committedMarking: ViewMarking,
+	committedInFlight: readonly ViewInFlight[] = [],
+): Recording {
 	return {
-		format: "petrus-recording-1",
+		format: "petrus-recording-2",
 		title: "Chat",
 		source: "test",
 		nodes: [{ id: "place:p", kind: "place", name: "p", detail: "P" }],
 		arcs: [],
 		frames: [initial, ...frames],
 		committedMarking,
+		committedInFlight,
 	};
 }
 
@@ -68,26 +106,33 @@ const note: fc.Arbitrary<ViewNote> = fc.record(
 	plain,
 );
 
-/** A run as a host sends it: a snapshot of the first frames, then the rest in pieces, each with its committed marking. */
+/** A run as a host sends it: a snapshot of the first frames, then the rest in pieces, each with its committed state. */
 const run = fc
 	.record({
 		start: fc.array(frame, { maxLength: 3 }),
-		pieces: fc.array(fc.record({ frames: fc.array(frame, { maxLength: 3 }), committedMarking: marking }, plain), {
-			maxLength: 4,
-		}),
+		pieces: fc.array(
+			fc.record(
+				{ frames: fc.array(frame, { maxLength: 3 }), committedMarking: marking, committedInFlight: inFlightList },
+				plain,
+			),
+			{ maxLength: 4 },
+		),
 		committedMarking: marking,
+		committedInFlight: inFlightList,
 	})
-	.map(({ start, pieces, committedMarking }) => {
+	.map(({ start, pieces, committedMarking, committedInFlight }) => {
 		const messages: LiveMessage[] = [
-			{ type: "recording", instance: "i", recording: recordingOf(start, committedMarking) },
+			{ type: "recording", instance: "i", recording: recordingOf(start, committedMarking, committedInFlight) },
 		];
 		let frames = start;
 		for (const piece of pieces) {
 			messages.push({ type: "frames", from: frames.length + 1, ...piece });
 			frames = [...frames, ...piece.frames];
 		}
-		const last = pieces.at(-1)?.committedMarking ?? committedMarking;
-		return { messages, whole: recordingOf(frames, last) };
+		const final = pieces.at(-1);
+		const lastMarking = final === undefined ? committedMarking : final.committedMarking;
+		const lastInFlight = final === undefined ? committedInFlight : final.committedInFlight;
+		return { messages, whole: recordingOf(frames, lastMarking, lastInFlight) };
 	});
 
 const following = { type: "following" } as const;
@@ -117,13 +162,13 @@ describe("applyLive", () => {
 			const view = applied(sent.messages);
 			const from = sent.whole.frames.length + offset;
 			fc.pre(from >= 0);
-			const next = applyLive(view, { type: "frames", from, frames, committedMarking });
+			const next = applyLive(view, { type: "frames", from, frames, committedMarking, committedInFlight: [] });
 			expect(next === "resync").toBe(offset !== 0);
 		},
 	);
 
 	test("frames before a snapshot, and frames after a failure, are a resync", () => {
-		const frames: LiveMessage = { type: "frames", from: 1, frames: [], committedMarking: {} };
+		const frames: LiveMessage = { type: "frames", from: 1, frames: [], committedMarking: {}, committedInFlight: [] };
 		expect(applyLive(null, frames)).toBe("resync");
 		const failed = applied([
 			{ type: "recording", instance: "i", recording: recordingOf([], {}) },
@@ -152,7 +197,7 @@ describe("applyLive", () => {
 	});
 
 	test("a starting before any snapshot is held with no recording, and frames after a starting are a resync", () => {
-		const frames: LiveMessage = { type: "frames", from: 1, frames: [], committedMarking: {} };
+		const frames: LiveMessage = { type: "frames", from: 1, frames: [], committedMarking: {}, committedInFlight: [] };
 		const starting = applied([{ type: "starting" }]);
 		expect(starting).toStrictEqual({ instance: null, recording: null, notes: [], status: { type: "starting" } });
 		expect(applyLive(starting, frames)).toBe("resync");
@@ -268,6 +313,7 @@ describe("readLiveMessage", () => {
 				from: fc.nat({ max: 4 }),
 				frames: fc.array(frame, { maxLength: 2 }),
 				committedMarking: marking,
+				committedInFlight: inFlightList,
 			},
 			plain,
 		),
@@ -297,7 +343,10 @@ describe("readLiveMessage", () => {
 			"a recording with no frame",
 			{ type: "recording", instance: "i", recording: { ...recordingOf([], {}), frames: [] } },
 		],
-		["frames from a negative position", { type: "frames", from: -1, frames: [], committedMarking: {} }],
+		[
+			"frames from a negative position",
+			{ type: "frames", from: -1, frames: [], committedMarking: {}, committedInFlight: [] },
+		],
 		["a note with no text", { type: "note", seq: 0, note: { position: 0, at: 0, source: "host" } }],
 		["a failure with no message", { type: "failed" }],
 		[

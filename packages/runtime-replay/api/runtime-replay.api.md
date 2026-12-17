@@ -4,11 +4,13 @@
 
 ```ts
 
+import type { Binding } from '@petrus/petri-net';
 import type { LiveMessage } from '@petrus/net-view-model';
 import type { LogEntry } from '@petrus/runtime';
 import type { Marking } from '@petrus/petri-net';
 import type { Net } from '@petrus/petri-net';
 import type { NetInstanceState } from '@petrus/runtime';
+import type { TransitionId } from '@petrus/petri-net';
 import type { ViewFrame } from '@petrus/net-view-model';
 
 // @public
@@ -38,11 +40,19 @@ export function replay(net: Net, log: readonly LogEntry[]): readonly ViewFrame[]
 // @public
 export type Replayed = {
     readonly marking: Marking;
+    readonly inFlight: readonly ReplayInFlight[];
     readonly frame: ViewFrame;
 };
 
 // @public
-export function replayEntry(net: Net, before: Marking, entry: LogEntry): Replayed;
+export function replayEntry(net: Net, before: Marking, entry: LogEntry, inFlight: readonly ReplayInFlight[], logIndex: number): Replayed;
+
+// @public
+export type ReplayInFlight = {
+    readonly opId: string;
+    readonly transition: TransitionId;
+    readonly binding: Binding;
+};
 
 // (No @packageDocumentation comment for this package)
 

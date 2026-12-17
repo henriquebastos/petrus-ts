@@ -1,19 +1,35 @@
 import type { LiveMessage, LiveView, Recording, ViewFrame } from "@petrus/net-view-model";
 import { applyLive, readLiveMessage } from "@petrus/net-view-model";
 
-const empty: ViewFrame = { kind: "initial", label: "Initial marking", at: null, binding: {}, marking: {}, enabled: [] };
+const empty: ViewFrame = {
+	kind: "initial",
+	label: "Initial marking",
+	at: null,
+	binding: {},
+	marking: {},
+	enabled: [],
+	inFlight: [],
+};
 
 /** A frame after an ingress that put this many saves on the place `saves`. */
 function savesFrame(saves: number): ViewFrame {
 	const marking = { saves: Array.from({ length: saves }, () => "save") };
-	return { kind: "ingress", label: `save:${String(saves)}`, at: saves, binding: {}, marking, enabled: [] };
+	return {
+		kind: "ingress",
+		label: `save:${String(saves)}`,
+		at: saves,
+		binding: {},
+		marking,
+		enabled: [],
+		inFlight: [],
+	};
 }
 
 /** A recording of a net with one place and one transition, after this many saves. */
 export function recordingOf(saves: number, title = "chat.md"): Recording {
 	const frames = Array.from({ length: saves }, (_, index) => savesFrame(index + 1));
 	return {
-		format: "petrus-recording-1",
+		format: "petrus-recording-2",
 		title,
 		source: "test",
 		nodes: [
@@ -23,6 +39,7 @@ export function recordingOf(saves: number, title = "chat.md"): Recording {
 		arcs: [{ id: "read:input:0", source: "place:saves", target: "transition:read", label: "save" }],
 		frames: [empty, ...frames],
 		committedMarking: frames.at(-1)?.marking ?? {},
+		committedInFlight: [],
 	};
 }
 
@@ -33,7 +50,13 @@ export function snapshotOf(saves: number, instance = "state@1"): LiveMessage {
 /** The frames of the saves after `held`, up to `saves`, as the follower sends them. */
 export function framesOf(held: number, saves: number): LiveMessage {
 	const frames = Array.from({ length: saves - held }, (_, index) => savesFrame(held + index + 1));
-	return { type: "frames", from: held + 1, frames, committedMarking: frames.at(-1)?.marking ?? {} };
+	return {
+		type: "frames",
+		from: held + 1,
+		frames,
+		committedMarking: frames.at(-1)?.marking ?? {},
+		committedInFlight: [],
+	};
 }
 
 /** The messages of a feed, read from the texts of Server-Sent Events as they come. */

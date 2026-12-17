@@ -14,6 +14,7 @@ import type { ArtifactStore } from '@petrus/drivers';
 import type { CheckReport } from '@petrus/net-check';
 import type { Clock } from '@petrus/runtime';
 import type { Committed } from '@petrus/runtime';
+import type { CommittedCompletion } from '@petrus/runtime';
 import { compile } from '@earendil-works/pi-schema';
 import type { Context } from '@earendil-works/chord/context';
 import type { Contract } from '@earendil-works/chord';
@@ -766,7 +767,7 @@ export type PetrusHost = {
     readonly settle: (input: SettleInput, context?: Context) => Promise<SignalDelivery>;
     readonly decide: (input: DecideInput, context?: Context) => Promise<SignalDelivery>;
     readonly abort: (input: AbortInput, context?: Context) => Promise<"marked" | "terminal">;
-    readonly resolve: (input: ResolveInput, context?: Context) => Promise<Committed>;
+    readonly resolve: (input: ResolveInput, context?: Context) => Promise<CommittedCompletion>;
     readonly raiseStartLimit: (input: RaiseStartLimitInput, context?: Context) => Promise<Committed>;
     readonly archive: (instanceId: ConversationId, context?: Context) => Promise<StoredInstanceRecord>;
     readonly listInstances: (options?: ListInstancesOptions, context?: Context) => Promise<readonly InstanceSummary[]>;

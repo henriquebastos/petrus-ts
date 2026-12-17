@@ -488,9 +488,17 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 			ctx,
 		);
 		try {
-			// Paused instance (startLimit: 0) cannot be archived until resumed/settled.
-			await host.deploy({ workflowId: "paused-wf", pnetSource: pureOrderPnet, bindings: {}, startLimit: 0 });
-			const paused = await host.start({ workflowId: "paused-wf", initialTokens: { [placeId("ready")]: ["a"] } });
+			// Paused instance (startLimit: 0 on a handler net) cannot be archived until resumed/settled.
+			await host.deploy({
+				workflowId: "paused-wf",
+				pnetSource: humanGatePnet,
+				bindings: { approve: { driver: "human", config: { prompt: "Approve {{x}}" } } },
+				startLimit: 0,
+			});
+			const paused = await host.start({
+				workflowId: "paused-wf",
+				initialTokens: { [placeId("pending")]: ["ord-1"] },
+			});
 			await host.waitUntilQuiescent(ctx);
 			await expect(host.archive(paused.instanceId)).rejects.toThrow("cannot archive paused instance");
 

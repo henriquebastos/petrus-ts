@@ -45,12 +45,12 @@ async function firstProcess(directory: string): Promise<NetInstanceState> {
 }
 
 describe("a Harness over JSONL storage", () => {
-	test("reopen settles an admitted reply once without resetting its start budget", async () => {
+	test("reopen preserves committed atomic replies and rejects duplicate redeliveries without consuming handler budget", async () => {
 		const directory = join(mkdtempSync(join(tmpdir(), "comment-replies-")), "state");
 		const first = await openOver(directory);
 		await handleDelivery(first.instance, opened, context);
 		await handleDelivery(first.instance, comment, context);
-		expect(await first.instance.inFlight(context)).toHaveLength(1);
+		expect(await first.instance.inFlight(context)).toStrictEqual([]);
 		const admitted = await first.instance.state(context);
 		await first.close();
 		const second = await openOver(directory);
@@ -59,11 +59,9 @@ describe("a Harness over JSONL storage", () => {
 		await handleDelivery(second.instance, comment, context);
 		await second.settle();
 		expect(await second.instance.inFlight(context)).toStrictEqual([]);
-		expect(await second.instance.budget(context)).toStrictEqual({ ceiling: 10_000, used: 1, paused: false });
+		expect(await second.instance.budget(context)).toStrictEqual({ ceiling: 10_000, used: 0, paused: false });
 		const settled = await second.instance.state(context);
-		expect(
-			settled.log.filter((entry) => entry.kind === "ingress" && entry.requestId.startsWith("result:")),
-		).toHaveLength(1);
+		expect(settled.log.map((entry) => entry.kind)).toStrictEqual(["ingress", "ingress", "occurrence"]);
 		expect(settled.marking).toStrictEqual({
 			replies: [{ repo: 4001, pr: 7, comment: 501 }],
 			free: [{ repo: 4001, pr: 7 }],
@@ -73,13 +71,7 @@ describe("a Harness over JSONL storage", () => {
 	test("a new Harness over the same JSONL directory reads what the last commit wrote", async () => {
 		const directory = join(mkdtempSync(join(tmpdir(), "comment-replies-")), "state");
 		const committed = await firstProcess(directory);
-		expect(committed.log.map((entry) => entry.kind)).toStrictEqual([
-			"ingress",
-			"ingress",
-			"occurrence",
-			"ingress",
-			"occurrence",
-		]);
+		expect(committed.log.map((entry) => entry.kind)).toStrictEqual(["ingress", "ingress", "occurrence"]);
 		const { instance, close } = await openOver(directory);
 		onTestFinished(close);
 		expect(await instance.state(context)).toStrictEqual(committed);

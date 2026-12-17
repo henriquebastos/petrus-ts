@@ -1,40 +1,27 @@
 import fc from "fast-check";
-import type { Binding, Token, Transition } from "@petrus/petri-net";
-import {
-	addTokensIndexed,
-	enabledElements,
-	enabledElementsIndexed,
-	fire,
-	indexMarking,
-	markingOfIndexed,
-	markingProblems,
-	netProblems,
-	placeId,
-	tokenKey,
-	transitionId,
-} from "@petrus/petri-net";
+import { markingOfIndexed, transitionId } from "@petrus/petri-net";
 import { describe, expect, onTestFinished, test } from "vitest";
 import type {
+	Complete,
 	Execution,
 	HandlerTransition,
-	Ingress,
 	NetInstance,
 	NetInstanceState,
 	Operation,
+	Reserve,
 	RuntimeOptions,
 } from "../src/index.ts";
-import { busyPlaceId, createRuntime, resultPlaceId, withHandlers } from "../src/index.ts";
-import { resultToken } from "../src/handlers.ts";
+import { createRuntime } from "../src/index.ts";
+import { BrokenNetInstance } from "../src/net-instance.ts";
+import { viewOf } from "../src/net-instance-view.ts";
 import {
-	admitResult,
+	admitCompletion,
 	hostBatchProblems,
+	operationsFromReserves,
 	operationsInFlight,
-	operationsStartedFrom,
 	startedOperation,
 	startedOperations,
 } from "../src/operations.ts";
-import { viewOf } from "../src/net-instance-view.ts";
-import { BrokenNetInstance } from "../src/net-instance.ts";
 import type { BrokenRun } from "./broken-instance.ts";
 import { afterEnqueue, brokenRun, lostPlace, otherNet, restlessJobsNet, shiftedLog } from "./broken-instance.ts";
 import type { Disk, Process, TestClock } from "./disk.ts";
@@ -55,20 +42,10 @@ import {
 	slots,
 	work,
 } from "./handler-properties.ts";
-import { lastState } from "./properties.ts";
 import { immediateExecution } from "./native-execution.ts";
+import { lastState } from "./properties.ts";
 
-const busy = busyPlaceId(work.id);
-const result = resultPlaceId(work.id);
-const handlerIds = new Set([work.id]);
-
-function transitionOf(id: string): Transition {
-	const found = plainJobsNet.transitions.find((transition) => transition.id === transitionId(id));
-	if (found === undefined) {
-		throw new Error(`no transition ${id}`);
-	}
-	return found;
-}
+const handlersMap = new Map([[work.id, work]]);
 
 type Opened = {
 	readonly disk: Disk;
@@ -94,272 +71,139 @@ async function opened(
 	return { disk, process, instance, service };
 }
 
-const started = { kind: "occurrence", transition: work.id, binding: { j: "j1", s: "slot" }, at: 7 } as const;
-
-describe("withHandlers", () => {
-	test("makes a handler transition a start transition, a busy place, a result place and an end per variant", () => {
-		expect(plainJobsNet.places.map((place) => place.id)).toStrictEqual([
-			...jobsNet.places.map((place) => place.id),
-			placeId("work:busy"),
-			placeId("work:result"),
-		]);
-		expect(plainJobsNet.transitions.map((transition) => transition.id)).toStrictEqual([
-			transitionId("work"),
-			transitionId("work:done"),
-			transitionId("work:refused"),
-		]);
-		expect(netProblems(plainJobsNet)).toStrictEqual([]);
-		expect(withHandlers(jobsNet, [])).toStrictEqual(jobsNet);
-	});
-
-	test("the start puts the binding on the busy place, and the end of its variant produces the outputs", () => {
-		const binding = { j: "j1", s: "slot" };
-		const begun = fire(transitionOf("work"), binding, firstBatch(["j1"]).tokens);
-		expect(begun).toStrictEqual({ ok: true, value: { [slots.id]: ["slot"], [busy]: [binding] } });
-		const ended = resultToken(binding, { variant: "done", value: "receipt 1" });
-		const marking = { ...(begun.ok ? begun.value : {}), [result]: [ended] };
-		expect(fire(transitionOf("work:done"), { busy: binding, result: ended }, marking)).toStrictEqual({
-			ok: true,
-			value: { [slots.id]: ["slot", "slot"], [finished.id]: ["j1"], [receipts.id]: ["receipt 1"] },
-		});
-		expect(fire(transitionOf("work:refused"), { busy: binding, result: ended }, marking)).toStrictEqual({
-			ok: false,
-			error: { kind: "not-a-binding", transition: "work:refused", problems: ["work:refused: the guard is false"] },
-		});
-	});
-
-	test("the busy place holds only bindings of the transition, and the result place only declared results", () => {
-		const binding = { j: "j1", s: "slot" };
-		const tokens: readonly Token[] = [
-			{ j: "j1", s: "slot" },
-			{ j: "j1", s: "spoon" },
-			{ j: "j1" },
-			["j1", "slot"],
-			null,
-			"j1",
-		];
-		const results: readonly Token[] = [
-			{ binding, variant: "done", value: "receipt 1" },
-			{ binding, variant: "refused", value: "refused" },
-			{ binding, variant: "done", value: "refused" },
-			{ binding, variant: "lost", value: "receipt 1" },
-			{ binding, variant: 1, value: "receipt 1" },
-			{ binding: { j: "j1" }, variant: "done", value: "receipt 1" },
-			{ binding, variant: "done" },
-			{ binding, variant: "done", value: "receipt 1", extra: 1 },
-			["binding", "value", "variant"],
-		];
-		expect(markingProblems(plainJobsNet, { [busy]: tokens, [result]: results })).toStrictEqual([
-			'marking: {"j":"j1","s":"spoon"} on work:busy is not in work binding',
-			'marking: {"j":"j1"} on work:busy is not in work binding',
-			'marking: ["j1","slot"] on work:busy is not in work binding',
-			"marking: null on work:busy is not in work binding",
-			'marking: "j1" on work:busy is not in work binding',
-			'marking: {"binding":{"j":"j1","s":"slot"},"value":"refused","variant":"done"} on work:result is not in work result',
-			'marking: {"binding":{"j":"j1","s":"slot"},"value":"receipt 1","variant":"lost"} on work:result is not in work result',
-			'marking: {"binding":{"j":"j1","s":"slot"},"value":"receipt 1","variant":1} on work:result is not in work result',
-			'marking: {"binding":{"j":"j1"},"value":"receipt 1","variant":"done"} on work:result is not in work result',
-			'marking: {"binding":{"j":"j1","s":"slot"},"variant":"done"} on work:result is not in work result',
-			'marking: {"binding":{"j":"j1","s":"slot"},"extra":1,"value":"receipt 1","variant":"done"} on work:result is not in work result',
-			'marking: ["binding","value","variant"] on work:result is not in work result',
-		]);
-	});
-
-	test("the busy place of a handler with no variables holds only the empty binding", () => {
-		const ping: HandlerTransition = {
-			id: transitionId("ping"),
-			variables: {},
-			guard: () => true,
-			inputs: [],
-			variants: { pong: { value: queue.colourSet, outputs: [] } },
-		};
-		const plain = withHandlers({ places: [], transitions: [] }, [ping]);
-		expect(markingProblems(plain, { [busyPlaceId(ping.id)]: [{}, 5, "j1"] })).toStrictEqual([
-			"marking: 5 on ping:busy is not in ping binding",
-			'marking: "j1" on ping:busy is not in ping binding',
-		]);
-	});
-
-	test("an end fires only for a result of its own variant and its own run", () => {
-		const done = transitionOf("work:done");
-		const binding = { j: "j1", s: "slot" };
-		const ended = resultToken(binding, { variant: "done", value: "receipt 1" });
-		expect(done.guard({ busy: binding, result: ended })).toBe(true);
-		expect(done.guard({ busy: { j: "j2", s: "slot" }, result: ended })).toBe(false);
-		expect(
-			done.guard({ busy: binding, result: resultToken(binding, { variant: "refused", value: "refused" }) }),
-		).toBe(false);
-		expect(done.guard({ busy: binding, result: "not a result" })).toBe(false);
-		expect(done.guard({ busy: { s: "slot", j: "j1" }, result: ended })).toBe(true);
-	});
-
-	test("handler joins preserve matching results and busy arrival order", () => {
-		fc.assert(
-			fc.property(fc.uniqueArray(fc.nat({ max: 20 }), { minLength: 2, maxLength: 10 }), (ids) => {
-				const bindings = ids.map((id) => ({ j: `j${String(id)}`, s: "slot" }));
-				const marking = {
-					[busy]: bindings,
-					[result]: [...bindings]
-						.reverse()
-						.map(({ j, s }) => resultToken({ s, j }, { variant: "done", value: "receipt 1" })),
-				};
-				expect(enabledElementsIndexed(indexMarking(plainJobsNet, marking))).toStrictEqual(
-					enabledElements(plainJobsNet, marking),
-				);
-				const keys = transitionOf("work:done").joinKeys;
-				bindings.forEach((binding) => {
-					expect(keys?.busy?.(binding)).toBe(
-						keys?.result?.(resultToken(binding, { variant: "done", value: "receipt 1" })),
-					);
-				});
-			}),
-		);
-		expect(transitionOf("work:done").joinKeys?.result?.(null)).toBe(tokenKey(null));
-		const joinKeys = { j: tokenKey };
-		expect(withHandlers(jobsNet, [{ ...work, joinKeys }]).transitions[0]?.joinKeys).toBe(joinKeys);
-	});
-
-	test("one handler result checks only its matching run, regardless of the number of busy runs", () => {
-		fc.assert(
-			fc.property(fc.integer({ min: 2, max: 30 }), (size) => {
-				let guards = 0;
-				const net = {
-					...plainJobsNet,
-					transitions: plainJobsNet.transitions.map((transition) => ({
-						...transition,
-						guard: (binding: Binding) => {
-							guards += 1;
-							return transition.guard(binding);
-						},
-					})),
-				};
-				const bindings = Array.from({ length: size }, (_, j) => ({ j: `j${String(j)}`, s: "slot" }));
-				const matching = { s: "slot", j: `j${String(size - 1)}` };
-				const ended = resultToken(matching, { variant: "done", value: "receipt 1" });
-				const indexed = indexMarking(net, { [busy]: bindings });
-				const arrived = addTokensIndexed(indexed, result, [ended]);
-				expect(enabledElementsIndexed(arrived)).toStrictEqual([
-					{ transition: transitionId("work:done"), binding: { busy: matching, result: ended } },
-				]);
-				expect(guards).toBeLessThanOrEqual(2);
-			}),
-		);
-	});
-
-	test("an end's arcs throw on a token outside their places, which is a bug in the runtime", () => {
-		const [arc] = transitionOf("work:done").outputs;
-		const binding: Binding = { j: "j1", s: "slot" };
-		const ended = resultToken(binding, { variant: "done", value: "receipt 1" });
-		expect(arc?.expression({ busy: binding, result: ended })).toStrictEqual(["j1"]);
-		expect(() => arc?.expression({ busy: "j1", result: ended })).toThrow(
-			new TypeError('work: "j1" is not a binding'),
-		);
-		expect(() => arc?.expression({ busy: binding, result: "j1" })).toThrow(
-			new TypeError('work: "j1" is not a result'),
-		);
-	});
-});
+const started: Reserve = {
+	kind: "reserve",
+	opId: "work/0",
+	transition: work.id,
+	binding: { j: "j1", s: "slot" },
+	at: 7,
+};
 
 describe("operations", () => {
+	const secondReserve: Reserve = {
+		kind: "reserve",
+		opId: "work/3",
+		transition: work.id,
+		binding: { j: "j2", s: "slot" },
+		at: 7,
+	};
 	const log = [
 		started,
 		{ kind: "occurrence", transition: transitionId("other"), binding: {}, at: 7 },
 		{ kind: "ingress", requestId: "delivery-1", tokens: {}, at: 7 },
-		{ ...started, binding: { j: "j2", s: "slot" } },
+		secondReserve,
 	] as const;
 
-	test("names each operation by its transition and its position in the log", () => {
-		expect(startedOperations(handlerIds, log)).toStrictEqual([
+	test("names each operation by its reserve opId and position in the log", () => {
+		expect(startedOperations(log)).toStrictEqual([
 			{ id: "work/0", transition: work.id, binding: { j: "j1", s: "slot" } },
 			{ id: "work/3", transition: work.id, binding: { j: "j2", s: "slot" } },
 		]);
-	});
-
-	test("the operations that a commit starts are those of the log entries it appends", () => {
-		expect(operationsStartedFrom(handlerIds, log.slice(1), 1)).toStrictEqual([
+		expect(operationsFromReserves([secondReserve])).toStrictEqual([
 			{ id: "work/3", transition: work.id, binding: { j: "j2", s: "slot" } },
 		]);
-		expect(operationsStartedFrom(handlerIds, [], log.length)).toStrictEqual([]);
+		expect(operationsFromReserves([])).toStrictEqual([]);
 	});
 
 	test("finds a started operation by the log index in its id, and nothing for an id of no started operation", () => {
 		const view = viewOf({ marking: {}, log });
-		expect(startedOperation(handlerIds, view, "work/3")).toStrictEqual({
+		expect(startedOperation(view, "work/3")).toStrictEqual({
 			id: "work/3",
 			transition: work.id,
 			binding: { j: "j2", s: "slot" },
 		});
 		const unknown = ["other/1", "work/1", "work/2", "other/0", "work/03", "work/9", "work"];
-		expect(unknown.map((id) => startedOperation(handlerIds, view, id))).toStrictEqual(unknown.map(() => undefined));
+		expect(unknown.map((id) => startedOperation(view, id))).toStrictEqual(unknown.map(() => undefined));
 	});
 
-	test("an operation is in flight until the log holds its result", () => {
-		const done = [...log, { kind: "ingress", requestId: "result:work/0", tokens: {}, at: 8 } as const];
-		expect(operationsInFlight(handlerIds, done).map((operation) => operation.id)).toStrictEqual(["work/3"]);
+	test("an operation is in flight until the log holds its completion", () => {
+		const completed: Complete = {
+			kind: "complete",
+			opId: "work/0",
+			transition: work.id,
+			variant: "done",
+			value: "receipt 1",
+			at: 8,
+		};
+		expect(operationsInFlight([...log, completed]).map((operation) => operation.id)).toStrictEqual(["work/3"]);
 	});
 
-	test("puts a result on the result place under the operation's request id; the first result counts", () => {
-		const state: NetInstanceState = { marking: { [busy]: [started.binding] }, log: [started] };
+	test("completes an operation directly to its variant outputs; the first completion wins", () => {
+		const state: NetInstanceState = { marking: {}, log: [started] };
 		const value = { variant: "done", value: "receipt 1" };
-		const ingress: Ingress = {
-			kind: "ingress",
-			requestId: "result:work/0",
-			tokens: { [result]: [resultToken(started.binding, value)] },
+		const completion: Complete = {
+			kind: "complete",
+			opId: "work/0",
+			transition: work.id,
+			variant: "done",
+			value: "receipt 1",
 			at: 9,
 		};
-		const admitted = admitResult(plainJobsNet, handlerIds, viewOf(state), "work/0", value, 9);
+		const admitted = admitCompletion(plainJobsNet, handlersMap, viewOf(state), "work/0", value, 9);
 		expect(
 			admitted.kind === "applied" && {
 				kind: admitted.kind,
-				ingress: admitted.ingress,
+				completion: admitted.completion,
 				marking: markingOfIndexed(admitted.indexed),
 			},
 		).toStrictEqual({
 			kind: "applied",
-			ingress,
-			marking: { [busy]: [started.binding], [result]: ingress.tokens[result] },
+			completion,
+			marking: { [finished.id]: ["j1"], [receipts.id]: ["receipt 1"], [slots.id]: ["slot"] },
 		});
-		const later = viewOf({ marking: state.marking, log: [started, ingress] });
+		const later = viewOf({ marking: state.marking, log: [started, completion] });
 		expect(
-			admitResult(plainJobsNet, handlerIds, later, "work/0", { variant: "refused", value: "refused" }, 10),
-		).toStrictEqual({ kind: "repeated", ingress });
+			admitCompletion(plainJobsNet, handlersMap, later, "work/0", { variant: "refused", value: "refused" }, 10),
+		).toStrictEqual({ kind: "repeated", completion });
 	});
 
-	test("refuses a result for no started operation, or one the transition does not declare, which is a bug", () => {
-		const state: NetInstanceState = { marking: { [busy]: [started.binding] }, log: [started] };
+	test("refuses a completion for an unknown operation, missing handler, bad binding, or undeclared result", () => {
+		const state: NetInstanceState = { marking: {}, log: [started] };
 		expect(() =>
-			admitResult(plainJobsNet, handlerIds, viewOf(state), "work/1", { variant: "done", value: "receipt" }, 9),
+			admitCompletion(plainJobsNet, handlersMap, viewOf(state), "work/1", { variant: "done", value: "receipt" }, 9),
 		).toThrow(new BrokenNetInstance("no operation work/1 has started"));
-		const message =
-			'invalid batch result:work/0: marking: {"binding":{"j":"j1","s":"slot"},"value":null,"variant":"lost"} on work:result is not in work result';
 		expect(() =>
-			admitResult(plainJobsNet, handlerIds, viewOf(state), "work/0", { variant: "lost", value: null }, 9),
+			admitCompletion(plainJobsNet, new Map(), viewOf(state), "work/0", { variant: "done", value: "receipt" }, 9),
+		).toThrow(new BrokenNetInstance("no handler work in net"));
+
+		const badReserve: Reserve = { kind: "reserve", opId: "work/0", transition: work.id, binding: {}, at: 7 };
+		expect(() =>
+			admitCompletion(
+				plainJobsNet,
+				handlersMap,
+				viewOf({ marking: {}, log: [badReserve] }),
+				"work/0",
+				{ variant: "done", value: "receipt 1" },
+				9,
+			),
+		).toThrow(BrokenNetInstance);
+
+		const message = "invalid result for work/0: work: unknown variant lost";
+		expect(() =>
+			admitCompletion(plainJobsNet, handlersMap, viewOf(state), "work/0", { variant: "lost", value: null }, 9),
 		).toThrow(message);
-		const recorded = admitResult(
+		const recorded = admitCompletion(
 			plainJobsNet,
-			handlerIds,
+			handlersMap,
 			viewOf(state),
 			"work/0",
 			{ variant: "refused", value: "refused" },
 			9,
 		);
-		const later = viewOf({ marking: state.marking, log: [started, recorded.ingress] });
+		const later = viewOf({ marking: state.marking, log: [started, recorded.completion] });
 		expect(() =>
-			admitResult(plainJobsNet, handlerIds, later, "work/0", { variant: "lost", value: null }, 10),
+			admitCompletion(plainJobsNet, handlersMap, later, "work/0", { variant: "lost", value: null }, 10),
 		).toThrow(message);
 	});
 
-	test("a host's batch may not use a result request id or fill a place that the runtime owns", () => {
-		expect(
-			hostBatchProblems(handlerIds, { requestId: "result:work/0", tokens: { [busy]: [], [result]: [] } }),
-		).toStrictEqual([
-			"the request id uses a prefix reserved for results or start-limit increases",
-			"place work:busy is filled only by the runtime",
-			"place work:result is filled only by the runtime",
+	test("a host's batch may not use a reserved completion or start-limit request id prefix", () => {
+		expect(hostBatchProblems({ requestId: "c:work/0", tokens: {} })).toStrictEqual([
+			"the request id uses a prefix reserved for completions or start-limit increases",
 		]);
-		expect(hostBatchProblems(handlerIds, { requestId: "delivery-1", tokens: { [queue.id]: ["j1"] } })).toStrictEqual(
-			[],
-		);
+		expect(hostBatchProblems({ requestId: "start-limit:5", tokens: {} })).toStrictEqual([
+			"the request id uses a prefix reserved for completions or start-limit increases",
+		]);
+		expect(hostBatchProblems({ requestId: "delivery-1", tokens: { [queue.id]: ["j1"] } })).toStrictEqual([]);
 	});
 });
 
@@ -367,24 +211,56 @@ describe("createRuntime with handlers, examples", () => {
 	const binding = { j: "j1", s: "slot" };
 	const operation = { id: "work/1", transition: work.id, binding };
 
-	test("an enqueue starts an operation and creates its task in one commit; the task runs the handler, records its result and steps until quiet", async () => {
+	test("reconciles declared net.handlers 1-to-1 with executions", () => {
+		const service = createService(() => []);
+		const clock = createClock();
+		const base = jobsOptions(service, clock);
+
+		// Exact match succeeds and preserves the authored net.
+		const matched = createRuntime({ ...base, net: plainJobsNet });
+		expect(matched.net).toBe(plainJobsNet);
+
+		// Missing execution for a declared handler throws.
+		expect(() => createRuntime({ ...base, net: plainJobsNet, executions: [] })).toThrow(
+			"handler work in net.handlers has no matching execution",
+		);
+
+		// Extra execution not in net.handlers throws.
+		expect(() => createRuntime({ ...base, net: { ...jobsNet, handlers: [] } })).toThrow(
+			"execution for work has no matching handler in net.handlers",
+		);
+
+		// Duplicate execution for the same handler throws.
+		expect(() =>
+			createRuntime({ ...base, net: plainJobsNet, executions: [service.execution, service.execution] }),
+		).toThrow("duplicate execution for handler work");
+
+		// Mismatched handler object reference throws.
+		const clone: HandlerTransition = { ...work };
+		expect(() => createRuntime({ ...base, net: { ...jobsNet, handlers: [clone] } })).toThrow(
+			"execution for work does not match the handler transition declared in net.handlers",
+		);
+	});
+
+	test("an enqueue reserves an operation and creates its task in one commit; the task runs, completes and steps until quiet", async () => {
 		const { disk, process, instance, service } = await opened(undefined, createClock(5));
-		const { fired } = await instance.enqueue(firstBatch(["j1"]), context);
-		expect(fired).toStrictEqual([{ kind: "occurrence", transition: work.id, binding, at: 5 }]);
+		const { fired, reserved } = await instance.enqueue(firstBatch(["j1"]), context);
+		expect(fired).toStrictEqual([]);
+		expect(reserved).toStrictEqual([{ kind: "reserve", opId: "work/1", transition: work.id, binding, at: 5 }]);
 		expect(await instance.inFlight(context)).toStrictEqual([operation]);
 		const { tasks } = await process.harness.inspect(context);
 		expect(tasks.map(({ record }) => [record.kind, record.input])).toStrictEqual([
-			["petrus.coordinator.native-v1:jobs", { ...operation, startedAt: 5 }],
+			["petrus.coordinator.boundary-v1:jobs", { ...operation, startedAt: 5 }],
 		]);
 		expect(service.calls().size).toBe(0);
 		await process.settle();
-		const ended = resultToken(binding, { variant: "done", value: 'receipt "j1" run 1' });
 		expect(lastState(disk.history()).log.slice(2)).toStrictEqual([
-			{ kind: "ingress", requestId: "result:work/1", tokens: { [result]: [ended] }, at: 5 },
 			{
-				kind: "occurrence",
-				transition: transitionId("work:done"),
-				binding: { busy: binding, result: ended },
+				kind: "complete",
+				opId: "work/1",
+				transition: work.id,
+				variant: "done",
+				value: 'receipt "j1" run 1',
 				at: 5,
 			},
 		]);
@@ -429,7 +305,7 @@ describe("createRuntime with handlers, examples", () => {
 		const { process, instance, service } = await opened((jobs) => ({ executions: [otherHandler, jobs.execution] }));
 		await instance.enqueue(firstBatch(["j1"]), context);
 		await process.settle();
-		expect(ran).toStrictEqual(["other/4"]);
+		expect(ran).toStrictEqual(["other/3"]);
 		expect([...service.calls()]).toStrictEqual([["work/1", 1]]);
 		expect((await instance.state(context)).marking[refused.id]).toStrictEqual(["j1"]);
 	});
@@ -477,7 +353,7 @@ describe("createRuntime with handlers, examples", () => {
 		expect(await instance.inFlight(context)).toStrictEqual([operation]);
 		await process.settle();
 		expect(runs).toStrictEqual([100]);
-		expect((await instance.state(context)).marking).toStrictEqual({ [slots.id]: ["slot"], [busy]: [binding] });
+		expect((await instance.state(context)).marking).toStrictEqual({ [slots.id]: ["slot"] });
 		expect(disk.reports()).toHaveLength(1);
 	});
 
@@ -521,8 +397,23 @@ describe("createRuntime with handlers, examples", () => {
 		return { settled: "settled", idle: true, reports, task: "faulted", commits: 0, inFlight };
 	}
 
-	test("a cycle after a worker result pauses at the durable budget without faulting the worker", async () => {
-		const { disk, process, instance, service } = await opened(() => ({ net: restlessJobsNet, startLimit: 4 }));
+	test("a handler cycle after a worker result pauses at the durable budget without faulting the worker", async () => {
+		const spin: HandlerTransition<"j"> = {
+			id: transitionId("spin"),
+			variables: { j: finished.colourSet },
+			guard: () => true,
+			inputs: [{ place: finished, variables: ["j"] }],
+			variants: {
+				again: { value: finished.colourSet, outputs: [{ place: finished, expression: ({ j }) => [j] }] },
+			},
+		};
+		const spinExec = immediateExecution(spin, ({ binding: b }) =>
+			Promise.resolve({ variant: "again", value: b.j ?? null }),
+		);
+		const { disk, process, instance, service } = await opened((jobs) => ({
+			executions: [jobs.execution, spinExec],
+			startLimit: 4,
+		}));
 		await instance.enqueue(firstBatch(["j1"]), context);
 		await process.settle();
 		expect(await instance.budget(context)).toStrictEqual({ ceiling: 4, used: 4, paused: true });
@@ -530,6 +421,12 @@ describe("createRuntime with handlers, examples", () => {
 		expect((await instance.state(context)).marking[finished.id]).toStrictEqual(["j1"]);
 		expect([...service.calls()]).toStrictEqual([["work/1", 1]]);
 		expect(disk.reports()).toStrictEqual([]);
+	});
+
+	test("a pure cycle after a worker result faults once at stepLimit without committing", async () => {
+		expect(await brokenRun(createRuntime, restlessJobsNet, afterEnqueue(undefined))).toStrictEqual(
+			faultedOnce("the net did not become quiet after 1000 steps", [operation]),
+		);
 	});
 
 	test("a stored log that names no started operation ends the task faulted, reported once, with nothing committed", async () => {
@@ -609,23 +506,24 @@ describe("createRuntime with handlers, examples", () => {
 		});
 	});
 
-	test("refuses a host batch that uses a result request id or fills a place the runtime owns, and commits nothing", async () => {
+	test("refuses a host batch that uses a reserved completion request id prefix, and commits nothing", async () => {
 		const { disk, instance } = await opened();
-		await expect(
-			instance.enqueue({ requestId: "result:work/0", tokens: { [busy]: [{ j: "j1", s: "slot" }] } }, context),
-		).rejects.toThrow(
+		await expect(instance.enqueue({ requestId: "c:work/0", tokens: {} }, context)).rejects.toThrow(
 			new Error(
-				"invalid batch result:work/0: the request id uses a prefix reserved for results or start-limit increases; place work:busy is filled only by the runtime",
+				"invalid batch c:work/0: the request id uses a prefix reserved for completions or start-limit increases",
 			),
 		);
 		expect(disk.history()).toStrictEqual([]);
 	});
 
-	test("refuses a handler transition whose parts clash with the net, and names every problem", () => {
+	test("refuses a handler transition whose transition id clashes with a plain transition, and names every problem", () => {
 		const service = createService(() => []);
-		const clash = { ...jobsNet, places: [...jobsNet.places, { id: busy, colourSet: queue.colourSet }] };
+		const clash = {
+			...jobsNet,
+			transitions: [{ id: work.id, variables: {}, guard: () => true, inputs: [], outputs: [] }],
+		};
 		expect(() => createRuntime({ ...jobsOptions(service, createClock()), net: clash })).toThrow(
-			new Error("invalid net: work:busy: id used 2 times"),
+			new Error("invalid net: work: id used 2 times"),
 		);
 	});
 });

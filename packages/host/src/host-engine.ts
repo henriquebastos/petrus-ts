@@ -55,6 +55,7 @@ import type {
 	Batch,
 	Clock,
 	Committed,
+	CommittedCompletion,
 	HandlerResult,
 	NetInstance,
 	NetInstanceState,
@@ -62,7 +63,7 @@ import type {
 	Runtime,
 	StartBudget,
 } from "@petrus/runtime";
-import { busyPlaceId, createRuntime, resultPlaceId } from "@petrus/runtime";
+import { createRuntime } from "@petrus/runtime";
 import type { StoredInstanceRecord, StoredWorkflowVersion, WorkflowCatalogState } from "./catalog.ts";
 import {
 	archiveInstanceInTx,
@@ -318,7 +319,7 @@ export type PetrusHost = {
 	readonly settle: (input: SettleInput, context?: Context) => Promise<SignalDelivery>;
 	readonly decide: (input: DecideInput, context?: Context) => Promise<SignalDelivery>;
 	readonly abort: (input: AbortInput, context?: Context) => Promise<"marked" | "terminal">;
-	readonly resolve: (input: ResolveInput, context?: Context) => Promise<Committed>;
+	readonly resolve: (input: ResolveInput, context?: Context) => Promise<CommittedCompletion>;
 	readonly raiseStartLimit: (input: RaiseStartLimitInput, context?: Context) => Promise<Committed>;
 	readonly archive: (instanceId: ConversationId, context?: Context) => Promise<StoredInstanceRecord>;
 	readonly listInstances: (options?: ListInstancesOptions, context?: Context) => Promise<readonly InstanceSummary[]>;
@@ -1116,22 +1117,20 @@ function validateWorkflowCandidate(env: RuntimeEnvironment, input: DeployWorkflo
 		clock: env.clock,
 		startLimit: input.startLimit ?? env.defaultStartLimit,
 	});
-	validateDeclaredIngress(env.ingressRegistry, bound.net, lowered, input.ingress);
+	validateDeclaredIngress(env.ingressRegistry, bound.net, input.ingress);
 }
 
 function validateDeclaredIngress(
 	registry: IngressRegistry,
 	net: Net,
-	lowered: LoweredNet,
 	ingress: readonly DeclarativeIngressBinding[] | undefined,
 ): void {
 	const placeIds = new Set(net.places.map((p) => p.id));
-	const reserved = buildReservedPlaceSet(lowered);
 	const seenIds = new Set<string>();
 	const webhookPaths = new Set<string>();
 	for (const binding of ingress ?? []) {
 		assertUniqueSensorId(seenIds, binding.id);
-		validateOneIngressBinding(registry, placeIds, reserved, webhookPaths, binding);
+		validateOneIngressBinding(registry, placeIds, webhookPaths, binding);
 	}
 }
 
@@ -1145,7 +1144,6 @@ function assertUniqueSensorId(seenIds: Set<string>, id: string): void {
 function validateOneIngressBinding(
 	registry: IngressRegistry,
 	placeIds: ReadonlySet<ReturnType<typeof placeId>>,
-	reserved: ReadonlySet<ReturnType<typeof placeId>>,
 	webhookPaths: Set<string>,
 	binding: DeclarativeIngressBinding,
 ): void {
@@ -1154,8 +1152,8 @@ function validateOneIngressBinding(
 		throw new Error(`unknown ingress sensor kind: ${binding.kind}`);
 	}
 	const targetPlace = placeId(binding.place);
-	if (reserved.has(targetPlace) || !placeIds.has(targetPlace)) {
-		throw new Error(`ingress "${binding.id}" targets invalid or reserved place "${binding.place}"`);
+	if (!placeIds.has(targetPlace)) {
+		throw new Error(`ingress "${binding.id}" targets unknown place "${binding.place}"`);
 	}
 	sensor.validateConfig({ ...binding.config, place: binding.place });
 	checkDuplicateWebhookPath(binding, webhookPaths);
@@ -1189,7 +1187,7 @@ async function startInstance(
 		);
 	}
 	const mergedInitial = mergeMarkings(workflow.lowered.initial, input.initialTokens);
-	validateInitialTokens(workflow.runtime.net, workflow.lowered, mergedInitial);
+	validateInitialTokens(workflow.runtime.net, mergedInitial);
 	return createAndInitializeInstance(env, workflow, mergedInitial, instancesCache, input, context);
 }
 
@@ -1295,33 +1293,19 @@ async function rollbackFailedStart(
 	await env.harness.commit((tx) => removeInstanceInTx(tx, instanceId), context).catch(() => undefined);
 }
 
-function validateInitialTokens(net: Net, lowered: LoweredNet, marking: Marking): void {
+function validateInitialTokens(net: Net, marking: Marking): void {
 	const places = new Map(net.places.map((p) => [p.id, p]));
-	const reserved = buildReservedPlaceSet(lowered);
 	for (const [rawPlace, tokens] of Object.entries(marking)) {
 		const id = placeId(rawPlace);
-		validatePlaceTokens(places.get(id), reserved.has(id), id, tokens);
+		validatePlaceTokens(places.get(id), id, tokens);
 	}
-}
-
-function buildReservedPlaceSet(lowered: LoweredNet): ReadonlySet<ReturnType<typeof placeId>> {
-	const reserved = new Set<ReturnType<typeof placeId>>();
-	for (const handler of lowered.handlers) {
-		reserved.add(busyPlaceId(handler.id));
-		reserved.add(resultPlaceId(handler.id));
-	}
-	return reserved;
 }
 
 function validatePlaceTokens(
 	place: Net["places"][number] | undefined,
-	isReserved: boolean,
 	id: ReturnType<typeof placeId>,
 	tokens: readonly Token[],
 ): void {
-	if (isReserved) {
-		throw new Error(`initial tokens cannot target reserved place ${id}`);
-	}
 	if (place === undefined) {
 		throw new Error(`initial tokens reference unknown place ${id}`);
 	}

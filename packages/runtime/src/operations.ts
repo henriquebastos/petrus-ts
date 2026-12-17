@@ -1,134 +1,129 @@
-import type { Binding, Net, TransitionId } from "@petrus/petri-net";
-import { placeId } from "@petrus/petri-net";
-import type { Admitted } from "./admit.ts";
-import { admit, checkBatch } from "./admit.ts";
+import type { Binding, HandlerTransition, IndexedMarking, Net, TransitionId } from "@petrus/petri-net";
+import { completeHandlerIndexed, resultProblems } from "@petrus/petri-net";
 import type { HandlerResult } from "./handlers.ts";
-import { busyPlaceId, resultPlaceId, resultToken } from "./handlers.ts";
-import type { Batch, LogEntry, Occurrence } from "./net-instance.ts";
+import { completionKeyPrefix } from "./net-instance-record.ts";
+import type { Batch, Complete, LogEntry, Reserve } from "./net-instance.ts";
 import { BrokenNetInstance } from "./net-instance.ts";
 import type { NetInstanceView } from "./net-instance-view.ts";
 
 /**
- * The work that one occurrence of a handler transition started. Its id is the transition and the position of the
- * occurrence in the log, so it stays the same after a restart. A handler gives it to the outside service, so that a
- * second run of the same work can find what the first run did.
+ * The work that one reservation of a handler transition started. Its id is `<transition>/<logIndex>`, so it stays the
+ * same after a restart. A handler gives it to the outside service so a second run can find what the first run did.
  */
 export type Operation = { readonly id: string; readonly transition: TransitionId; readonly binding: Binding };
 
-const resultPrefix = "result:";
+/**
+ * `applied`: the completion is new; `completion` is its new log entry, and `indexed` holds its produced outputs.
+ * `repeated`: the log already holds a completion for this operation, so nothing changes and `completion` is the
+ * recorded one.
+ */
+export type AdmittedCompletion =
+	| { readonly kind: "applied"; readonly completion: Complete; readonly indexed: IndexedMarking }
+	| { readonly kind: "repeated"; readonly completion: Complete };
 
-/** The request id of an operation's result. A host's request id must not start with `result:`. */
-function resultRequestId(operationId: string): string {
-	return `${resultPrefix}${operationId}`;
+/** Every operation that the log started, in log order. */
+export function startedOperations(log: readonly LogEntry[]): readonly Operation[] {
+	return log.flatMap((entry) => (entry.kind === "reserve" ? [operationOf(entry)] : []));
 }
 
-/** Every operation that the log started, in log order. `handlers` names the handler transitions. */
-export function startedOperations(handlers: ReadonlySet<TransitionId>, log: readonly LogEntry[]): readonly Operation[] {
-	return operationsStartedFrom(handlers, log, 0);
+/** The operations started by new `reserve` log entries. */
+export function operationsFromReserves(reserved: readonly Reserve[]): readonly Operation[] {
+	return reserved.map(operationOf);
 }
 
 /**
- * The operations that new log entries started: the work that the commit of those entries begins. `firstIndex` is
- * the log index of the first entry, so the entry at position `i` has the index `firstIndex + i`.
+ * The operation `operationId`, found from its log index in `t/<index>`: only when the entry there is a `reserve`
+ * entry with `opId === operationId`. Otherwise no such operation has started.
  */
-export function operationsStartedFrom(
-	handlers: ReadonlySet<TransitionId>,
-	entries: readonly LogEntry[],
-	firstIndex: number,
-): readonly Operation[] {
-	return entries.flatMap((entry, i) =>
-		entry.kind === "occurrence" && handlers.has(entry.transition) ? [operationAt(entry, firstIndex + i)] : [],
-	);
-}
-
-/**
- * The operation `operationId`, found from its log index in `t/<index>`: only when the entry there is an occurrence
- * of the handler transition `t`. Otherwise no such operation has started.
- */
-export function startedOperation(
-	handlers: ReadonlySet<TransitionId>,
-	view: NetInstanceView,
-	operationId: string,
-): Operation | undefined {
+export function startedOperation(view: NetInstanceView, operationId: string): Operation | undefined {
 	const index = Number(operationId.slice(operationId.lastIndexOf("/") + 1));
 	const entry = view.entryAt(index);
-	if (entry?.kind !== "occurrence" || !handlers.has(entry.transition)) {
-		return undefined;
-	}
-	const operation = operationAt(entry, index);
-	return operation.id === operationId ? operation : undefined;
+	if (entry?.kind !== "reserve") return undefined;
+	return matchesReserve(entry, index, operationId) ? operationOf(entry) : undefined;
 }
 
-function operationAt(occurrence: Occurrence, index: number): Operation {
-	return {
-		id: `${occurrence.transition}/${String(index)}`,
-		transition: occurrence.transition,
-		binding: occurrence.binding,
-	};
+function matchesReserve(entry: Reserve, index: number, operationId: string): boolean {
+	return entry.opId === operationId && `${entry.transition}/${String(index)}` === operationId;
 }
 
-/** The started operations whose result the log does not hold: work that runs now, or must run again after a restart. */
-export function operationsInFlight(
-	handlers: ReadonlySet<TransitionId>,
-	log: readonly LogEntry[],
-): readonly Operation[] {
-	const recorded = new Set<string>();
+function operationOf(reserve: Reserve): Operation {
+	return { id: reserve.opId, transition: reserve.transition, binding: reserve.binding };
+}
+
+/** The started operations whose completion the log does not hold: work that runs now, or must run again after restart. */
+export function operationsInFlight(log: readonly LogEntry[]): readonly Operation[] {
+	const completed = new Set<string>();
 	for (const entry of log) {
-		if (entry.kind === "ingress") {
-			recorded.add(entry.requestId);
+		if (entry.kind === "complete") {
+			completed.add(entry.opId);
 		}
 	}
-	return startedOperations(handlers, log).filter((operation) => !recorded.has(resultRequestId(operation.id)));
+	return startedOperations(log).filter((operation) => !completed.has(operation.id));
 }
 
 /**
- * The pure part of completing an operation: its result token goes on the handler transition's result place, under
- * the request id `result:<operation id>`. The first result counts: a later one, as from a second run after a
- * restart, returns the recorded ingress and changes nothing. An id that names no started operation, or a result
- * that does not fit the transition (a variant it does not declare, a value outside the variant's colour set), is a
- * bug, so it throws, also when the log holds a result for the operation.
+ * The pure part of completing an operation: validates the operation id and result envelope, checks idempotency via
+ * `view.completionOf`, and produces the chosen variant's outputs directly on the authored places. The first valid
+ * completion wins; an unknown operation or invalid result always throws, even on duplicates.
  */
-export function admitResult(
+export function admitCompletion(
 	net: Net,
-	handlers: ReadonlySet<TransitionId>,
+	handlers: ReadonlyMap<TransitionId, HandlerTransition>,
 	view: NetInstanceView,
 	operationId: string,
 	result: HandlerResult,
 	at: number,
-): Admitted {
-	const operation = startedOperation(handlers, view, operationId);
+): AdmittedCompletion {
+	const { operation, handler } = checkedOperationAndResult(handlers, view, operationId, result);
+	const recorded = view.completionOf(operationId);
+	if (recorded !== undefined) {
+		return { kind: "repeated", completion: recorded };
+	}
+	const completed = completeHandlerIndexed(handler, operation.binding, result, view.indexed(net));
+	if (!completed.ok) {
+		throw new BrokenNetInstance(`cannot complete ${operationId}: ${completed.error.problems.join("; ")}`);
+	}
+	return {
+		kind: "applied",
+		completion: {
+			kind: "complete",
+			opId: operation.id,
+			transition: operation.transition,
+			variant: result.variant,
+			value: result.value,
+			at,
+		},
+		indexed: completed.value,
+	};
+}
+
+function checkedOperationAndResult(
+	handlers: ReadonlyMap<TransitionId, HandlerTransition>,
+	view: NetInstanceView,
+	operationId: string,
+	result: HandlerResult,
+): { readonly operation: Operation; readonly handler: HandlerTransition } {
+	const operation = startedOperation(view, operationId);
 	if (operation === undefined) {
 		throw new BrokenNetInstance(`no operation ${operationId} has started`);
 	}
-	const batch = checkedResultBatch(net, operation, result);
-	const recorded = view.ingressOf(batch.requestId);
-	return recorded === undefined ? admit(net, view, batch, at) : { kind: "repeated", ingress: recorded };
+	const handler = handlers.get(operation.transition);
+	if (handler === undefined) {
+		throw new BrokenNetInstance(`no handler ${operation.transition} in net`);
+	}
+	const problems = resultProblems(handler, result);
+	if (problems.length > 0) {
+		throw new Error(`invalid result for ${operationId}: ${problems.join("; ")}`);
+	}
+	return { operation, handler };
 }
 
 /**
- * The batch that puts an operation's result on its result place, under the request id `result:<operation id>`. A
- * result that does not fit the transition is a bug, so it throws.
+ * Why a host's batch would collide with runtime-reserved request id prefixes (`c:` for completion idempotency or
+ * `start-limit:` for budget increases). An empty list means the batch is the host's to add.
  */
-function checkedResultBatch(net: Net, operation: Operation, result: HandlerResult): Batch {
-	const batch = {
-		requestId: resultRequestId(operation.id),
-		tokens: { [resultPlaceId(operation.transition)]: [resultToken(operation.binding, result)] },
-	};
-	checkBatch(net, batch);
-	return batch;
-}
-
-/**
- * Why a host's batch would break the handlers: a request id that starts with `result:`, or tokens on a busy or
- * result place, which only the runtime fills. An empty list means the batch is the host's to add.
- */
-export function hostBatchProblems(handlers: ReadonlySet<TransitionId>, batch: Batch): readonly string[] {
-	const owned = new Set([...handlers].flatMap((handler) => [busyPlaceId(handler), resultPlaceId(handler)]));
-	const reserved = [resultPrefix, "start-limit:"].some((prefix) => batch.requestId.startsWith(prefix))
-		? ["the request id uses a prefix reserved for results or start-limit increases"]
+export function hostBatchProblems(batch: Batch): readonly string[] {
+	return [completionKeyPrefix, "start-limit:"].some((prefix) => batch.requestId.startsWith(prefix))
+		? ["the request id uses a prefix reserved for completions or start-limit increases"]
 		: [];
-	const places = Object.keys(batch.tokens)
-		.filter((place) => owned.has(placeId(place)))
-		.map((place) => `place ${place} is filled only by the runtime`);
-	return [...reserved, ...places];
 }

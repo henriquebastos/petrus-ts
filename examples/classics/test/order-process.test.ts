@@ -267,4 +267,29 @@ describe("order process", () => {
 			),
 		);
 	});
+
+	test("plain Ship still fires for a settled order while a paused handler budget holds a second order", async () => {
+		const disk = createDisk();
+		const shop = fakeShop([], [], () => Promise.resolve());
+		const runtime = createRuntime({
+			name: "order-process-paused-ship",
+			nonce: randomUUID(),
+			net: orderProcess,
+			policy: definitionOrder,
+			clock,
+			executions: orderProcessHandlers(shop),
+			startLimit: 2,
+		});
+		const process = await disk.open(runtime);
+		try {
+			// Order 1 uses the 2 handler starts (CheckStock + Charge); order 2 pauses the handler budget after plain Split.
+			await process.instance.enqueue({ requestId: "o1", tokens: initialMarking(["o1"]) }, context);
+			await process.instance.enqueue({ requestId: "o2", tokens: initialMarking(["o2"]) }, context);
+			await process.settle();
+			expect(await process.instance.budget(context)).toStrictEqual({ ceiling: 2, used: 2, paused: true });
+			expect((await process.instance.state(context)).marking[done.id]).toStrictEqual([["o1", "shipped"]]);
+		} finally {
+			await process.close();
+		}
+	});
 });

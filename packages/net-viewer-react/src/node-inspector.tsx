@@ -83,19 +83,33 @@ export function NodeInspector({
 					nodeActions={nodeActions}
 				/>
 			)}
-			<details className="provenance">
-				<summary>About this recording</summary>
-				<p className="muted">
-					The host supplies the marking and enabled bindings. A frame does not identify a concurrent step or commit
-					boundary.
-				</p>
-				<code>{recording.source}</code>
-				<h3 id="committed-marking">Committed marking</h3>
-				<figure aria-labelledby="committed-marking">
-					<pre>{JSON.stringify(recording.committedMarking, null, 2)}</pre>
-				</figure>
-			</details>
+			<ProvenanceDetails recording={recording} />
 		</aside>
+	);
+}
+
+function ProvenanceDetails({ recording }: { readonly recording: Recording }): ReactElement {
+	return (
+		<details className="provenance">
+			<summary>About this recording</summary>
+			<p className="muted">
+				The host supplies the marking and enabled bindings. A frame does not identify a concurrent step or commit
+				boundary.
+			</p>
+			<code>{recording.source}</code>
+			<h3 id="committed-marking">Committed marking</h3>
+			<figure aria-labelledby="committed-marking">
+				<pre>{JSON.stringify(recording.committedMarking, null, 2)}</pre>
+			</figure>
+			{recording.committedInFlight.length > 0 && (
+				<>
+					<h3 id="committed-in-flight">Committed in-flight</h3>
+					<figure aria-labelledby="committed-in-flight">
+						<pre>{JSON.stringify(recording.committedInFlight, null, 2)}</pre>
+					</figure>
+				</>
+			)}
+		</details>
 	);
 }
 
@@ -159,9 +173,40 @@ function PlaceBody({
 	);
 }
 
-function TransitionBody({ nodeName, frame }: { readonly nodeName: string; readonly frame: ViewFrame }): ReactElement {
+function InFlightSection({ nodeName, frame }: { readonly nodeName: string; readonly frame: ViewFrame }): ReactElement {
+	const active = frame.inFlight.filter(({ transition }) => transition === nodeName);
 	return (
 		<>
+			<h3>
+				In-flight activations <span className="count">{active.length}</span>
+			</h3>
+			{active.length === 0 ? (
+				<p className="empty">No in-flight activations.</p>
+			) : (
+				<ol className="tokens" aria-label="In-flight activations">
+					{active.map((op) => (
+						<li key={op.opId}>
+							<pre>{JSON.stringify({ opId: op.opId, binding: op.binding }, null, 2)}</pre>
+						</li>
+					))}
+				</ol>
+			)}
+		</>
+	);
+}
+
+function TransitionBody({
+	nodeKind,
+	nodeName,
+	frame,
+}: {
+	readonly nodeKind: "transition" | "handler";
+	readonly nodeName: string;
+	readonly frame: ViewFrame;
+}): ReactElement {
+	return (
+		<>
+			{nodeKind === "handler" && <InFlightSection nodeName={nodeName} frame={frame} />}
 			<h3>Enabled bindings</h3>
 			<p className="muted">Computed by Petrus TS at this frame. Enabled does not mean selected to fire.</p>
 			<pre className="json">
@@ -202,7 +247,7 @@ function NodeDetails({
 			{node.kind === "place" ? (
 				<PlaceBody node={node} frame={frame} onInject={actions?.onInject} />
 			) : (
-				<TransitionBody nodeName={node.name} frame={frame} />
+				<TransitionBody nodeKind={node.kind} nodeName={node.name} frame={frame} />
 			)}
 		</>
 	);

@@ -5,6 +5,7 @@ export type {
 	Recording,
 	ViewArc,
 	ViewFrame,
+	ViewInFlight,
 	ViewMarking,
 	ViewNode,
 	ViewNote,

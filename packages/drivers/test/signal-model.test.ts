@@ -1,6 +1,6 @@
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
 import { readNet } from "@petrus/net-text";
-import { definitionOrder, placeId } from "@petrus/petri-net";
+import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
 import { createRuntime } from "@petrus/runtime";
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
@@ -374,9 +374,11 @@ async function assertModelConsistency(
 		await assertSettledTaskAndMarking(harness, runtime, convId, taskId, model);
 	} else {
 		assertActiveDoc(pending, doc, opId);
-		expect((await runtime.instance(harness, convId).state(context)).marking).toStrictEqual({
-			[placeId("step:busy")]: [{ x: "i1" }],
-		});
+		const instance = runtime.instance(harness, convId);
+		expect((await instance.state(context)).marking).toStrictEqual({});
+		expect(await instance.inFlight(context)).toStrictEqual([
+			{ id: opId, transition: transitionId("step"), binding: { x: "i1" } },
+		]);
 	}
 }
 

@@ -267,3 +267,13 @@ test("an arc for which ELK gives no section is a bug of the layout, and the erro
 	expect(() => routeOf({ id: "a7", sources: ["p"], targets: ["t"] })).toThrow(error);
 	expect(() => routeOf({ id: "a7", sources: ["p"], targets: ["t"], sections: [] })).toThrow(error);
 });
+
+test("lays out handler nodes alongside places and transitions", async () => {
+	const graph: NetGraph = {
+		nodes: [place("inbox"), { id: "h", name: "work", kind: "handler", detail: "j" }, place("done")],
+		arcs: [arc("a1", "inbox", "h"), arc("a2", "h", "done")],
+	};
+	expect(await arcsNotLaidOut(graph)).toStrictEqual([]);
+	const { positions } = await layoutNet(graph);
+	expect(Object.keys(positions).sort()).toStrictEqual(["done", "h", "inbox"]);
+});

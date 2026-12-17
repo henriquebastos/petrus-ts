@@ -7,18 +7,27 @@ const initial: ViewFrame = {
 	binding: {},
 	marking: {},
 	enabled: [],
+	inFlight: [],
 };
 
 function requestFrame(count: number): ViewFrame {
 	const marking = { requests: Array.from({ length: count }, () => "pr") };
-	return { kind: "ingress", label: `request:${String(count)}`, at: count, binding: {}, marking, enabled: [] };
+	return {
+		kind: "ingress",
+		label: `request:${String(count)}`,
+		at: count,
+		binding: {},
+		marking,
+		enabled: [],
+		inFlight: [],
+	};
 }
 
 /** A net with one place feeding the transitions `approve`, `build` and `draft`, after this many requests. */
 export function recordingOf(requests: number): Recording {
 	const frames = Array.from({ length: requests }, (_, index) => requestFrame(index + 1));
 	return {
-		format: "petrus-recording-1",
+		format: "petrus-recording-2",
 		title: "review.pnet",
 		source: "test",
 		nodes: [
@@ -34,6 +43,7 @@ export function recordingOf(requests: number): Recording {
 		],
 		frames: [initial, ...frames],
 		committedMarking: frames.at(-1)?.marking ?? {},
+		committedInFlight: [],
 	};
 }
 
@@ -45,5 +55,11 @@ export function snapshotOf(requests: number): LiveMessage {
 /** The frames after `held` requests, up to `requests`. */
 export function framesOf(held: number, requests: number): LiveMessage {
 	const frames = Array.from({ length: requests - held }, (_, index) => requestFrame(held + index + 1));
-	return { type: "frames", from: held + 1, frames, committedMarking: frames.at(-1)?.marking ?? {} };
+	return {
+		type: "frames",
+		from: held + 1,
+		frames,
+		committedMarking: frames.at(-1)?.marking ?? {},
+		committedInFlight: [],
+	};
 }

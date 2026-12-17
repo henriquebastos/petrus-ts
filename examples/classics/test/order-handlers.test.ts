@@ -51,13 +51,9 @@ const conservationPlaces: readonly string[] = [
 	"approved",
 	"shipped",
 	"rejected",
-	"auto_approve:busy",
-	"send_to_review:busy",
-	"triage:busy",
-	"human_review:busy",
-	"cool_down:busy",
-	"ship:busy",
 ];
+
+const conservationHandlers: ReadonlySet<string> = new Set(["triage", "human_review", "cool_down", "ship"]);
 
 class PlantedCrash extends Error {
 	override readonly name = "PlantedCrash";
@@ -201,11 +197,10 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 }
 
 function unwrapOrderRecord(place: string, token: unknown): Readonly<Record<string, unknown>> {
-	const candidate = isRecord(token) && place.endsWith(":busy") ? token.o : token;
-	if (!isRecord(candidate)) {
+	if (!isRecord(token)) {
 		throw new Error(`unexpected token on ${place}`);
 	}
-	return candidate;
+	return token;
 }
 
 function expectedOrderField(place: string, id: number): readonly [string, number] {
@@ -223,11 +218,24 @@ function assertOrderTokenIdentity(place: string, token: unknown): number {
 	return record.id;
 }
 
-function orderIdsInMarking(marking: Readonly<Record<string, readonly unknown[]>>): number[] {
+function orderIdsInPlaces(marking: Readonly<Record<string, readonly unknown[]>>): number[] {
 	const ids: number[] = [];
 	for (const place of conservationPlaces) {
 		for (const token of marking[place] ?? []) {
 			ids.push(assertOrderTokenIdentity(place, token));
+		}
+	}
+	return ids;
+}
+
+function orderIdsInState(
+	marking: Readonly<Record<string, readonly unknown[]>>,
+	inFlight: readonly { readonly transition: string; readonly binding: Readonly<Record<string, unknown>> }[],
+): number[] {
+	const ids = orderIdsInPlaces(marking);
+	for (const op of inFlight) {
+		if (conservationHandlers.has(op.transition)) {
+			ids.push(assertOrderTokenIdentity(`[${op.transition}]`, op.binding.o));
 		}
 	}
 	return ids.sort((a, b) => a - b);
@@ -237,7 +245,7 @@ function assertReplayMatches(runtime: Runtime, state: Awaited<ReturnType<NetInst
 	const frames = replay(runtime.net, state.log);
 	expect(equal(frames.at(-1)?.marking, state.marking)).toBe(true);
 	for (const frame of frames.slice(1)) {
-		expect(orderIdsInMarking(frame.marking)).toStrictEqual([1, 2]);
+		expect(orderIdsInState(frame.marking, frame.inFlight)).toStrictEqual([1, 2]);
 	}
 }
 

@@ -1,6 +1,6 @@
 import type { IndexedMarking, Net } from "@petrus/petri-net";
 import { indexMarking } from "@petrus/petri-net";
-import type { Ingress, LogEntry, NetInstanceState } from "./net-instance.ts";
+import type { Complete, Ingress, LogEntry, NetInstanceState } from "./net-instance.ts";
 
 /**
  * What a commit reads of a net instance: the marking, the length of the log, and only the log entries that it asks
@@ -13,6 +13,8 @@ export type NetInstanceView = {
 	readonly logLength: number;
 	/** The ingress that the log holds under the request id, or undefined when the log has no such ingress. */
 	readonly ingressOf: (requestId: string) => Ingress | undefined;
+	/** The completion that the log holds for the operation id, or undefined when the operation has not completed. */
+	readonly completionOf: (operationId: string) => Complete | undefined;
 	/** The log entry at the index, or undefined when the log has no entry there. */
 	readonly entryAt: (index: number) => LogEntry | undefined;
 };
@@ -24,6 +26,8 @@ export function viewOf(state: NetInstanceState): NetInstanceView {
 		logLength: state.log.length,
 		ingressOf: (requestId) =>
 			state.log.find((entry): entry is Ingress => entry.kind === "ingress" && entry.requestId === requestId),
+		completionOf: (operationId) =>
+			state.log.find((entry): entry is Complete => entry.kind === "complete" && entry.opId === operationId),
 		entryAt: (index) => state.log[index],
 	};
 }

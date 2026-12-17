@@ -706,7 +706,11 @@ describe("pr-readiness formal .pnet checks, .play scenarios, and offline helpers
 				},
 				() => {
 					emittedCount += 1;
-					return Promise.resolve({ ingress: { kind: "ingress", requestId: "r", tokens: {}, at: 0 }, fired: [] });
+					return Promise.resolve({
+						ingress: { kind: "ingress", requestId: "r", tokens: {}, at: 0 },
+						fired: [],
+						reserved: [],
+					});
 				},
 				{
 					clock,
@@ -747,6 +751,7 @@ describe("pr-readiness formal .pnet checks, .play scenarios, and offline helpers
 					return Promise.resolve({
 						ingress: { kind: "ingress", requestId: event.requestId, tokens: {}, at: 0 },
 						fired: [],
+						reserved: [],
 					});
 				},
 				{

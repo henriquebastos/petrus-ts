@@ -3,11 +3,10 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
 import type { CommitPublication, Conversation, SessionEnd, Storage } from "@earendil-works/pi-durable";
 import { createRegistry, Harness, MemoryStorage, SessionFailed } from "@earendil-works/pi-durable";
-import type { PlaceId } from "@petrus/petri-net";
 import { definitionOrder } from "@petrus/petri-net";
 import type { NetInstance } from "@petrus/runtime";
-import { busyPlaceId, createRuntime } from "@petrus/runtime";
-import { arr, compile, map, obj, unknown } from "@earendil-works/pi-schema";
+import { createRuntime } from "@petrus/runtime";
+import { arr, compile, lit, map, obj, str, unknown } from "@earendil-works/pi-schema";
 import { durableAssistant } from "../src/durable-assistant.ts";
 import type { ChatFile, Unanswered } from "../src/net.ts";
 import {
@@ -28,14 +27,14 @@ import { textOf } from "./faux-model.ts";
 /** The context of every Durable call in the tests. */
 export const context: Context = BACKGROUND_CONTEXT;
 
-/** The places that hold the token of the cycle: `idle`, the two places between the handlers, and the handlers' busy places. */
-export const cyclePlaces: readonly PlaceId[] = [
+/** The cycle states: `idle`, the places between handlers, and the in-flight handler activations `[read]`, `[answer]`, `[publish]`. */
+export const cyclePlaces: readonly string[] = [
 	idle.id,
-	busyPlaceId(read.id),
+	`[${read.id}]`,
 	messages.id,
-	busyPlaceId(answer.id),
+	`[${answer.id}]`,
 	replies.id,
-	busyPlaceId(publish.id),
+	`[${publish.id}]`,
 ];
 
 /** The user's messages in the transcript that the storage holds, oldest first. No host may be open over it. */
@@ -167,7 +166,11 @@ export function createDesk(retryDelayMs = 0): Desk {
 				conversation,
 				fired: async () => {
 					const { log } = await instance.state(context);
-					return log.flatMap((entry) => (entry.kind === "occurrence" ? [String(entry.transition)] : []));
+					return log.flatMap((entry) => {
+						if (entry.kind === "occurrence" || entry.kind === "reserve") return [String(entry.transition)];
+						if (entry.kind === "complete") return [`${entry.transition}:${entry.variant}`];
+						return [];
+					});
 				},
 				start: async () => {
 					await instance.enqueue({ requestId: "start", tokens: initialMarking }, context);
@@ -199,8 +202,10 @@ export function isPlantedCrash(error: unknown): boolean {
 /** The kind of the Durable document that holds a net instance, so the history can tell it from Durable's own. */
 const netInstanceKind = "petrus.net-instance";
 
-/** What the history reads of a stored net instance: its marking, a list of tokens for each place. */
-const isStoredNetInstance = compile(obj({ marking: map(arr(unknown())) }, { open: true })).check;
+/** What the history reads of a stored net instance: its marking and log (to derive in-flight handler counts). */
+const isStoredNetInstance = compile(obj({ marking: map(arr(unknown())), log: arr(unknown()) }, { open: true })).check;
+const isReserveEntry = compile(obj({ kind: lit("reserve"), opId: str(), transition: str() }, { open: true })).check;
+const isCompleteEntry = compile(obj({ kind: lit("complete"), opId: str() }, { open: true })).check;
 
 /** The markings of the net instances that a commit stored. */
 function markingsIn(publication: CommitPublication): readonly PlaceCounts[] {
@@ -211,12 +216,32 @@ function markingsIn(publication: CommitPublication): readonly PlaceCounts[] {
 	);
 }
 
+function activeInLog(log: readonly unknown[]): ReadonlyMap<string, string> {
+	const active = new Map<string, string>();
+	for (const entry of log) {
+		if (isReserveEntry(entry)) active.set(entry.opId, entry.transition);
+		else if (isCompleteEntry(entry)) active.delete(entry.opId);
+	}
+	return active;
+}
+
+function addInFlightCounts(counts: Record<string, number>, log: readonly unknown[]): void {
+	for (const transition of activeInLog(log).values()) {
+		const key = `[${transition}]`;
+		counts[key] = (counts[key] ?? 0) + 1;
+	}
+}
+
 /** Another shape throws: an empty marking would let an invariant pass without checking anything. */
 function placeCounts(stored: unknown): PlaceCounts {
 	if (!isStoredNetInstance(stored)) {
 		throw new TypeError("a stored net instance has no marking");
 	}
-	return Object.fromEntries(Object.entries(stored.marking).map(([place, tokens]) => [place, tokens.length]));
+	const counts: Record<string, number> = Object.fromEntries(
+		Object.entries(stored.marking).map(([place, tokens]) => [place, tokens.length]),
+	);
+	addInFlightCounts(counts, stored.log);
+	return counts;
 }
 
 /**

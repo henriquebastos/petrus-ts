@@ -226,6 +226,24 @@ describe("handler transitions in @petrus/petri-net", () => {
 		expect(markingOfIndexed(handlerIndexed.indexed)).toStrictEqual(handlerPure.marking);
 		expect(handlerPure.fired).toStrictEqual([{ transition: review.id, binding: { x: 4 } }]);
 		expect(handlerPure.marking).toStrictEqual({});
+
+		// Counted limit applies only to matching elements (e.g. handlers), letting plain transitions fire under limit 0.
+		const plainUnderZero = stepIndexed(
+			indexMarking(sharedNet, marking),
+			definitionOrder,
+			0,
+			(e) => e.transition === review.id,
+		);
+		expect(plainUnderZero.limited).toBe(false);
+		expect(plainUnderZero.fired).toStrictEqual([{ transition: takePlain.id, binding: { x: 4 } }]);
+		const handlerOverZero = stepIndexed(
+			indexMarking(sharedNet, marking),
+			reverse,
+			0,
+			(e) => e.transition === review.id,
+		);
+		expect(handlerOverZero.limited).toBe(true);
+		expect(handlerOverZero.fired).toStrictEqual([]);
 	});
 
 	test("netProblems validates handlers, duplicate ids, variant arcs, domains, variables, and joinKeys", () => {

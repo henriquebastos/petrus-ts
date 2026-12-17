@@ -234,6 +234,9 @@ code {
 .petri-node.transition {
 	width: 20px;
 }
+.petri-node.handler {
+	width: 26px;
+}
 .place .shape {
 	display: flex;
 	align-items: center;
@@ -270,23 +273,45 @@ code {
 	border-radius: 4px;
 	background: var(--line);
 }
-.transition[data-enabled="true"] .shape {
+.handler .shape {
+	position: relative;
+	width: 26px;
+	height: 50px;
+	border: 2px solid var(--line-strong);
+	border-radius: 6px;
+	background: var(--raised);
+	box-shadow: inset 0 0 0 2px var(--mantle);
+}
+.transition[data-enabled="true"] .shape,
+.handler[data-enabled="true"] .shape {
 	background: var(--enabled);
+	border-color: var(--enabled);
 	box-shadow: 0 2px 4px rgb(0 0 0 / 45%);
 	transition:
 		transform 80ms ease,
 		box-shadow 80ms ease;
 }
-.transition[data-enabled="true"]:hover .shape {
+.handler[data-enabled="true"] .shape {
+	box-shadow:
+		inset 0 0 0 2px var(--mantle),
+		0 2px 4px rgb(0 0 0 / 45%);
+}
+.handler[data-in-flight]:not([data-in-flight="0"]) .shape {
+	border-color: var(--selection);
+}
+.transition[data-enabled="true"]:hover .shape,
+.handler[data-enabled="true"]:hover .shape {
 	transform: translateY(-1px);
 	box-shadow: 0 3px 7px rgb(0 0 0 / 55%);
 }
-/* The last occurrence keeps the firing colour as a ring, so the fill still says whether the bar is enabled. */
-.transition[data-active="true"] .shape {
+/* The last occurrence/step keeps the firing colour as a ring, so the fill still says whether the bar is enabled. */
+.transition[data-active="true"] .shape,
+.handler[data-active="true"] .shape {
 	outline: 2px solid var(--firing);
 	outline-offset: 2px;
 }
-.transition[data-active="true"] .node-name {
+.transition[data-active="true"] .node-name,
+.handler[data-active="true"] .node-name {
 	color: var(--firing);
 	font-weight: 650;
 }
@@ -294,16 +319,19 @@ code {
 	outline: 2px solid var(--selection);
 	outline-offset: 2px;
 }
-.transition[data-active="true"][data-selected="true"] .shape {
+.transition[data-active="true"][data-selected="true"] .shape,
+.handler[data-active="true"][data-selected="true"] .shape {
 	box-shadow:
 		0 0 0 4px var(--mantle),
 		0 0 0 6px var(--firing);
 }
-.transition .shape[data-flash="true"] {
+.transition .shape[data-flash="true"],
+.handler .shape[data-flash="true"] {
 	z-index: 1;
 	animation: fire-impact 600ms ease-out;
 }
-.transition .shape[data-flash="true"]::after {
+.transition .shape[data-flash="true"]::after,
+.handler .shape[data-flash="true"]::after {
 	content: "";
 	position: absolute;
 	inset: -5px;
@@ -473,7 +501,9 @@ code {
 @media (prefers-reduced-motion: reduce) {
 	.travel-token,
 	.transition .shape[data-flash="true"],
-	.transition .shape[data-flash="true"]::after {
+	.transition .shape[data-flash="true"]::after,
+	.handler .shape[data-flash="true"],
+	.handler .shape[data-flash="true"]::after {
 		animation: none;
 	}
 }
@@ -542,6 +572,12 @@ code {
 }
 .step-kind[data-kind="occurrence"] {
 	color: var(--enabled);
+}
+.step-kind[data-kind="reserve"] {
+	color: var(--selection);
+}
+.step-kind[data-kind="complete"] {
+	color: var(--firing);
 }
 .step-section,
 .change-side,

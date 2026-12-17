@@ -218,7 +218,11 @@ test("a report superseded before classification is withheld, and the next review
 		const { marking, log } = await run.instance.state(context);
 		expect(marking[withheld.id]).toMatchObject([{ seq: 1, sha: a }]);
 		expect(marking[published.id]).toMatchObject([{ seq: 2, sha: b }]);
-		const order = log.map((entry) => (entry.kind === "ingress" ? entry.requestId : entry.transition));
+		const order = log.map((entry) => {
+			if (entry.kind === "ingress") return entry.requestId;
+			if (entry.kind === "complete") return `${entry.transition}:${entry.variant}`;
+			return entry.transition;
+		});
 		expect(order.indexOf("head:2")).toBeLessThan(order.indexOf("Review:reviewed"));
 	} finally {
 		await run.close();

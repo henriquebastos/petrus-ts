@@ -41,13 +41,15 @@ function elementFor(state: IndexState, candidate: Candidate): BindingElement {
 }
 
 /**
- * Consumes the owner and allocates against pre-step counts. If allocation exceeds `limit`, fires nothing and
- * returns an unchanged marking and journal with `limited: true`. The default permits any allocated step.
+ * Consumes the owner and allocates against pre-step counts. If counted allocations exceed `limit`, fires nothing and
+ * returns an unchanged marking and journal with `limited: true`. The default counts every allocated element and
+ * permits any allocated step.
  */
 export function stepIndexed(
 	indexed: IndexedMarking,
 	policy: SelectionPolicy,
 	limit: number = Number.POSITIVE_INFINITY,
+	counted?: (element: BindingElement) => boolean,
 ): {
 	readonly indexed: IndexedMarking;
 	readonly fired: readonly BindingElement[];
@@ -55,7 +57,7 @@ export function stepIndexed(
 } {
 	const state = consumeIndex(indexed);
 	const taken = allocate(state, policy(list(state)));
-	if (taken.length > limit) {
+	if (countAllocated(taken, counted) > limit) {
 		return { indexed: ownIndex(state), fired: [], limited: true };
 	}
 	const changes: Changes = new Map();
@@ -67,6 +69,13 @@ export function stepIndexed(
 	}
 	notify(state, changes);
 	return { indexed: ownIndex(state), fired: taken.map(({ element }) => element), limited: false };
+}
+
+function countAllocated(
+	taken: readonly Allocation[],
+	counted: ((element: BindingElement) => boolean) | undefined,
+): number {
+	return counted === undefined ? taken.length : taken.filter(({ element }) => counted(element)).length;
 }
 
 /**

@@ -7,12 +7,14 @@ import type { ClockText } from "./clock-text.ts";
  * Selects the node of a place or a transition that a frame names. A frame knows names and the selection is the
  * id of a node, so the viewer looks the node up.
  */
-type SelectNamed = (kind: "place" | "transition", name: string) => void;
+type SelectNamed = (kind: "place" | "transition" | "handler", name: string) => void;
 
 const labelCaptions: Readonly<Record<ViewFrame["kind"], string>> = {
 	initial: "Label",
 	ingress: "Label",
 	occurrence: "Fired",
+	reserve: "Reserved",
+	complete: "Completed",
 };
 
 /** The longest JSON text that the rail shows on one line. */
@@ -45,7 +47,7 @@ function SelectableName({
 	name,
 	onSelectNamed,
 }: {
-	readonly kind: "place" | "transition";
+	readonly kind: "place" | "transition" | "handler";
 	readonly name: string;
 	readonly onSelectNamed: SelectNamed;
 }): ReactElement {
@@ -161,6 +163,32 @@ function BindingSection({ binding }: { readonly binding: ViewFrame["binding"] })
 	);
 }
 
+function ResultValueSection({ frame }: { readonly frame: ViewFrame }): ReactElement | null {
+	if (frame.kind !== "complete") return null;
+	return (
+		<section className="step-section">
+			<h3>Result value</h3>
+			<JsonValue value={frame.value} label="Result value" />
+		</section>
+	);
+}
+
+function LabelValue({
+	frame,
+	onSelectNamed,
+}: {
+	readonly frame: ViewFrame;
+	readonly onSelectNamed: SelectNamed;
+}): ReactElement {
+	if (frame.kind === "occurrence") {
+		return <SelectableName kind="transition" name={frame.label} onSelectNamed={onSelectNamed} />;
+	}
+	if (frame.kind === "reserve" || frame.kind === "complete") {
+		return <SelectableName kind="handler" name={frame.label} onSelectNamed={onSelectNamed} />;
+	}
+	return <strong>{frame.label}</strong>;
+}
+
 function Facts({
 	frame,
 	clock,
@@ -178,12 +206,20 @@ function Facts({
 			</dd>
 			<dt>{labelCaptions[frame.kind]}</dt>
 			<dd>
-				{frame.kind === "occurrence" ? (
-					<SelectableName kind="transition" name={frame.label} onSelectNamed={onSelectNamed} />
-				) : (
-					<strong>{frame.label}</strong>
-				)}
+				<LabelValue frame={frame} onSelectNamed={onSelectNamed} />
 			</dd>
+			{(frame.kind === "reserve" || frame.kind === "complete") && (
+				<>
+					<dt>Operation</dt>
+					<dd>{frame.opId}</dd>
+				</>
+			)}
+			{frame.kind === "complete" && (
+				<>
+					<dt>Variant</dt>
+					<dd>{frame.variant}</dd>
+				</>
+			)}
 			<dt>Time</dt>
 			<dd>{frame.at === null ? "not started" : clock(frame.at)}</dd>
 		</dl>
@@ -213,6 +249,7 @@ export function StepInspector({
 			</header>
 			<Facts frame={frame} clock={clock} onSelectNamed={onSelectNamed} />
 			<BindingSection binding={frame.binding} />
+			<ResultValueSection frame={frame} />
 			<MarkingChangeSection before={before} after={frame.marking} onSelectNamed={onSelectNamed} />
 			<EnabledSection enabled={frame.enabled} onSelectNamed={onSelectNamed} />
 		</section>

@@ -15,8 +15,8 @@ import { tokenKey } from "@petrus/petri-net";
 import type { Execution, ExecutionInput } from "./execution.ts";
 import type { HandlerResult } from "./handlers.ts";
 import type { NetInstanceParts, StartOperation } from "./net-instance-commit.ts";
-import { commitToNetInstance } from "./net-instance-commit.ts";
-import { admitResult } from "./operations.ts";
+import { commitCompletionToNetInstance } from "./net-instance-commit.ts";
+import { admitCompletion } from "./operations.ts";
 
 type Checkpoint = { readonly phase: "launch" } | { readonly phase: "settle"; readonly worker: TaskId };
 type StoredTask = TaskRecord<JsonValue, JsonValue, JsonValue>;
@@ -44,7 +44,7 @@ export type Coordination = {
 	readonly requireEnded: (tx: Tx, conversationId: ConversationId, operationId: string) => Promise<void>;
 };
 
-/** Reserves tokens with a coordinator, launches one owned task, and settles only its terminal result. */
+/** Reserves handler inputs with a coordinator, launches one owned task, and settles only its terminal result. */
 export function createCoordination(
 	parts: Omit<NetInstanceParts, "start">,
 	executions: readonly Execution[],
@@ -81,18 +81,18 @@ export function createCoordination(
 		const outcome = worker.state.outcome;
 		if ("result" in outcome) {
 			const result = checkedResult(outcome.result);
-			await commitToNetInstance(
+			await commitCompletionToNetInstance(
 				tx,
 				conversationId,
 				commits,
-				(view) => admitResult(parts.net, parts.handlerIds, view, input.id, result, at),
+				(view) => admitCompletion(parts.net, parts.handlers, view, input.id, result, at),
 				at,
 			);
 		}
 	}
 
 	const task = defineTask<ExecutionInput, Checkpoint, null>({
-		name: `petrus.coordinator.native-v1:${parts.name}`,
+		name: `petrus.coordinator.boundary-v1:${parts.name}`,
 		version: 1,
 		initial: () => ({ phase: "launch" }),
 		phases: {

@@ -29,8 +29,8 @@ test("an `export *` of a node:sqlite module in the petri-net root breaks the pet
 	expect(run.stderr).toContain("packages/net-text/src/index.ts reaches 31 files, budget 30");
 	expect(run.stderr).toContain("packages/net-play/src/index.ts reaches 37 files, budget 36");
 	expect(run.stderr).toContain("packages/net-check/src/index.ts reaches 52 files, budget 51");
-	expect(run.stderr).toContain("packages/runtime/src/index.ts reaches 32 files, budget 31");
-	expect(run.stderr).toContain("packages/drivers/src/index.ts reaches 44 files, budget 43");
+	expect(run.stderr).toContain("packages/runtime/src/index.ts reaches 30 files, budget 29");
+	expect(run.stderr).toContain("packages/drivers/src/index.ts reaches 42 files, budget 41");
 	expect(run.stderr).toContain("packages/petri-net/src/index.ts must not reach /^node:/:\n    node:sqlite");
 	expect(run.stderr).toContain("packages/net-analysis/src/index.ts must not reach /^node:/:\n    node:sqlite");
 	expect(run.stderr).toContain("packages/net-text/src/index.ts must not reach /^node:/:\n    node:sqlite");
@@ -52,7 +52,7 @@ test("an `export *` of a view package from the drivers root fails the drivers vi
 	);
 	const run = await runScript(script, [], root);
 	expect(run.exitCode).toBe(1);
-	expect(run.stderr).toContain("packages/drivers/src/index.ts reaches 49 files, budget 43:");
+	expect(run.stderr).toContain("packages/drivers/src/index.ts reaches 47 files, budget 41:");
 	expect(run.stderr).toContain(
 		[
 			"packages/drivers/src/index.ts must not reach /^packages\\/(net-view-model|net-layout|runtime-replay|net-viewer-react)\\//:",
@@ -78,7 +78,7 @@ test("an `export *` of @petrus/net-text from the drivers root fails the drivers 
 	);
 	const run = await runScript(script, [], root);
 	expect(run.exitCode).toBe(1);
-	expect(run.stderr).toContain("packages/drivers/src/index.ts reaches 57 files, budget 43:");
+	expect(run.stderr).toContain("packages/drivers/src/index.ts reaches 55 files, budget 41:");
 	expect(run.stderr).toContain(
 		[
 			"packages/drivers/src/index.ts must not reach /^packages\\/net-text\\//:",

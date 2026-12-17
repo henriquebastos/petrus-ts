@@ -104,12 +104,10 @@ function resultsOnTime(
 	delays: ReadonlyMap<string, number>,
 	opened: readonly number[],
 ): boolean {
-	const started = startedOperations(new Set([remindTransition().id]), final.log);
+	const started = startedOperations(final.log);
 	return started.every((operation) => {
 		const startedAt = final.log[Number(operation.id.split("/")[1])]?.at ?? Number.NaN;
-		const recorded = final.log.find(
-			(entry) => entry.kind === "ingress" && entry.requestId === `result:${operation.id}`,
-		);
+		const recorded = final.log.find((entry) => entry.kind === "complete" && entry.opId === operation.id);
 		return countedOnTime(recorded?.at, startedAt + delayOf(delays, operation.binding.r ?? null), opened);
 	});
 }

@@ -114,3 +114,80 @@ test("a route with a repeated point or a single segment still gives a finite pat
 	});
 	expect(paths).toStrictEqual(["M 0 0 L 0 0 Q 0 0 10 0 L 34 0", "M 4 0 L 4 0"]);
 });
+
+test("reserve pulses only incoming arcs at 0ms, and complete pulses only produced outgoing arcs at 0ms", () => {
+	const cases = [
+		{
+			source: "place:in",
+			target: "handler:work",
+			pulseKind: "reserve" as const,
+			producedTargets: undefined,
+			expected: ["input 5 0ms", "input 3 36ms", "input 3 54ms"],
+		},
+		{
+			source: "handler:work",
+			target: "place:ok",
+			pulseKind: "reserve" as const,
+			producedTargets: undefined,
+			expected: [],
+		},
+		{
+			source: "place:in",
+			target: "handler:work",
+			pulseKind: "complete" as const,
+			producedTargets: new Set(["place:ok"]),
+			expected: [],
+		},
+		{
+			source: "handler:work",
+			target: "place:ok",
+			pulseKind: "complete" as const,
+			producedTargets: new Set(["place:ok"]),
+			expected: ["output 5 0ms", "output 3 36ms", "output 3 54ms"],
+		},
+		{
+			source: "handler:work",
+			target: "place:err",
+			pulseKind: "complete" as const,
+			producedTargets: new Set(["place:ok"]),
+			expected: [],
+		},
+	];
+	for (const { source, target, pulseKind, producedTargets, expected } of cases) {
+		const { container, unmount } = render(
+			<ReactFlowProvider>
+				<svg>
+					<ReplayEdge
+						id="arc"
+						source={source}
+						target={target}
+						sourceX={0}
+						sourceY={0}
+						targetX={40}
+						targetY={0}
+						sourcePosition={Position.Right}
+						targetPosition={Position.Left}
+						data={{
+							pulse: 1,
+							firedId: "handler:work",
+							pulseKind,
+							producedTargets,
+							route: [
+								{ x: 0, y: 0 },
+								{ x: 40, y: 0 },
+							],
+							inscriptionPoint: undefined,
+						}}
+					/>
+				</svg>
+			</ReactFlowProvider>,
+		);
+		expect(
+			[...container.querySelectorAll("circle")].map(
+				(dot) =>
+					`${String(dot.getAttribute("data-role"))} ${String(dot.getAttribute("r"))} ${dot.style.animationDelay}`,
+			),
+		).toStrictEqual(expected);
+		unmount();
+	}
+});

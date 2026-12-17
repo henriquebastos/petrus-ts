@@ -1,11 +1,13 @@
 # 1 Runtime log replay
 
-`replay` accepts the executable net and the full runtime log, starting before its first ingress.
-For handler nets, pass the net from `withHandlers`. The runtime log names the expanded transitions.
+`replay` accepts the executable net (`runtime.net`) and the full runtime log, starting before its first ingress.
+Plain transitions replay via `fire`; handler transitions replay via `reserveHandler` and `completeHandler`, tracking
+in-flight activations by operation id (`<handler>/<logIndex>`).
 
-Replay starts with an empty marking, adds each ingress, and calls Petrus `fire` for each occurrence.
-Each frame contains the resulting marking and the enabled bindings from Petrus.
-An unknown transition or invalid firing throws. The host compares the final frame with the committed marking.
+Replay starts with an empty marking and empty in-flight list, adds each ingress, fires each occurrence, reserves each
+handler, and completes each operation with its declared variant and value. Each frame contains the resulting marking,
+in-flight activations, and enabled bindings from Petrus. An unknown transition/handler, mismatched operation id, or
+invalid step throws. The host compares the final frame with the committed marking.
 
 Frames are occurrence positions, not committed snapshots. The log does not preserve concurrent step boundaries.
 This adapter does not execute handlers or create Durable tasks. The runtime import contains types only.

@@ -4,36 +4,41 @@ import type { Recording } from "./model.ts";
 
 const node = obj({
 	id: str(),
-	kind: union([lit("place"), lit("transition")]),
+	kind: union([lit("place"), lit("transition"), lit("handler")]),
 	name: str(),
 	detail: str(),
 });
 const arc = obj({ id: str(), source: str(), target: str(), label: str() });
 const marking = map(arr(unknown()));
 const binding = map(unknown());
-/** The binding of a frame that no occurrence made: an object without a key. */
+const inFlight = arr(obj({ opId: str(), transition: str(), binding }));
+/** The binding of a frame that no transition or handler made: an object without a key. */
 const noBinding = obj({});
 /** What a frame of every kind holds. */
 const frameState = {
 	label: str(),
 	marking,
 	enabled: arr(obj({ transition: str(), binding })),
+	inFlight,
 };
-/** By kind, as `ViewFrame` says: only an entry of the log has a time, and only an occurrence has a binding. */
+/** By kind, as `ViewFrame` says: only log entries have a time, and only transition/handler frames have bindings. */
 const frame = union([
 	obj({ kind: lit("initial"), at: nul(), binding: noBinding, ...frameState }),
 	obj({ kind: lit("ingress"), at: num(), binding: noBinding, ...frameState }),
 	obj({ kind: lit("occurrence"), at: num(), binding, ...frameState }),
+	obj({ kind: lit("reserve"), opId: str(), at: num(), binding, ...frameState }),
+	obj({ kind: lit("complete"), opId: str(), variant: str(), value: unknown(), at: num(), binding, ...frameState }),
 ]);
 
 const recording = obj({
-	format: lit("petrus-recording-1"),
+	format: lit("petrus-recording-2"),
 	title: str(),
 	source: str(),
 	nodes: arr(node),
 	arcs: arr(arc),
 	frames: arr(frame, { minItems: 1 }),
 	committedMarking: marking,
+	committedInFlight: inFlight,
 });
 const isRecording = compile(recording).check;
 
@@ -48,7 +53,13 @@ const count = int({ minimum: 0 });
 const note = obj({ position: count, at: num(), source: str(), text: str() });
 const liveMessage = union([
 	obj({ type: lit("recording"), instance: str(), recording }),
-	obj({ type: lit("frames"), from: count, frames: arr(frame), committedMarking: marking }),
+	obj({
+		type: lit("frames"),
+		from: count,
+		frames: arr(frame),
+		committedMarking: marking,
+		committedInFlight: inFlight,
+	}),
 	obj({ type: lit("note"), seq: count, note }),
 	obj({ type: lit("starting") }),
 	obj({ type: lit("failed"), message: str() }),

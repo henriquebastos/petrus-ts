@@ -53,7 +53,9 @@ test.each([
 	const selectedB = recording.frames.findIndex(
 		({ label, binding }) => label === "Select" && parse(workOf, binding).c.seq === 2,
 	);
-	const finishedA = recording.frames.findIndex(({ label }) => label === "Review:reviewed");
+	const finishedA = recording.frames.findIndex(
+		(frame) => frame.kind === "complete" && frame.label === "Review" && frame.variant === "reviewed",
+	);
 	if (scenario === "selection-first") expect(selectedB).toBeLessThan(arrival);
 	else expect(arrival).toBeLessThan(finishedA);
 });
@@ -170,9 +172,9 @@ test("a review fault retains memory without stopping adoption or inventing a rep
 	expect(state.marking[current.id]).toStrictEqual([revision(2)]);
 	expect(state.marking[memories.id]).toBeUndefined();
 	expect(state.marking[reportsPlace.id]).toBeUndefined();
-	expect(state.marking[placeId("Review:busy")]).toStrictEqual([
-		{ w: { c: revision(1), m: { reviewedSeq: 0, findings: [] } } },
+	const inFlight = await demo.instance.inFlight(context);
+	expect(inFlight.map(({ transition, binding }) => ({ transition, binding }))).toStrictEqual([
+		{ transition: "Review", binding: { w: { c: revision(1), m: { reviewedSeq: 0, findings: [] } } } },
 	]);
-	expect((await demo.instance.inFlight(context)).map(({ transition }) => transition)).toStrictEqual(["Review"]);
 	expect(replay(demo.runtime.net, state.log).at(-1)?.marking).toStrictEqual(state.marking);
 });

@@ -5,8 +5,15 @@ import type { NetGraph, NetLayout, ViewArc, ViewFrame, ViewNode } from "@petrus/
 import { viewTokens } from "@petrus/net-view-model";
 import type { PendingOperation, PendingOperationStatus } from "./actions.tsx";
 import { pendingSummaryFor } from "./actions.tsx";
+import type { PulseKind } from "./replay-edge.tsx";
 import { ReplayEdge } from "./replay-edge.tsx";
 import type { ViewerTheme } from "./theme.tsx";
+
+/** Describes the transition or handler step whose arcs pulse and whose node flashes on a forward navigation move. */
+export type PulseEvent =
+	| { readonly kind: "occurrence"; readonly label: string }
+	| { readonly kind: "reserve"; readonly label: string }
+	| { readonly kind: "complete"; readonly label: string; readonly producedPlaces: readonly string[] };
 
 type PlaceData = {
 	readonly kind: "place";
@@ -19,16 +26,18 @@ type PlaceData = {
 	readonly pendingStatus: PendingOperationStatus | undefined;
 };
 type TransitionData = {
-	readonly kind: "transition";
+	readonly kind: "transition" | "handler";
 	readonly name: string;
 	readonly detail: string;
-	/** The number of enabled bindings of the transition at the frame. */
+	/** The number of enabled bindings of the transition or handler at the frame. */
 	readonly bindingCount: number;
-	/** The frame at the cursor is an occurrence of this transition. */
+	/** Number of currently reserved in-flight activations of this handler at the frame (0 for plain transitions). */
+	readonly inFlightCount: number;
+	/** The frame at the cursor is an occurrence, reserve, or complete of this node. */
 	readonly occurring: boolean;
-	/** The pulse of the forward step in which this transition fired, and 0 for every other transition. */
+	/** The pulse of the forward step in which this node stepped, and 0 for every other node. */
 	readonly firedPulse: number;
-	/** Pending operations targeting this transition. */
+	/** Pending operations targeting this transition or handler. */
 	readonly pendingCount: number;
 	readonly pendingStatus: PendingOperationStatus | undefined;
 };
@@ -84,11 +93,25 @@ function Bar({ fired }: { readonly fired: boolean }): ReactElement {
 
 function tipState(data: NodeData): string {
 	if (data.kind === "place") return counted(data.tokenCount, "token");
-	return data.bindingCount > 0 ? counted(data.bindingCount, "enabled binding") : "not enabled";
+	const enabled = data.bindingCount > 0 ? counted(data.bindingCount, "enabled binding") : "not enabled";
+	if (data.kind === "handler" && data.inFlightCount > 0) {
+		return `${counted(data.inFlightCount, "in-flight activation")} · ${enabled}`;
+	}
+	return enabled;
 }
 
 function pendingLabel(count: number, status: PendingOperationStatus | undefined): string {
 	return `${counted(count, "pending operation")} (${status ?? "pending"})`;
+}
+
+function InFlightBadge({ count }: { readonly count: number }): ReactElement | null {
+	if (count === 0) return null;
+	const label = counted(count, "in-flight activation");
+	return (
+		<span className="pending-badge" data-status="running" title={label} aria-label={label}>
+			{count}
+		</span>
+	);
 }
 
 function PendingBadge({
@@ -108,6 +131,12 @@ function PendingBadge({
 	);
 }
 
+function NodeBadge({ data }: { readonly data: NodeData }): ReactElement | null {
+	if (data.pendingCount > 0) return <PendingBadge count={data.pendingCount} status={data.pendingStatus} />;
+	if (data.kind === "handler") return <InFlightBadge count={data.inFlightCount} />;
+	return null;
+}
+
 function NodeTip({ data }: { readonly data: NodeData }): ReactElement {
 	return (
 		<div className="node-tip" role="tooltip">
@@ -124,13 +153,13 @@ function NodeTip({ data }: { readonly data: NodeData }): ReactElement {
 
 /**
  * The state of a node as attributes, for `style.css` and for a host's checks. Every node has `data-active`,
- * `data-enabled` and `data-tokens`, so a place is never active or enabled, and a transition has 0 tokens.
- * Pending attributes appear only when at least one pending operation targets the node.
+ * `data-enabled` and `data-tokens`. Handler nodes also expose `data-in-flight`.
  */
 function stateAttributes(data: NodeData): {
 	readonly "data-active": boolean;
 	readonly "data-enabled": boolean;
 	readonly "data-tokens": number;
+	readonly "data-in-flight"?: number | undefined;
 	readonly "data-pending"?: number | undefined;
 	readonly "data-pending-status"?: PendingOperationStatus | undefined;
 } {
@@ -138,9 +167,17 @@ function stateAttributes(data: NodeData): {
 		data.pendingCount > 0
 			? { "data-pending": data.pendingCount, "data-pending-status": data.pendingStatus ?? "pending" }
 			: {};
-	return data.kind === "place"
-		? { "data-active": false, "data-enabled": false, "data-tokens": data.tokenCount, ...pending }
-		: { "data-active": data.occurring, "data-enabled": data.bindingCount > 0, "data-tokens": 0, ...pending };
+	if (data.kind === "place") {
+		return { "data-active": false, "data-enabled": false, "data-tokens": data.tokenCount, ...pending };
+	}
+	const inFlight = data.kind === "handler" ? { "data-in-flight": data.inFlightCount } : {};
+	return {
+		"data-active": data.occurring,
+		"data-enabled": data.bindingCount > 0,
+		"data-tokens": 0,
+		...inFlight,
+		...pending,
+	};
 }
 
 /** Displays supplied counts and enablement. The browser never evaluates the net. */
@@ -155,7 +192,7 @@ function PetriNode({ data, selected }: NodeProps<DisplayNode>): ReactElement {
 			) : (
 				<Bar key={data.firedPulse} fired={data.firedPulse > 0} />
 			)}
-			<PendingBadge count={data.pendingCount} status={data.pendingStatus} />
+			<NodeBadge data={data} />
 			<div className="node-name">{data.name}</div>
 			<NodeTip data={data} />
 			{sides.map((side) => (
@@ -203,6 +240,7 @@ function unmarked({ kind, name, detail }: ViewNode): NodeData {
 				name,
 				detail,
 				bindingCount: 0,
+				inFlightCount: 0,
 				occurring: false,
 				firedPulse: 0,
 				pendingCount: 0,
@@ -210,16 +248,25 @@ function unmarked({ kind, name, detail }: ViewNode): NodeData {
 			};
 }
 
+function isActiveFrame(node: TransitionData, frame: ViewFrame): boolean {
+	if (node.name !== frame.label) return false;
+	if (node.kind === "transition") return frame.kind === "occurrence";
+	return frame.kind === "reserve" || frame.kind === "complete";
+}
+
+function matchesPulse(node: TransitionData, event: PulseEvent | null): boolean {
+	if (event?.label !== node.name) return false;
+	return node.kind === "transition" ? event.kind === "occurrence" : event.kind !== "occurrence";
+}
+
 /**
- * The node's display state at one frame. A frame speaks of places and transitions by name, so the marking, the
- * enabled bindings and the occurrence are read by `node.name`: the label of an occurrence is the name of its
- * transition. Only the transition that fired in the last forward step gets the pulse.
+ * The node's display state at one frame. A frame speaks of places, transitions, and handlers by name.
  */
 function nodeState(
 	nodeId: string,
 	node: NodeData,
 	frame: ViewFrame,
-	firedName: string | null,
+	pulseEvent: PulseEvent | null,
 	pulse: number,
 	pending: readonly PendingOperation[],
 ): NodeData {
@@ -235,8 +282,10 @@ function nodeState(
 	return {
 		...node,
 		bindingCount: frame.enabled.filter(({ transition }) => transition === node.name).length,
-		occurring: frame.kind === "occurrence" && node.name === frame.label,
-		firedPulse: node.name === firedName ? pulse : 0,
+		inFlightCount:
+			node.kind === "handler" ? frame.inFlight.filter(({ transition }) => transition === node.name).length : 0,
+		occurring: isActiveFrame(node, frame),
+		firedPulse: matchesPulse(node, pulseEvent) ? pulse : 0,
 		pendingCount: summary.count,
 		pendingStatus: summary.status,
 	};
@@ -276,13 +325,26 @@ function ArcMarkers(): ReactElement {
 
 const noPending: readonly PendingOperation[] = [];
 
+function producedTargetSet(
+	nodes: readonly DisplayNode[],
+	pulseEvent: PulseEvent | null,
+): ReadonlySet<string> | undefined {
+	if (pulseEvent?.kind !== "complete") return undefined;
+	const names = new Set(pulseEvent.producedPlaces);
+	return new Set(nodes.filter(({ data }) => data.kind === "place" && names.has(data.name)).map(({ id }) => id));
+}
+
+function pulseKindOf(pulseEvent: PulseEvent | null): PulseKind | undefined {
+	return pulseEvent?.kind;
+}
+
 /** A display-only canvas. Selection changes the node inspector, not the net. */
 export function NetCanvas({
 	graph,
 	frame,
 	layout,
 	pulse,
-	fired: firedName,
+	pulseEvent,
 	selected,
 	theme,
 	onSelect,
@@ -293,8 +355,8 @@ export function NetCanvas({
 	readonly layout: NetLayout;
 	/** Rises on each forward step. 0 shows no travel. */
 	readonly pulse: number;
-	/** The name of the transition whose arcs carry the travel and whose bar flashes. */
-	readonly fired: string | null;
+	/** The transition or handler step whose arcs carry the travel and whose bar flashes. */
+	readonly pulseEvent: PulseEvent | null;
 	readonly selected: string;
 	readonly theme: ViewerTheme;
 	readonly onSelect: (id: string) => void;
@@ -318,13 +380,15 @@ export function NetCanvas({
 		...node,
 		position: cornerOf(positions, node.id),
 		selected: selected === node.id,
-		data: nodeState(node.id, node.data, frame, firedName, pulse, pendingOps),
+		data: nodeState(node.id, node.data, frame, pulseEvent, pulse, pendingOps),
 	}));
 	const enabledIds = new Set(
-		nodes.filter(({ data }) => data.kind === "transition" && data.bindingCount > 0).map(({ id }) => id),
+		nodes.filter(({ data }) => data.kind !== "place" && data.bindingCount > 0).map(({ id }) => id),
 	);
-	// An arc knows its ends by id, so the fired transition goes to the arcs as an id: that of the one node with a pulse.
-	const firedId = nodes.find(({ data }) => data.kind === "transition" && data.firedPulse > 0)?.id ?? null;
+	// An arc knows its ends by id, so the stepped transition/handler goes to the arcs as its node id.
+	const firedId = nodes.find(({ data }) => data.kind !== "place" && data.firedPulse > 0)?.id ?? null;
+	const producedTargets = producedTargetSet(nodes, pulseEvent);
+	const pulseKind = pulseKindOf(pulseEvent);
 	const edges: Edge[] = graph.arcs.map((arc) => {
 		const tone = arcTone(arc, selected, enabledIds);
 		return {
@@ -335,6 +399,8 @@ export function NetCanvas({
 			data: {
 				pulse,
 				firedId,
+				pulseKind,
+				producedTargets,
 				route: layout.routes[arc.id] ?? [],
 				inscriptionPoint: layout.inscriptionPoints[arc.id],
 			},

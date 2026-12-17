@@ -4,7 +4,7 @@ import fc from "fast-check";
 import { tokenKey, tokensAt } from "@petrus/petri-net";
 import { describe, expect, onTestFinished, test } from "vitest";
 import type { Execution, ExecutionInput, HandlerResult, NetInstance } from "../src/index.ts";
-import { busyPlaceId, createRuntime, execution } from "../src/index.ts";
+import { createRuntime, execution } from "../src/index.ts";
 import { createCoordination } from "../src/coordination.ts";
 import { createNetInstanceCache } from "../src/net-instance-cache.ts";
 import type { Disk, Process } from "./disk.ts";
@@ -163,9 +163,15 @@ describe("aborts", () => {
 		await ending;
 		const final = lastState(disk.history());
 		expect([...abortedOperations(final)]).toStrictEqual(["work/1"]);
-		const results = final.log.filter((entry) => entry.kind === "ingress" && entry.requestId === "result:work/1");
+		const results = final.log.filter((entry) => entry.kind === "complete" && entry.opId === "work/1");
 		expect(results).toHaveLength(1);
-		expect(final.log.at(-1)).toMatchObject({ kind: "occurrence", transition: "work:aborted", at: 5 });
+		expect(final.log.at(-1)).toMatchObject({
+			kind: "complete",
+			opId: "work/1",
+			transition: "work",
+			variant: "aborted",
+			at: 5,
+		});
 		expect(tokensAt(final.marking, cancelled.id)).toStrictEqual(["j1"]);
 		expect(tokensAt(final.marking, slots.id)).toStrictEqual(["slot"]);
 		expect(await instance.inFlight(context)).toHaveLength(1);
@@ -181,7 +187,11 @@ describe("aborts", () => {
 		expect([...abortedOperations(lastState(disk.history()))]).toStrictEqual([]);
 		expect(tokensAt(lastState(disk.history()).marking, cancelled.id)).toStrictEqual([]);
 		expect(await instance.inFlight(context)).toHaveLength(2);
-		expect(tokensAt(lastState(disk.history()).marking, busyPlaceId(work.id))).toContainEqual({ j: "j2", s: "slot" });
+		expect(await instance.inFlight(context)).toContainEqual({
+			id: "work/2",
+			transition: work.id,
+			binding: { j: "j2", s: "slot" },
+		});
 		expect(handler.ran()).not.toContain("work/2");
 	});
 
@@ -273,7 +283,7 @@ describe("aborts", () => {
 		expect(await process.harness.abortTask(task.record.id, context)).toBe("marked");
 		await process.harness.waitForTask(task.record.id, context);
 		expect(abortedOperations(lastState(disk.history())).size).toBe(0);
-		expect(tokensAt(lastState(disk.history()).marking, busyPlaceId(work.id))).toHaveLength(2);
+		expect(await opened.instance.inFlight(context)).toHaveLength(2);
 	});
 
 	test("finds the task of each of 101 operations, across pages of task records, and refuses an operation with none", async () => {
@@ -292,6 +302,7 @@ describe("aborts", () => {
 				...workOptions(handler, clock),
 				cache: createNetInstanceCache(randomUUID()),
 				net: runtime.net,
+				handlers: new Map([[work.id, work]]),
 				handlerIds: new Set([work.id]),
 			},
 			[handler],

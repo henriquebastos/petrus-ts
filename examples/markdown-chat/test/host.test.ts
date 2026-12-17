@@ -16,7 +16,7 @@ import type { Storage } from "@earendil-works/pi-durable";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { LiveMessage } from "@petrus/net-view-model";
-import { definitionOrder, tokensAt } from "@petrus/petri-net";
+import { definitionOrder, placeId, tokensAt } from "@petrus/petri-net";
 import { createRuntime } from "@petrus/runtime";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { exitCode } from "../src/command.ts";
@@ -174,8 +174,12 @@ async function cycleTokensIn(storage: Storage): Promise<number> {
 	registry.install(runtime.extension);
 	const harness = await Harness.open(storage, { models: createModels(), registry }, context);
 	try {
-		const { marking } = await runtime.instance(harness, (await harness.root(context)).id).state(context);
-		return cyclePlaces.reduce((sum, place) => sum + tokensAt(marking, place).length, 0);
+		const instance = runtime.instance(harness, (await harness.root(context)).id);
+		const [{ marking }, inFlight] = await Promise.all([instance.state(context), instance.inFlight(context)]);
+		const onPlaces = cyclePlaces
+			.filter((name) => !name.startsWith("["))
+			.reduce((sum, place) => sum + tokensAt(marking, placeId(place)).length, 0);
+		return onPlaces + inFlight.length;
 	} finally {
 		await harness.close(context);
 	}
@@ -623,7 +627,7 @@ describe("openHost", () => {
 			observe: async ({ net, read, subscribe }) => {
 				const { log } = await read();
 				observed.push({
-					transitions: net.transitions.map(({ id }) => String(id)),
+					handlers: (net.handlers ?? []).map(({ id }) => String(id)),
 					log: log.map((entry) => (entry.kind === "ingress" ? entry.requestId : entry.transition)),
 					asked: model.requests().length,
 				});
@@ -636,16 +640,7 @@ describe("openHost", () => {
 		await closed(host);
 		expect(observed).toStrictEqual([
 			{
-				transitions: [
-					"read",
-					"read:message",
-					"read:nothing",
-					"answer",
-					"answer:answered",
-					"answer:unanswered",
-					"publish",
-					"publish:published",
-				],
+				handlers: ["read", "answer", "publish"],
 				log: ["start"],
 				asked: 0,
 			},

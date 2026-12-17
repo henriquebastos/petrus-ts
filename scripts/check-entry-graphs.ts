@@ -46,12 +46,12 @@ const budgets: Readonly<Record<string, Budget>> = {
 		maxFiles: 51,
 		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-analysis|net-text|net-play|net-check)\/)/],
 	},
-	// Native coordination replaces operation-run; execution and the pure adapter add two value modules.
-	"packages/runtime/src/index.ts": { maxFiles: 31, forbid: [/^node:/] },
+	// Native coordination with first-class handler boundary (pure-execution removed; handlers.ts is type-only).
+	"packages/runtime/src/index.ts": { maxFiles: 29, forbid: [/^node:/] },
 	// Extensible drivers on Pi Durable (contract, pending-ops, artifacts, signals, template, variants, 4 built-ins).
 	// @petrus/net-text is type-only (never value-imported at runtime).
 	"packages/drivers/src/index.ts": {
-		maxFiles: 43,
+		maxFiles: 41,
 		forbid: [
 			/^node:/,
 			/^packages\/net-text\//,
@@ -76,13 +76,13 @@ const budgets: Readonly<Record<string, Budget>> = {
 	// Chord Unix socket Link framing (`socket-link.ts`), and external subcommand dispatch (`cli-dispatch.ts`).
 	// Never pulls browser React UI or ELK layout.
 	"packages/host/src/index.ts": {
-		maxFiles: 109,
+		maxFiles: 107,
 		forbid: [/^packages\/(net-layout|net-viewer-react)\//],
 	},
 	// Antigravity plugin bundle, AgentPort, thin MCP server, Stop hook, sidecar server, and local fallback host.
 	// Kept pure `.ts` so Node 26 can import `@petrus/antigravity` directly without loading browser `.tsx` modules.
 	"packages/antigravity/src/index.ts": {
-		maxFiles: 132,
+		maxFiles: 130,
 		forbid: [/^examples\//, /^packages\/(net-layout|net-viewer-react)\//],
 	},
 };

@@ -43,20 +43,18 @@ const commented = (id: string, { pr, comment, login = "ana", repository = repo }
 
 describe("handleDelivery", () => {
 	test("answers a comment on an opened pull request and gives the resource token back", async () => {
-		const { instance, settle } = await memoryInstance();
+		const { instance } = await memoryInstance();
 		await handleDelivery(instance, opened("d1", 7), context);
 		const handled = await handleDelivery(instance, commented("d2", { pr: 7, comment: 501 }), context);
 		expect(handled).toMatchObject({ kind: "handled", requestId: "comment:501", fired: [{ transition: "answer" }] });
-		expect((await instance.state(context)).marking[replies.id]).toBeUndefined();
-		await settle();
 		expect((await instance.state(context)).marking).toStrictEqual({
 			[free.id]: [{ repo, pr: 7 }],
 			[replies.id]: [{ repo, pr: 7, comment: 501 }],
 		});
 	});
 
-	test("holds the resource while a reply is pending and answers the next comment after settlement", async () => {
-		const { instance, settle } = await memoryInstance();
+	test("answers queued comments one step at a time per pull request when the resource token arrives", async () => {
+		const { instance } = await memoryInstance();
 		await handleDelivery(instance, commented("d1", { pr: 7, comment: 501 }), context);
 		await handleDelivery(instance, commented("d2", { pr: 7, comment: 502 }), context);
 		const waiting = (await instance.state(context)).marking;
@@ -66,14 +64,15 @@ describe("handleDelivery", () => {
 		]);
 		const handled = await handleDelivery(instance, opened("d3", 7), context);
 		expect(handled).toMatchObject({
-			fired: [{ binding: { c: { comment: 501 } } }],
+			fired: [{ binding: { c: { comment: 501 } } }, { binding: { c: { comment: 502 } } }],
 		});
-		expect((await instance.state(context)).marking[free.id]).toBeUndefined();
-		await settle();
-		expect((await instance.state(context)).marking[replies.id]).toStrictEqual([
-			{ repo, pr: 7, comment: 501 },
-			{ repo, pr: 7, comment: 502 },
-		]);
+		expect((await instance.state(context)).marking).toStrictEqual({
+			[free.id]: [pull],
+			[replies.id]: [
+				{ repo, pr: 7, comment: 501 },
+				{ repo, pr: 7, comment: 502 },
+			],
+		});
 	});
 
 	test("keeps pull requests with one number in two repositories apart", async () => {
@@ -113,13 +112,7 @@ describe("handleDelivery", () => {
 		]);
 		await settle();
 		const { log, marking } = await instance.state(context);
-		expect(log.map((entry) => entry.kind)).toStrictEqual([
-			"ingress",
-			"ingress",
-			"occurrence",
-			"ingress",
-			"occurrence",
-		]);
+		expect(log.map((entry) => entry.kind)).toStrictEqual(["ingress", "ingress", "occurrence"]);
 		expect(marking[replies.id]).toStrictEqual([{ repo, pr: 7, comment: 501 }]);
 	});
 });

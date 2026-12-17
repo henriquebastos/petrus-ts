@@ -7,12 +7,14 @@ import type { NetInstanceState } from "../src/index.ts";
 import { BrokenNetInstance } from "../src/net-instance.ts";
 import type { NetInstanceRecord } from "../src/net-instance-record.ts";
 import {
+	completionKeyPrefix,
 	json,
 	netInstanceRecord,
 	readNetInstance,
 	readNetInstanceView,
 	writeNetInstance,
 } from "../src/net-instance-record.ts";
+import { startedOperation } from "../src/operations.ts";
 
 const tokens = [null, true, 3, "j1", ["a", ["b"]], { k: [1, { deep: "x" }] }];
 const ingress = { kind: "ingress", requestId: "delivery-1", tokens: { [placeId("p")]: tokens }, at: 4 } as const;
@@ -153,7 +155,7 @@ describe("the net instance record", () => {
 		const bound = ["b"];
 		const stored: NetInstanceRecord = {
 			net: "contested",
-			model: "native-v1",
+			model: "boundary-v1",
 			budget: null,
 			stamp: "",
 			marking: { p: [list] },
@@ -171,7 +173,7 @@ describe("the net instance record", () => {
 		const first = netInstanceRecord.definition.initial();
 		const second = netInstanceRecord.definition.initial();
 		expect(first.stamp).toBe("");
-		expect(first.model).toBe("native-v1");
+		expect(first.model).toBe("boundary-v1");
 		expect(first.budget).toBeNull();
 		expect(first.ingresses).toStrictEqual(Array.from({ length: 1024 }, () => []));
 		expect(new Set(first.ingresses).size).toBe(1024);
@@ -217,5 +219,48 @@ describe("the net instance record", () => {
 		expect(ingressIndexOf(prepared.value.ingresses, ingress.requestId)).toBe(1);
 		expect(ingressIndexOf(tracker.value.ingresses, ingress.requestId)).toBeUndefined();
 		prepared.abort();
+	});
+
+	test("throws BrokenNetInstance when a completion index entry is missing, non-complete, or targets another operation", () => {
+		const reserve = {
+			kind: "reserve",
+			opId: "work/0",
+			transition: transitionId("work"),
+			binding: {},
+			at: 1,
+		} as const;
+		const otherComplete = {
+			kind: "complete",
+			opId: "other/0",
+			transition: transitionId("other"),
+			variant: "done",
+			value: null,
+			at: 2,
+		} as const;
+
+		const missingEntry = netInstanceRecord.definition.initial();
+		insertIngress(missingEntry.ingresses, `${completionKeyPrefix}work/0`, 5);
+		expect(() => readNetInstanceView(missingEntry).completionOf("work/0")).toThrow(BrokenNetInstance);
+
+		const pointsToReserve = netInstanceRecord.definition.initial();
+		writeNetInstance(pointsToReserve, "contested", [], [reserve]);
+		insertIngress(pointsToReserve.ingresses, `${completionKeyPrefix}work/0`, 0);
+		expect(() => readNetInstanceView(pointsToReserve).completionOf("work/0")).toThrow(BrokenNetInstance);
+
+		const pointsToOther = netInstanceRecord.definition.initial();
+		writeNetInstance(pointsToOther, "contested", [], [otherComplete]);
+		insertIngress(pointsToOther.ingresses, `${completionKeyPrefix}work/0`, 0);
+		expect(() => readNetInstanceView(pointsToOther).completionOf("work/0")).toThrow(BrokenNetInstance);
+	});
+
+	test("startedOperation rejects a damaged reserve whose transition does not match its operation id", () => {
+		const damaged = netInstanceRecord.definition.initial();
+		writeNetInstance(
+			damaged,
+			"contested",
+			[],
+			[{ kind: "reserve", opId: "work/0", transition: transitionId("other"), binding: {}, at: 1 }],
+		);
+		expect(startedOperation(readNetInstanceView(damaged), "work/0")).toBeUndefined();
 	});
 });

@@ -1,8 +1,7 @@
-// Planted defect: settlement records a terminal result under a time-based id rather than result:<operation>.
-import type { Runtime, RuntimeOptions } from "../../packages/runtime/src/index.ts";
-import { resultPlaceId } from "../../packages/runtime/src/index.ts";
-import { admit } from "../../packages/runtime/src/admit.ts";
-import { commitToNetInstance } from "../../packages/runtime/src/net-instance-commit.ts";
+// Planted defect: settlement records a terminal completion under a time-based id rather than the operation's id.
+import type { HandlerResult, Runtime, RuntimeOptions } from "../../packages/runtime/src/index.ts";
+import { commitCompletionToNetInstance } from "../../packages/runtime/src/net-instance-commit.ts";
+import { admitCompletion } from "../../packages/runtime/src/operations.ts";
 import { nativeFixture } from "./native-fixture.ts";
 
 export function createTimedResultRuntime(options: RuntimeOptions): Runtime {
@@ -11,12 +10,14 @@ export function createTimedResultRuntime(options: RuntimeOptions): Runtime {
 		settle: (running, taskRuntime, context) => taskRuntime.commit(async (tx) => {
 			const worker = await tx.task(running.state.checkpoint.worker);
 			if (worker?.state.status === "terminal" && "result" in worker.state.outcome) {
-				const result = worker.state.outcome.result;
-				if (typeof result !== "object" || result === null || Array.isArray(result)) throw new Error("expected a result envelope");
+				const result = worker.state.outcome.result as HandlerResult;
 				const at = taskRuntime.now();
-				const tokens = { [resultPlaceId(running.input.transition)]: [{ binding: running.input.binding, ...result }] };
-				await commitToNetInstance(tx, taskRuntime.conversationId, parts,
-					(view) => admit(runtime.net, view, { requestId: `${running.input.id}@${String(at)}`, tokens }, at), at);
+				await commitCompletionToNetInstance(tx, taskRuntime.conversationId, parts, (view) => {
+					const admitted = admitCompletion(runtime.net, parts.handlers, view, running.input.id, result, at);
+					return admitted.kind === "applied"
+						? { ...admitted, completion: { ...admitted.completion, opId: `${running.input.id}@${String(at)}` } }
+						: admitted;
+				}, at);
 			}
 			return { status: "terminal", outcome: { status: "completed", result: null } };
 		}, context),

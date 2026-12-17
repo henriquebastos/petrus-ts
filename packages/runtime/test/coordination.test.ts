@@ -5,10 +5,17 @@ import type { Seq, StorageWrite, TaskId, TaskOutcome, Tx } from "@earendil-works
 import { defineTask, MemoryStorage } from "@earendil-works/pi-durable";
 import { commitWrites } from "@earendil-works/pi-durable/testing";
 import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
-import type { Net, Transition } from "@petrus/petri-net";
+import type { ColourSet, Net } from "@petrus/petri-net";
 import { expect, onTestFinished, test } from "vitest";
 import fc from "fast-check";
-import type { ExecutionInput, HandlerResult, HandlerTransition, NetInstanceHost, Runtime } from "../src/index.ts";
+import type {
+	Execution,
+	ExecutionInput,
+	HandlerResult,
+	HandlerTransition,
+	NetInstanceHost,
+	Runtime,
+} from "../src/index.ts";
 import { createRuntime, execution } from "../src/index.ts";
 import { netInstanceRecord } from "../src/net-instance-record.ts";
 import { context, createClock, createDisk, enqueueAndSettle, inProcess } from "./disk.ts";
@@ -157,9 +164,13 @@ test("cancellation with owned children survives a crash before or after every ca
 			await settle();
 			const { marking, log } = await instance.state(context);
 			expect(marking).toStrictEqual({ output: ["A"] });
-			expect(log.filter((entry) => entry.kind === "ingress" && entry.requestId === "result:work/1")).toStrictEqual([
+			expect(log.filter((entry) => entry.kind === "complete" && entry.opId === "work/1")).toStrictEqual([
 				expect.objectContaining({
-					tokens: { "work:result": [{ binding: { job: "A" }, variant: "done", value: "cancelled" }] },
+					kind: "complete",
+					opId: "work/1",
+					transition: transition.id,
+					variant: "done",
+					value: "cancelled",
 				}),
 			]);
 			expect(await instance.inFlight(context)).toStrictEqual([]);
@@ -210,7 +221,7 @@ test("a worker fault aborts its live children and retains the binding until expl
 		});
 		expect(disk.reports()).toHaveLength(1);
 		expect(await instance.inFlight(context)).toHaveLength(1);
-		expect((await instance.state(context)).marking).toStrictEqual({ "work:busy": [{ job: "A" }] });
+		expect((await instance.state(context)).marking).toStrictEqual({});
 		await instance.resolve("work/1", answer, context);
 		await instance.resolve("work/1", answer, context);
 		expect((await instance.state(context)).marking).toStrictEqual({ output: ["A"] });
@@ -225,7 +236,7 @@ test("allocation creates one coordinator, launch creates one owned execution, an
 	const disk = createDisk([runtime.extension], clock, storage);
 	const { process, instance } = await opened(runtime, disk);
 	await Promise.all([instance.enqueue(batch, context), instance.enqueue(batch, context)]);
-	expect((await instance.state(context)).marking).toStrictEqual({ "work:busy": [{ job: "A" }] });
+	expect((await instance.state(context)).marking).toStrictEqual({});
 	expect(await instance.budget(context)).toStrictEqual({ ceiling: 10, used: 1, paused: false });
 	await process.runReady();
 	const records = await process.harness.commit((tx) => tx.scanTasks({}, 100), context);
@@ -288,7 +299,7 @@ test("pre-launch cancellation creates no worker and requires an explicit result 
 	await process.settle();
 	expect(calls).toBe(0);
 	expect((await process.harness.commit((tx) => tx.scanTasks({}, 100), context)).items).toHaveLength(1);
-	expect((await instance.state(context)).marking).toStrictEqual({ "work:busy": [{ job: "A" }] });
+	expect((await instance.state(context)).marking).toStrictEqual({});
 	await instance.resolve("work/1", answer, context);
 	expect((await instance.state(context)).marking).toStrictEqual({ output: ["A"] });
 });
@@ -311,7 +322,7 @@ test.each(["throw", "missing", "invalid", "orphaned"] as const)(
 		await instance.enqueue(batch, context);
 		await process.settle();
 		expect(calls).toBe(1);
-		expect((await instance.state(context)).marking).toStrictEqual({ "work:busy": [{ job: "A" }] });
+		expect((await instance.state(context)).marking).toStrictEqual({});
 		await expect(instance.resolve("work/1", { variant: "bad", value: null }, context)).rejects.toThrow();
 		await instance.resolve("work/1", answer, context);
 		expect((await instance.state(context)).marking).toStrictEqual({ output: ["A"] });
@@ -333,31 +344,51 @@ test("crashes around allocation, launch, termination and settlement preserve one
 			for (const committed of disk.history()) {
 				expect(replay(runtime.net, {}, committed.log)).toStrictEqual(committed.marking);
 			}
-			expect(
-				state.log.filter((entry) => entry.kind === "ingress" && entry.requestId === "result:work/1"),
-			).toHaveLength(1);
+			expect(state.log.filter((entry) => entry.kind === "complete" && entry.opId === "work/1")).toHaveLength(1);
 			expect((await process.harness.commit((tx) => tx.scanTasks({}, 100), context)).items).toHaveLength(2);
 		}
 	}
 });
 
-const loop: Transition<"job"> = {
+const unitColour: ColourSet = { name: "UNIT", contains: (token) => token === null };
+const loopHandler: HandlerTransition<"job"> = {
 	id: transitionId("loop"),
 	variables: { job: text },
 	guard: () => true,
 	inputs: [{ place: input, variables: ["job"] }],
-	outputs: [{ place: input, expression: ({ job }) => [job] }],
+	variants: { done: { value: unitColour, outputs: [{ place: input, expression: ({ job }) => [job] }] } },
 };
-const loopNet: Net = { places: [input], transitions: [loop] };
+const loopNet: Net = { places: [input], transitions: [] };
+function loopExecution(): Execution {
+	const task = defineTask<ExecutionInput, { readonly phase: "run" }, HandlerResult>({
+		name: `loop-worker:${randomUUID()}`,
+		version: 1,
+		initial: () => ({ phase: "run" }),
+		phases: {
+			run: (_running, runtime, ctx) =>
+				runtime.commit(
+					() => ({
+						status: "terminal",
+						outcome: { status: "completed", result: { variant: "done", value: null } },
+					}),
+					ctx,
+				),
+		},
+		abort: (_running, runtime, ctx) =>
+			runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx),
+	});
+	return execution(loopHandler, task);
+}
 
-test("cancelling a launched pure execution retains its binding without inventing a result", async () => {
+test("cancelling a launched handler before its worker runs retains its binding without inventing a result", async () => {
 	const clock = createClock();
 	const runtime = createRuntime({
-		name: "pure-cancellation",
+		name: "handler-cancellation",
 		nonce: randomUUID(),
 		clock,
 		policy: definitionOrder,
 		net: loopNet,
+		executions: [loopExecution()],
 		startLimit: 1,
 	});
 	const disk = createDisk([runtime.extension], clock);
@@ -378,17 +409,17 @@ test("cancelling a launched pure execution retains its binding without inventing
 		{ status: "terminal", outcome: { status: "aborted" } },
 		{ status: "terminal", outcome: { status: "aborted" } },
 	]);
-	expect((await instance.state(context)).marking).toStrictEqual({ "loop:busy": [{ job: "A" }] });
+	expect((await instance.state(context)).marking).toStrictEqual({});
 	expect(await instance.inFlight(context)).toHaveLength(1);
 	await expect(instance.resolve("loop/1", { variant: "done", value: "not unit" }, context)).rejects.toThrow(
-		"invalid batch result:loop/1",
+		"invalid result for loop/1",
 	);
 	await instance.resolve("loop/1", { variant: "done", value: null }, context);
 	expect((await instance.state(context)).marking).toStrictEqual(batch.tokens);
 	expect(await instance.budget(context)).toStrictEqual({ ceiling: 1, used: 1, paused: true });
 });
 
-test("pure work schedules tasks and a durable ceiling stops cycles across reopen and idempotent increases", async () => {
+test("handler cycles schedule tasks and a durable ceiling stops cycles across reopen and idempotent increases", async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 0, max: 4 }), async (ceiling) => {
 			const clock = createClock();
@@ -398,6 +429,7 @@ test("pure work schedules tasks and a durable ceiling stops cycles across reopen
 				clock,
 				policy: definitionOrder,
 				net: loopNet,
+				executions: [loopExecution()],
 				startLimit: ceiling,
 			};
 			const runtime = createRuntime(options);
@@ -530,7 +562,7 @@ test("equal operation ids in different conversations resolve only their own bind
 	await process.settle();
 	await second.resolve("work/1", answer, context);
 	expect((await second.state(context)).marking).toStrictEqual({ output: ["B"] });
-	expect((await instance.state(context)).marking).toStrictEqual({ "work:busy": [{ job: "A" }] });
+	expect((await instance.state(context)).marking).toStrictEqual({});
 	await instance.resolve("work/1", answer, context);
 	expect((await instance.state(context)).marking).toStrictEqual({ output: ["A"] });
 });
@@ -610,7 +642,7 @@ test.each(["missing-wait", "wrong-worker"] as const)(
 		);
 		const { process, instance } = await opened(runtime, disk);
 		await process.settle();
-		expect((await instance.state(context)).marking).toStrictEqual({ "work:busy": [{ job: "A" }] });
+		expect((await instance.state(context)).marking).toStrictEqual({});
 		expect((await process.harness.getTask(coordinator.id, context))?.state).toMatchObject({
 			status: "terminal",
 			outcome: {
@@ -634,7 +666,7 @@ test("stored malformed native result envelopes fault settlement and retain recov
 		[{ variant: 4, value: "receipt" }, envelopeError],
 		[{ variant: "done" }, envelopeError],
 		[{ variant: "done", value: "receipt", extra: true }, envelopeError],
-		[{ variant: "done", value: false }, "invalid batch result:work/1"],
+		[{ variant: "done", value: false }, "invalid result for work/1"],
 	];
 	for (const [result, error] of invalid) {
 		const { runtime, memory, disk, workers, coordinator } = await interrupted("completed");
@@ -659,7 +691,7 @@ test("stored malformed native result envelopes fault settlement and retain recov
 		);
 		const { process, instance } = await opened(runtime, disk);
 		await process.settle();
-		expect((await instance.state(context)).marking).toStrictEqual({ "work:busy": [{ job: "A" }] });
+		expect((await instance.state(context)).marking).toStrictEqual({});
 		expect(String(disk.reports().at(-1))).toContain(error);
 		await instance.resolve("work/1", answer, context);
 		expect((await instance.state(context)).marking).toStrictEqual({ output: ["A"] });
@@ -712,7 +744,7 @@ test.each([
 				error: { message },
 			},
 		});
-		expect((await instance.state(context)).marking).toStrictEqual({ "work:busy": [{ job: "A" }] });
+		expect((await instance.state(context)).marking).toStrictEqual({});
 		await expect(instance.resolve("work/1", answer, context)).rejects.toThrow(/missing|inconsistent/);
 	},
 );

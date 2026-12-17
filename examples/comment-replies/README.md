@@ -48,9 +48,9 @@ two arrivals of one fact must get one id, and two facts must never share one.
 
 ## 3 What the example shows
 
-- A resource token reserves one comment while its native task runs. Enqueue returns before the reply exists.
-  Settlement publishes the reply and releases the resource for the next comment in a later commit.
-  Test: `test/host.test.ts` "holds the resource while a reply is pending and answers the next comment after settlement".
+- Plain transitions execute atomically inside the admission commit. When the pull request's resource token arrives,
+  each queued comment is answered one step at a time per pull request until fixpoint, returning the resource token.
+  Test: `test/host.test.ts` "answers queued comments one step at a time per pull request when the resource token arrives".
 - The edge ignores what it does not read: a comment on an issue, another event, a payload that does not match.
   Test: `test/host.test.ts` "ignores a comment on an issue, another event, and a payload that does not match".
 - A new Harness over the same state directory, as in the next run of the command, reads what the last commit

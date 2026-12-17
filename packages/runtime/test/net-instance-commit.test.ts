@@ -3,16 +3,15 @@ import { randomUUID } from "node:crypto";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import { definitionOrder, markingOfIndexed } from "@petrus/petri-net";
 import { describe, expect, test } from "vitest";
-import { createNetInstanceCache } from "../src/net-instance-cache.ts";
-import type { Batch } from "../src/index.ts";
-import { busyPlaceId } from "../src/index.ts";
 import { admit } from "../src/admit.ts";
-import type { Change, NetInstanceParts } from "../src/net-instance-commit.ts";
-import { commitToRecord, plan } from "../src/net-instance-commit.ts";
+import type { Batch } from "../src/index.ts";
+import { createNetInstanceCache } from "../src/net-instance-cache.ts";
+import type { CompletionChange, NetInstanceParts } from "../src/net-instance-commit.ts";
+import { commitCompletionToRecord, commitToRecord, plan } from "../src/net-instance-commit.ts";
 import type { NetInstanceRecord } from "../src/net-instance-record.ts";
 import { netInstanceRecord } from "../src/net-instance-record.ts";
 import { viewOf } from "../src/net-instance-view.ts";
-import { admitResult } from "../src/operations.ts";
+import { admitCompletion } from "../src/operations.ts";
 import { firstBatch, plainJobsNet, queue, work } from "./handler-properties.ts";
 
 const parts: NetInstanceParts = {
@@ -21,6 +20,7 @@ const parts: NetInstanceParts = {
 	cache: createNetInstanceCache(randomUUID()),
 	net: plainJobsNet,
 	policy: definitionOrder,
+	handlers: new Map([[work.id, work]]),
 	handlerIds: new Set([work.id]),
 	start: () => Promise.reject(new Error("plan starts nothing")),
 };
@@ -29,7 +29,7 @@ const empty = viewOf({ marking: {}, log: [] });
 const conversation = ROOT_CONVERSATION_ID;
 
 describe("plan", () => {
-	test("steps a new change until the net is quiet and starts only the operations that its own steps started", () => {
+	test("steps a new change until the net is quiet and starts only the operations that its own steps reserved", () => {
 		const first = plan(parts, empty, admit(plainJobsNet, empty, firstBatch(["j1"]), 1), 1);
 		expect(first.kind === "applied" && first.started).toStrictEqual([
 			{ id: "work/1", transition: work.id, binding: { j: "j1", s: "slot" } },
@@ -40,15 +40,10 @@ describe("plan", () => {
 		const second = plan(parts, before, admit(plainJobsNet, before, late, 2), 2);
 		expect(second.kind === "applied" && { ...second, marking: markingOfIndexed(second.indexed) }).toMatchObject({
 			kind: "applied",
-			marking: {
-				[busyPlaceId(work.id)]: [
-					{ j: "j1", s: "slot" },
-					{ j: "j4", s: "slot" },
-				],
-			},
+			marking: {},
 			appended: [
 				{ kind: "ingress", ...late, at: 2 },
-				{ kind: "occurrence", transition: work.id, binding: { j: "j4", s: "slot" }, at: 2 },
+				{ kind: "reserve", opId: "work/3", transition: work.id, binding: { j: "j4", s: "slot" }, at: 2 },
 			],
 			started: [{ id: "work/3", transition: work.id, binding: { j: "j4", s: "slot" } }],
 		});
@@ -69,8 +64,8 @@ function jobBatch(job: number): Batch {
 }
 
 /**
- * A stored instance after the first batch, which starts the operation work/1, and `jobs` more batches. The log of
- * the copy that it returns counts each read of an entry, by its index.
+ * A stored instance after the first batch, which reserves work/1, and `jobs` more batches. The log of the copy that
+ * it returns counts each read of an entry, by its index.
  */
 function countedRecord(jobs: number): { readonly record: NetInstanceRecord; readonly reads: string[] } {
 	const record = netInstanceRecord.definition.initial();
@@ -139,20 +134,25 @@ describe("the cost of a commit", () => {
 		);
 	});
 
-	test("a result reads only its start and a recorded result, at any log length", () => {
+	test("a completion reads only its reserve and a recorded completion, at any log length", () => {
 		fc.assert(
 			fc.property(fc.integer({ min: 0, max: 30 }), (jobs) => {
 				const { record, reads } = countedRecord(jobs);
-				const result =
-					(variant: string, value: string): Change =>
+				const complete =
+					(variant: string, value: string): CompletionChange =>
 					(view) =>
-						admitResult(plainJobsNet, parts.handlerIds, view, "work/1", { variant, value }, 99);
-				const first = commitToRecord(parts, record, result("done", "receipt 1"), 99, conversation);
+						admitCompletion(plainJobsNet, parts.handlers, view, "work/1", { variant, value }, 99);
+				const first = commitCompletionToRecord(parts, record, complete("done", "receipt 1"), 99, conversation);
 				expect({ kind: first.kind, reads }).toStrictEqual({ kind: "applied", reads: ["1"] });
-				const resultIndex = record.log.length - (first.kind === "applied" ? first.appended.length : 0);
+				const completionIndex = record.log.findIndex(
+					(entry) => entry.kind === "complete" && entry.opId === "work/1",
+				);
 				reads.length = 0;
-				const second = commitToRecord(parts, record, result("refused", "refused"), 100, conversation);
-				expect({ kind: second.kind, reads }).toStrictEqual({ kind: "repeated", reads: ["1", String(resultIndex)] });
+				const second = commitCompletionToRecord(parts, record, complete("refused", "refused"), 100, conversation);
+				expect({ kind: second.kind, reads }).toStrictEqual({
+					kind: "repeated",
+					reads: ["1", String(completionIndex)],
+				});
 			}),
 		);
 	});

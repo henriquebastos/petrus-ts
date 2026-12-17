@@ -30,7 +30,7 @@ export function admit(net: Net, view: NetInstanceView, batch: Batch, at: number)
 }
 
 /** Throws when the batch does not fit the net (see `markingProblems`), and names every problem. */
-export function checkBatch(net: Net, batch: Batch): void {
+function checkBatch(net: Net, batch: Batch): void {
 	const problems = markingProblems(net, batch.tokens);
 	if (problems.length > 0) {
 		throw new Error(`invalid batch ${batch.requestId}: ${problems.join("; ")}`);

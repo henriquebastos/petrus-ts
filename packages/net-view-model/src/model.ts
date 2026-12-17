@@ -1,15 +1,15 @@
 /**
- * A place or a transition. Two keys name it, and each field of this file says which it uses:
- * - `id` is unique in the graph (`projectNet` writes `place:<name>` and `transition:<name>`). Arcs, a layout and
- *   a display's selection use it.
- * - `name` is the id that the net gives the place or the transition. Markings, enabled bindings and the `label`
- *   of an occurrence use it, as the runtime's log does.
+ * A place, a plain transition, or a handler transition. Two keys name it, and each field of this file says which it uses:
+ * - `id` is unique in the graph (`projectNet` writes `place:<name>`, `transition:<name>`, and `handler:<name>`).
+ *   Arcs, a layout and a display's selection use it.
+ * - `name` is the id that the net gives the place, transition, or handler. Markings, enabled bindings, in-flight
+ *   operations, and the `label` of a transition/handler frame use it, as the runtime's log does.
  *
- * `detail` is the name of a place's colour set, or the variables of a transition.
+ * `detail` is the name of a place's colour set, or the variables of a transition or handler.
  */
 export type ViewNode = {
 	readonly id: string;
-	readonly kind: "place" | "transition";
+	readonly kind: "place" | "transition" | "handler";
 	readonly name: string;
 	readonly detail: string;
 };
@@ -51,15 +51,22 @@ export type NetLayout = {
  */
 export type ViewMarking = Readonly<Record<string, readonly unknown[]>>;
 
+/** One reserved handler activation that has not yet completed at a frame. */
+export type ViewInFlight = {
+	readonly opId: string;
+	readonly transition: string;
+	readonly binding: Readonly<Record<string, unknown>>;
+};
+
 /**
- * One frame: the marking after one entry of the log, or the initial marking. "The log" in this file is the
- * runtime's log of a net instance, whose entries are of two kinds: an `ingress`, the tokens that one request
- * put on places from outside the net, and an `occurrence` of a transition. Enablement is supplied by Petrus,
- * not inferred by a renderer; `enabled[].transition` is the name of a transition.
- *
- * `kind` says which fields hold something: only an entry of the log has a time, and only an occurrence has a
- * binding that may hold values. The three kinds have the same field names, so the JSON of a frame names its kind
- * and nothing else differs in shape.
+ * One frame: the marking and in-flight handler activations after one entry of the log, or the initial marking.
+ * "The log" in this file is the runtime's log of a net instance, whose entries are of four kinds:
+ * - `ingress`: tokens that one request put on places from outside the net.
+ * - `occurrence`: an atomic firing of a plain transition.
+ * - `reserve`: consumption of a handler transition's inputs, starting an in-flight operation `opId`.
+ * - `complete`: settlement of an in-flight operation `opId` with a chosen `variant` and `value`.
+ * Enablement is supplied by Petrus, not inferred by a renderer; `enabled[].transition` is the name of a transition
+ * or handler.
  */
 export type ViewFrame = (
 	| {
@@ -82,11 +89,37 @@ export type ViewFrame = (
 	  }
 	| {
 			readonly kind: "occurrence";
-			/** The name of the transition that occurred. */
+			/** The name of the plain transition that occurred. */
 			readonly label: string;
 			/** The time of the entry on the host's clock. */
 			readonly at: number;
 			/** The binding with which the transition occurred. */
+			readonly binding: Readonly<Record<string, unknown>>;
+	  }
+	| {
+			readonly kind: "reserve";
+			/** The name of the handler transition that reserved inputs. */
+			readonly label: string;
+			/** Deterministic operation id (`<handler>/<logIndex>`). */
+			readonly opId: string;
+			/** The time of the entry on the host's clock. */
+			readonly at: number;
+			/** The binding with which the handler was reserved. */
+			readonly binding: Readonly<Record<string, unknown>>;
+	  }
+	| {
+			readonly kind: "complete";
+			/** The name of the handler transition that completed. */
+			readonly label: string;
+			/** Deterministic operation id (`<handler>/<logIndex>`) that completed. */
+			readonly opId: string;
+			/** Chosen outcome variant name. */
+			readonly variant: string;
+			/** Result token value produced by the handler. */
+			readonly value: unknown;
+			/** The time of the entry on the host's clock. */
+			readonly at: number;
+			/** The original reserved binding of the operation. */
 			readonly binding: Readonly<Record<string, unknown>>;
 	  }
 ) & {
@@ -95,11 +128,12 @@ export type ViewFrame = (
 		readonly transition: string;
 		readonly binding: Readonly<Record<string, unknown>>;
 	}[];
+	readonly inFlight: readonly ViewInFlight[];
 };
 
 /** A portable display document. A static net has one initial frame. */
 export type Recording = NetGraph & {
-	readonly format: "petrus-recording-1";
+	readonly format: "petrus-recording-2";
 	readonly title: string;
 	/** Where the frames come from, in the host's words. */
 	readonly source: string;
@@ -110,6 +144,8 @@ export type Recording = NetGraph & {
 	 * the order of the tokens of a place may still differ.
 	 */
 	readonly committedMarking: ViewMarking;
+	/** The handler activations still in flight at the committed state. */
+	readonly committedInFlight: readonly ViewInFlight[];
 };
 
 /**

@@ -19,7 +19,11 @@ export function createForgetfulRuntime(options: RuntimeOptions): Runtime {
 					const at = options.clock.now();
 					const view = viewOf(checkedState(parts, await tx.doc(netInstanceRecord, conversationId)));
 					const planned = plan(parts, view, admit(runtime.net, view, batch, at), at);
-					return { ingress: planned.ingress, fired: planned.kind === "applied" ? planned.fired : [] };
+					return {
+						ingress: planned.ingress,
+						fired: planned.kind === "applied" ? planned.fired : [],
+						reserved: planned.kind === "applied" ? planned.reserved : [],
+					};
 				}, context),
 		}),
 	};

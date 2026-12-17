@@ -3,7 +3,7 @@ import fc from "fast-check";
 import type { Marking, Place, Token } from "@petrus/petri-net";
 import { definitionOrder, tokensAt, transitionId } from "@petrus/petri-net";
 import type { Runtime } from "@petrus/runtime";
-import { busyPlaceId, createRuntime } from "@petrus/runtime";
+import { createRuntime } from "@petrus/runtime";
 import { describe, expect, onTestFinished, test } from "vitest";
 import type { Network } from "../src/simple-protocol.ts";
 import {
@@ -15,6 +15,7 @@ import {
 	simpleProtocol,
 	simpleProtocolHandlers,
 } from "../src/simple-protocol.ts";
+import type { CommittedSnapshot } from "./disk.ts";
 import { clock, context, createDisk, runToEnd } from "./disk.ts";
 
 /** The data of the example in Jensen, Kristensen and Wells (2007), section 2. */
@@ -58,9 +59,10 @@ function only(marking: Marking, place: Place): Token | undefined {
 }
 
 /** The receiver has the data of the packets before the one it expects, each once and in order. */
-function receivedInOrder(marking: Marking, data: readonly string[]): boolean {
-	const receiver = held(marking, "ReceivePacket");
-	const sender = [...held(marking, "SendPacket"), ...held(marking, "ReceiveAck")];
+function receivedInOrder(snapshot: CommittedSnapshot, data: readonly string[]): boolean {
+	const { marking, inFlight } = snapshot;
+	const receiver = held(inFlight, "ReceivePacket");
+	const sender = [...held(inFlight, "SendPacket"), ...held(inFlight, "ReceiveAck")];
 	const k = [...tokensAt(marking, nextRec.id), ...receiver.map((binding) => binding.k)];
 	const received = [...tokensAt(marking, dataReceived.id), ...receiver.map((binding) => binding.data)];
 	return (
@@ -72,15 +74,9 @@ function receivedInOrder(marking: Marking, data: readonly string[]): boolean {
 	);
 }
 
-function held(marking: Marking, transition: string): readonly Readonly<Record<string, Token>>[] {
-	return tokensAt(marking, busyPlaceId(transitionId(transition))).map((token) => {
-		if (typeof token !== "object" || token === null || isList(token)) throw new Error("busy token is not a binding");
-		return token;
-	});
-}
-
-function isList(token: Token): token is readonly Token[] {
-	return Array.isArray(token);
+function held(inFlight: CommittedSnapshot["inFlight"], transition: string): readonly Readonly<Record<string, Token>>[] {
+	const target = transitionId(transition);
+	return inFlight.filter((op) => op.transition === target).map((op) => op.binding);
 }
 
 /** The places that hold the state of the sender and the receiver when no message or work is left. */
@@ -143,7 +139,7 @@ describe("simple protocol", () => {
 					await runToEnd(disk, runtimeOf(network), initialMarking(data), crashAt, (settling) =>
 						scheduler.waitFor(settling),
 					);
-					return disk.history().every((state) => receivedInOrder(state, data)) && done(disk.last(), data);
+					return disk.snapshots().every((state) => receivedInOrder(state, data)) && done(disk.last(), data);
 				},
 			),
 		);

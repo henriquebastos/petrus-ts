@@ -36,7 +36,7 @@ export function NetCanvas(input: {
     readonly frame: ViewFrame;
     readonly layout: NetLayout;
     readonly pulse: number;
-    readonly fired: string | null;
+    readonly pulseEvent: PulseEvent | null;
     readonly selected: string;
     readonly theme: ViewerTheme;
     readonly onSelect: (id: string) => void;
@@ -88,6 +88,19 @@ export type PendingOperationStatus = "pending" | "running" | "faulted" | "paused
 
 // @public
 export type PlayTimer = (milliseconds: number, tick: () => void) => () => void;
+
+// @public
+export type PulseEvent = {
+    readonly kind: "occurrence";
+    readonly label: string;
+} | {
+    readonly kind: "reserve";
+    readonly label: string;
+} | {
+    readonly kind: "complete";
+    readonly label: string;
+    readonly producedPlaces: readonly string[];
+};
 
 // @public
 export type TokenInjection = {

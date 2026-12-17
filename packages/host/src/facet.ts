@@ -200,13 +200,13 @@ function mergeFramesIntoBaseline(
 	}
 	const prefix = current.recording.frames.slice(0, delta.from);
 	const merged = [...prefix, ...delta.frames];
-	const lastFrame = merged.at(-1);
 	return {
 		...current,
 		recording: {
 			...current.recording,
 			frames: merged,
-			...(lastFrame !== undefined ? { committedMarking: lastFrame.marking } : {}),
+			committedMarking: delta.committedMarking,
+			committedInFlight: delta.committedInFlight,
 		},
 	};
 }

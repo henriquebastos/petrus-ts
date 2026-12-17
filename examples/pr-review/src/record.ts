@@ -50,11 +50,12 @@ async function recordingOf(demo: Demo, title: string, source: string): Promise<R
 	if (!equal(frames.at(-1)?.marking, state.marking)) throw new Error("Replay differs from committed state");
 	if ((await demo.instance.inFlight(context)).length !== 0) throw new Error("The recording has unfinished reviews");
 	return {
-		format: "petrus-recording-1",
+		format: "petrus-recording-2",
 		title,
 		source,
 		...projectNet(demo.runtime.net),
 		frames,
 		committedMarking: state.marking,
+		committedInFlight: [],
 	};
 }

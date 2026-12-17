@@ -121,20 +121,8 @@ export function workHandler(
 /** The ids of the operations whose result is `aborted`, from the log. */
 export function abortedOperations(final: NetInstanceState): ReadonlySet<string> {
 	return new Set(
-		final.log.flatMap((entry) =>
-			entry.kind === "ingress" && entry.requestId.startsWith("result:") && aborts(entry.tokens)
-				? [entry.requestId.slice("result:".length)]
-				: [],
-		),
+		final.log.flatMap((entry) => (entry.kind === "complete" && entry.variant === "aborted" ? [entry.opId] : [])),
 	);
-}
-
-function aborts(tokens: Marking): boolean {
-	return Object.values(tokens)
-		.flat()
-		.some(
-			(token) => typeof token === "object" && token !== null && "variant" in token && token.variant === "aborted",
-		);
 }
 
 /** The abort calls of a run: the operations that the host tried to abort, and those whose abort returned `marked`. */
@@ -173,13 +161,13 @@ function abortsHeld(
 	);
 }
 
-/** Nothing is in flight, no task is live, and each started operation has one result. */
+/** Nothing is in flight, no task is live, and each started operation has one completion. */
 function allEnded(final: NetInstanceState, liveTasks: number): boolean {
-	const results = final.log.filter((entry) => entry.kind === "ingress" && entry.requestId.startsWith("result:"));
+	const results = final.log.filter((entry) => entry.kind === "complete");
 	return (
-		operationsInFlight(new Set([work.id]), final.log).length === 0 &&
+		operationsInFlight(final.log).length === 0 &&
 		liveTasks === 0 &&
-		results.length === startedOperations(new Set([work.id]), final.log).length
+		results.length === startedOperations(final.log).length
 	);
 }
 
@@ -215,17 +203,16 @@ function nativeResult(worker: StoredTask): JsonObject {
 }
 
 function nativeResultHeld(worker: StoredTask, state: NetInstanceState): boolean {
-	const input = objectValue(worker.input);
-	const id = input.id;
+	const id = objectValue(worker.input).id;
 	if (typeof id !== "string") throw new Error("the worker has no operation id");
 	const result = nativeResult(worker);
-	const ingress = state.log.find((entry) => entry.kind === "ingress" && entry.requestId === `result:${id}`);
-	return (
-		ingress?.kind === "ingress" &&
-		Object.values(ingress.tokens)
-			.flat()
-			.some((token) => tokenKey(token) === tokenKey({ binding: input.binding ?? null, ...result }))
-	);
+	const completed = state.log.find((entry) => entry.kind === "complete" && entry.opId === id);
+	return matchesCompletedResult(completed, result);
+}
+
+function matchesCompletedResult(completed: NetInstanceState["log"][number] | undefined, result: JsonObject): boolean {
+	if (completed?.kind !== "complete" || result.value === undefined) return false;
+	return completed.variant === result.variant && tokenKey(completed.value) === tokenKey(result.value);
 }
 
 async function verifyNativeResults(harness: Harness, instance: NetInstance): Promise<void> {

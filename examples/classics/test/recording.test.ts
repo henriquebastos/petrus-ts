@@ -9,7 +9,7 @@ import { initialMarking, orderProcess, orderProcessHandlers } from "../src/order
 import { readRecording, projectNet } from "@petrus/net-view-model";
 import { replay } from "@petrus/runtime-replay";
 
-test("records plain authored transitions through the runtime's expanded start and end net", async () => {
+test("records plain authored transitions atomically and handlers as first-class reserve/complete frames", async () => {
 	const recording = await recordRun(
 		"Order",
 		orderProcess,
@@ -22,12 +22,24 @@ test("records plain authored transitions through the runtime's expanded start an
 		{ now: () => 0 },
 	);
 	expect(recording.committedMarking).toStrictEqual({ Done: [["o1", "shipped"]] });
+	expect(recording.committedInFlight).toStrictEqual([]);
 	expect(recording.frames.at(-1)?.marking).toStrictEqual(recording.committedMarking);
-	expect(recording.nodes.map(({ name }) => name)).toEqual(
-		expect.arrayContaining(["Split:busy", "Ship:busy", "Split:done", "Ship:done"]),
+	expect(recording.nodes.some(({ name }) => name.includes(":"))).toBe(false);
+	expect(recording.nodes.filter(({ kind }) => kind === "transition").map(({ name }) => name)).toStrictEqual([
+		"Split",
+		"Ship",
+	]);
+	expect(recording.nodes.filter(({ kind }) => kind === "handler").map(({ name }) => name)).toStrictEqual([
+		"CheckStock",
+		"Charge",
+		"Undo",
+	]);
+	expect(recording.frames.filter(({ kind }) => kind === "occurrence")).toHaveLength(2);
+	expect(recording.frames.filter(({ kind }) => kind === "reserve")).toHaveLength(2);
+	expect(recording.frames.filter(({ kind }) => kind === "complete")).toHaveLength(2);
+	expect(recording.frames.some((frame) => frame.inFlight.some(({ transition }) => transition === "CheckStock"))).toBe(
+		true,
 	);
-	expect(recording.frames.filter(({ kind }) => kind === "occurrence")).toHaveLength(8);
-	expect(recording.frames.some((frame) => frame.marking["Split:busy"]?.length === 1)).toBe(true);
 });
 
 test("records dining philosophers through the same replay contract", async () => {
@@ -36,8 +48,10 @@ test("records dining philosophers through the same replay contract", async () =>
 	expect(recording.frames.at(-1)?.marking).toStrictEqual(recording.committedMarking);
 	expect(recording.committedMarking.fed?.slice().sort()).toStrictEqual(["p0", "p1", "p2", "p3", "p4"]);
 	expect(recording.committedMarking.forks?.slice().sort()).toStrictEqual(["f0", "f1", "f2", "f3", "f4"]);
-	expect(recording.frames.filter(({ kind }) => kind === "occurrence")).toHaveLength(10);
-	expect(recording.nodes.map(({ name }) => name)).toContain("eat:busy");
+	expect(recording.frames.filter(({ kind }) => kind === "reserve")).toHaveLength(5);
+	expect(recording.frames.filter(({ kind }) => kind === "complete")).toHaveLength(5);
+	expect(recording.nodes.some(({ name }) => name.includes(":"))).toBe(false);
+	expect(recording.nodes.find(({ name }) => name === "eat")?.kind).toBe("handler");
 });
 
 test("records real handler runs with conserved slots and the committed final tokens", async () => {
@@ -46,10 +60,12 @@ test("records real handler runs with conserved slots and the committed final tok
 			let time = 0;
 			const recording = await recordProducerConsumer(orders, capacity, { now: () => time++ });
 			expect(readRecording(JSON.parse(JSON.stringify(recording)))).toStrictEqual(recording);
-			expect(recording.nodes.filter(({ kind }) => kind === "place")).toHaveLength(8);
-			expect(recording.nodes.filter(({ kind }) => kind === "transition")).toHaveLength(4);
-			expect(recording.frames.filter(({ kind }) => kind === "occurrence")).toHaveLength(orders * 4);
-			expect(recording.frames.filter(({ kind }) => kind === "ingress")).toHaveLength(orders * 2 + 1);
+			expect(recording.nodes.filter(({ kind }) => kind === "place")).toHaveLength(4);
+			expect(recording.nodes.filter(({ kind }) => kind === "transition")).toHaveLength(0);
+			expect(recording.nodes.filter(({ kind }) => kind === "handler")).toHaveLength(2);
+			expect(recording.frames.filter(({ kind }) => kind === "reserve")).toHaveLength(orders * 2);
+			expect(recording.frames.filter(({ kind }) => kind === "complete")).toHaveLength(orders * 2);
+			expect(recording.frames.filter(({ kind }) => kind === "ingress")).toHaveLength(1);
 			const final = {
 				free: Array.from({ length: capacity }, () => "slot"),
 				used: Array.from({ length: orders }, (_, index) => `item ${String(index + 1)}`),
@@ -58,10 +74,12 @@ test("records real handler runs with conserved slots and the committed final tok
 			expect(recording.frames.at(-1)?.marking).toStrictEqual(final);
 			for (const frame of recording.frames.slice(1)) {
 				const count = (place: string): number => frame.marking[place]?.length ?? 0;
-				expect(count("free") + count("produce:busy") + count("buffer") + count("consume:busy")).toBe(capacity);
-				expect(
-					count("orders") + count("produce:busy") + count("buffer") + count("consume:busy") + count("used"),
-				).toBe(orders);
+				const inFlight = (handler: string): number =>
+					frame.inFlight.filter(({ transition }) => transition === handler).length;
+				expect(count("free") + inFlight("produce") + count("buffer") + inFlight("consume")).toBe(capacity);
+				expect(count("orders") + inFlight("produce") + count("buffer") + inFlight("consume") + count("used")).toBe(
+					orders,
+				);
 			}
 		}),
 		{ numRuns: 12 },

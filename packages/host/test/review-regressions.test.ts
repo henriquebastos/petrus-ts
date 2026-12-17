@@ -73,7 +73,7 @@ place (Events): Event
 `;
 
 function fakeCommitted(requestId: string): Committed {
-	return { ingress: { kind: "ingress", requestId, tokens: {}, at: 0 }, fired: [] };
+	return { ingress: { kind: "ingress", requestId, tokens: {}, at: 0 }, fired: [], reserved: [] };
 }
 
 async function flushMicrotasks(turns = 8): Promise<void> {
@@ -458,20 +458,22 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 			type: "recording",
 			instance: "1",
 			recording: {
-				format: "petrus-recording-1",
+				format: "petrus-recording-2",
 				title: "t",
 				source: "",
 				nodes: [],
 				arcs: [],
 				committedMarking: {},
-				frames: [{ kind: "initial", label: "init", at: null, binding: {}, marking: {}, enabled: [] }],
+				committedInFlight: [],
+				frames: [{ kind: "initial", label: "init", at: null, binding: {}, marking: {}, enabled: [], inFlight: [] }],
 			},
 		};
 		const delta: LiveMessage = {
 			type: "frames",
 			from: 1,
 			committedMarking: {},
-			frames: [{ kind: "ingress", label: "in", at: 10, binding: {}, marking: {}, enabled: [] }],
+			committedInFlight: [],
+			frames: [{ kind: "ingress", label: "in", at: 10, binding: {}, marking: {}, enabled: [], inFlight: [] }],
 		};
 		const merged = advanceLiveBaseline(initial, delta);
 		expect(merged.type).toBe("recording");

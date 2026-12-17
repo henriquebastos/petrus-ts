@@ -6,7 +6,7 @@ import { advanceOperations } from "../../packages/runtime/src/advance.ts";
 import { netInstanceRecord, writeNetInstance } from "../../packages/runtime/src/net-instance-record.ts";
 import { checkedState } from "../../packages/runtime/src/net-instance-commit.ts";
 import { viewOf } from "../../packages/runtime/src/net-instance-view.ts";
-import { operationsStartedFrom } from "../../packages/runtime/src/operations.ts";
+import { operationsFromReserves } from "../../packages/runtime/src/operations.ts";
 import { nativeFixture } from "./native-fixture.ts";
 
 export function createSplitCommitRuntime(options: RuntimeOptions): Runtime {
@@ -24,20 +24,20 @@ export function createSplitCommitRuntime(options: RuntimeOptions): Runtime {
 				}
 				return admitted.ingress;
 			}, context);
-			const fired = await host.commit(async (tx) => {
+			const { fired, reserved } = await host.commit(async (tx) => {
 				const draft = await tx.doc(netInstanceRecord, conversationId);
 				const state = checkedState(parts, draft);
 				const stepped = advanceOperations(options.policy, indexMarking(runtime.net, state.marking), at, parts.handlerIds,
-					draft.budget ?? { ceiling: options.startLimit, used: 0, paused: false });
+					draft.budget ?? { ceiling: options.startLimit, used: 0, paused: false }, state.log.length);
 				draft.budget = stepped.budget;
 				draft.stamp = "";
-				writeNetInstance(draft, options.name, stepped.indexed.journal, stepped.fired);
-				for (const operation of operationsStartedFrom(parts.handlerIds, stepped.fired, state.log.length)) {
+				writeNetInstance(draft, options.name, stepped.indexed.journal, stepped.entries);
+				for (const operation of operationsFromReserves(stepped.reserved)) {
 					await parts.start(tx, conversationId, operation, at);
 				}
-				return stepped.fired;
+				return { fired: stepped.fired, reserved: stepped.reserved };
 			}, context);
-			return { ingress, fired };
+			return { ingress, fired, reserved };
 		},
 	}) };
 }

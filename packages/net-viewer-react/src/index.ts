@@ -1,3 +1,4 @@
+export type { PulseEvent } from "./graph.tsx";
 export { NetCanvas } from "./graph.tsx";
 export { NodeInspector } from "./node-inspector.tsx";
 export { Viewer } from "./viewer.tsx";

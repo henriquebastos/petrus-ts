@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import fc from "fast-check";
-import type { Marking, Token } from "@petrus/petri-net";
+import type { Token } from "@petrus/petri-net";
 import { definitionOrder, tokensAt } from "@petrus/petri-net";
 import type { Runtime } from "@petrus/runtime";
-import { busyPlaceId, createRuntime } from "@petrus/runtime";
+import { createRuntime } from "@petrus/runtime";
 import { describe, expect, test } from "vitest";
 import type { Workshop } from "../src/producer-consumer.ts";
 import {
@@ -17,6 +17,7 @@ import {
 	producerConsumerHandlers,
 	used,
 } from "../src/producer-consumer.ts";
+import type { CommittedSnapshot } from "./disk.ts";
 import { clock, createDisk, runToEnd } from "./disk.ts";
 
 /** A workshop that does each operation once and records it. `pause` is where its work waits. */
@@ -51,9 +52,10 @@ function runtimeOf(shop: Workshop): Runtime {
 }
 
 /** The slots are conserved, and each order is in exactly one stage. */
-function invariantsHold(marking: Marking, orderCount: number, capacity: number): boolean {
-	const inProduction = tokensAt(marking, busyPlaceId(produce.id)).length;
-	const inUse = tokensAt(marking, busyPlaceId(consume.id)).length;
+function invariantsHold(snapshot: CommittedSnapshot, orderCount: number, capacity: number): boolean {
+	const { marking, inFlight } = snapshot;
+	const inProduction = inFlight.filter(({ transition }) => transition === produce.id).length;
+	const inUse = inFlight.filter(({ transition }) => transition === consume.id).length;
 	const stored = tokensAt(marking, buffer.id).length;
 	return (
 		tokensAt(marking, free.id).length + inProduction + stored + inUse === capacity &&
@@ -89,7 +91,7 @@ describe("producer and consumer", () => {
 					);
 					const items = Array.from({ length: orderCount }, (_, index) => `item ${String(index + 1)}`);
 					return (
-						disk.history().every((state) => invariantsHold(state, orderCount, capacity)) &&
+						disk.snapshots().every((state) => invariantsHold(state, orderCount, capacity)) &&
 						tokensAt(disk.last(), free.id).length === capacity &&
 						JSON.stringify([...tokensAt(disk.last(), used.id)].sort()) === JSON.stringify(items) &&
 						JSON.stringify([...shop.uses().values()].sort()) === JSON.stringify(items)

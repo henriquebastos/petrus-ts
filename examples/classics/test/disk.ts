@@ -4,9 +4,9 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
 import type { CommitPublication } from "@earendil-works/pi-durable";
 import { createRegistry, Harness, MemoryStorage, SessionFailed } from "@earendil-works/pi-durable";
-import type { Marking } from "@petrus/petri-net";
-import { placeId } from "@petrus/petri-net";
-import type { Clock, NetInstance, Runtime } from "@petrus/runtime";
+import type { Binding, Marking, Token } from "@petrus/petri-net";
+import { placeId, transitionId } from "@petrus/petri-net";
+import type { Clock, NetInstance, Operation, Runtime } from "@petrus/runtime";
 import { flush } from "./flush.ts";
 
 /** The context of every Durable call in the tests. */
@@ -47,11 +47,15 @@ type Process = {
 	readonly close: () => Promise<void>;
 };
 
-/** Durable storage in memory that outlives a process, and the marking of each commit that landed on it. */
+/** One committed snapshot of a net instance: its marking and its in-flight handler reservations. */
+export type CommittedSnapshot = { readonly marking: Marking; readonly inFlight: readonly Operation[] };
+
+/** Durable storage in memory that outlives a process, and the committed snapshots of each commit that landed on it. */
 export type Disk = {
 	/** A new process. It dies at its storage commit `crashAt` (counted from 0): that commit and every later one fail. */
 	readonly open: (runtime: Runtime, crashAt?: number) => Promise<Process>;
 	readonly history: () => readonly Marking[];
+	readonly snapshots: () => readonly CommittedSnapshot[];
 	readonly last: () => Marking;
 };
 
@@ -63,10 +67,14 @@ export type Disk = {
 export function createDisk(clockMoves?: () => Promise<void>): Disk {
 	const storage = new DiskStorage();
 	const history: Marking[] = [];
+	const snapshots: CommittedSnapshot[] = [];
 	const record = (publication: CommitPublication): void => {
 		for (const change of publication.changes) {
 			if (change.type === "document" && change.kind === "change" && change.record.kind === netInstanceKind) {
-				history.push(markingOf(change.value.marking));
+				const marking = markingOf(change.value.marking);
+				const inFlight = inFlightFromStoredLog(change.value.log);
+				history.push(marking);
+				snapshots.push({ marking, inFlight });
 			}
 		}
 	};
@@ -88,6 +96,7 @@ export function createDisk(clockMoves?: () => Promise<void>): Disk {
 			return { instance, settle, close: () => harness.close(context) };
 		},
 		history: () => history,
+		snapshots: () => snapshots,
 		last: () => history.at(-1) ?? {},
 	};
 }
@@ -229,4 +238,38 @@ function placeTokens(tokens: JsonValue | undefined): JsonValue[] {
 		throw new TypeError("a stored place holds no list of tokens");
 	}
 	return tokens;
+}
+
+function isObjectRecord(value: JsonValue | undefined): value is Readonly<Record<string, JsonValue>> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function bindingOf(value: JsonValue | undefined): Binding {
+	if (!isObjectRecord(value)) {
+		throw new TypeError("a stored reserve entry has no binding");
+	}
+	return Object.fromEntries(Object.entries(value).map(([k, v]): readonly [string, Token] => [k, v]));
+}
+
+function recordReserve(active: Map<string, Operation>, entry: Readonly<Record<string, JsonValue>>, opId: string): void {
+	if (typeof entry.transition !== "string") return;
+	active.set(opId, { id: opId, transition: transitionId(entry.transition), binding: bindingOf(entry.binding) });
+}
+
+function applyLogEntry(active: Map<string, Operation>, entry: JsonValue): void {
+	if (!isObjectRecord(entry) || typeof entry.opId !== "string") return;
+	if (entry.kind === "reserve") recordReserve(active, entry, entry.opId);
+	else if (entry.kind === "complete") active.delete(entry.opId);
+}
+
+/** Derives in-flight handler operations directly from a committed stored log. */
+export function inFlightFromStoredLog(stored: JsonValue | undefined): readonly Operation[] {
+	if (!Array.isArray(stored)) {
+		throw new TypeError("a stored net instance has no log");
+	}
+	const active = new Map<string, Operation>();
+	for (const entry of stored) {
+		applyLogEntry(active, entry);
+	}
+	return [...active.values()];
 }

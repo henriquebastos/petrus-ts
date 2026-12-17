@@ -1,10 +1,12 @@
 import type { ReactElement, ReactNode } from "react";
 import { useState } from "react";
 import type { Recording, NetLayout, ViewFrame, ViewNote } from "@petrus/net-view-model";
+import { markingChange } from "@petrus/net-view-model";
 import type { NodeActionContext, PendingOperation, ViewerActions } from "./actions.tsx";
 import { PendingOperationList, RailActionsBar } from "./actions.tsx";
 import type { ClockText } from "./clock-text.ts";
 import { tickText } from "./clock-text.ts";
+import type { PulseEvent } from "./graph.tsx";
 import { NetCanvas } from "./graph.tsx";
 import { markingBefore, RunHistory } from "./history.tsx";
 import type { KeyAction } from "./keys.ts";
@@ -38,9 +40,19 @@ const statusPrefixes: Readonly<Record<ViewFrame["kind"], string>> = {
 	initial: "",
 	ingress: "ingress ",
 	occurrence: "fired ",
+	reserve: "reserved ",
+	complete: "completed ",
 };
 /** Shown for a recording without frames, which `readRecording` of the view model rejects but a host may still pass. */
-const noFrame: ViewFrame = { kind: "initial", label: "No frames", at: null, binding: {}, marking: {}, enabled: [] };
+const noFrame: ViewFrame = {
+	kind: "initial",
+	label: "No frames",
+	at: null,
+	binding: {},
+	marking: {},
+	enabled: [],
+	inFlight: [],
+};
 const noNotes: readonly ViewNote[] = [];
 
 /** The source chip of the header. `kind` is its `data-kind`, which `style.css` selects, and `label` is its text. */
@@ -182,8 +194,8 @@ function Rail({
 				last={lastOf(recording.frames)}
 				clock={props.clock}
 				onSelectNamed={(kind, name) => {
-					// A frame names a place or a transition; the selection is the id of its node.
-					const node = recording.nodes.find((candidate) => candidate.kind === kind && candidate.name === name);
+					// A frame names a place, transition, or handler; enabled bindings use "transition" for both plain transitions and handlers.
+					const node = recording.nodes.find((candidate) => matchesNamedNode(candidate, kind, name));
 					if (node) props.onSelect(node.id);
 				}}
 			/>
@@ -234,13 +246,43 @@ function notesAndClock(
 	return { notes: notes ?? noNotes, clock: clock ?? tickText };
 }
 
+function matchesNamedNode(
+	candidate: Recording["nodes"][number],
+	kind: "place" | "transition" | "handler",
+	name: string,
+): boolean {
+	if (candidate.name !== name) return false;
+	return candidate.kind === kind || (kind === "transition" && candidate.kind === "handler");
+}
+
+function isStepFrame(frame: ViewFrame): frame is Extract<ViewFrame, { kind: "occurrence" | "reserve" | "complete" }> {
+	return frame.kind === "occurrence" || frame.kind === "reserve" || frame.kind === "complete";
+}
+
 /**
- * The name of the transition of the last occurrence among the frames that a forward step brought, if any: the label of
- * an occurrence is that name.
+ * The last occurrence, reserve, or complete among the frames that a forward step brought, if any.
  */
-function firedSince(frames: readonly ViewFrame[], { pulse, since, cursor }: Navigation): string | null {
+function pulseEventSince(frames: readonly ViewFrame[], { pulse, since, cursor }: Navigation): PulseEvent | null {
 	if (pulse === 0) return null;
-	return frames.slice(since, cursor + 1).findLast(({ kind }) => kind === "occurrence")?.label ?? null;
+	for (let index = Math.min(cursor, frames.length - 1); index >= since; index -= 1) {
+		const frame = frames[index];
+		if (frame !== undefined && isStepFrame(frame)) {
+			return toPulseEvent(frames, index, frame);
+		}
+	}
+	return null;
+}
+
+function toPulseEvent(
+	frames: readonly ViewFrame[],
+	index: number,
+	frame: Extract<ViewFrame, { kind: "occurrence" | "reserve" | "complete" }>,
+): PulseEvent {
+	if (frame.kind === "complete") {
+		const { added } = markingChange(markingBefore(frames, index), frame.marking);
+		return { kind: "complete", label: frame.label, producedPlaces: Object.keys(added) };
+	}
+	return { kind: frame.kind, label: frame.label };
 }
 
 /**
@@ -320,7 +362,7 @@ export function Viewer({
 						layout={layout}
 						frame={frame}
 						pulse={navigation.pulse}
-						fired={firedSince(frames, navigation)}
+						pulseEvent={pulseEventSince(frames, navigation)}
 						selected={selected}
 						theme={theme}
 						onSelect={select}

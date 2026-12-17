@@ -29,6 +29,7 @@ export type LiveMessage = {
     readonly from: number;
     readonly frames: readonly ViewFrame[];
     readonly committedMarking: ViewMarking;
+    readonly committedInFlight: readonly ViewInFlight[];
 } | {
     readonly type: "note";
     readonly seq: number;
@@ -94,11 +95,12 @@ export function readRecording(value: unknown): Recording;
 
 // @public
 export type Recording = NetGraph & {
-    readonly format: "petrus-recording-1";
+    readonly format: "petrus-recording-2";
     readonly title: string;
     readonly source: string;
     readonly frames: readonly ViewFrame[];
     readonly committedMarking: ViewMarking;
+    readonly committedInFlight: readonly ViewInFlight[];
 };
 
 // @public
@@ -125,12 +127,34 @@ export type ViewFrame = ({
     readonly label: string;
     readonly at: number;
     readonly binding: Readonly<Record<string, unknown>>;
+} | {
+    readonly kind: "reserve";
+    readonly label: string;
+    readonly opId: string;
+    readonly at: number;
+    readonly binding: Readonly<Record<string, unknown>>;
+} | {
+    readonly kind: "complete";
+    readonly label: string;
+    readonly opId: string;
+    readonly variant: string;
+    readonly value: unknown;
+    readonly at: number;
+    readonly binding: Readonly<Record<string, unknown>>;
 }) & {
     readonly marking: ViewMarking;
     readonly enabled: readonly {
         readonly transition: string;
         readonly binding: Readonly<Record<string, unknown>>;
     }[];
+    readonly inFlight: readonly ViewInFlight[];
+};
+
+// @public
+export type ViewInFlight = {
+    readonly opId: string;
+    readonly transition: string;
+    readonly binding: Readonly<Record<string, unknown>>;
 };
 
 // @public
@@ -139,7 +163,7 @@ export type ViewMarking = Readonly<Record<string, readonly unknown[]>>;
 // @public
 export type ViewNode = {
     readonly id: string;
-    readonly kind: "place" | "transition";
+    readonly kind: "place" | "transition" | "handler";
     readonly name: string;
     readonly detail: string;
 };

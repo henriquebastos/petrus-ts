@@ -6,7 +6,7 @@ import type { NetInstanceRecord } from "../src/net-instance-record.ts";
 import { netInstanceRecord } from "../src/net-instance-record.ts";
 import { operationsInFlight } from "../src/operations.ts";
 import { context, createClock, createDisk } from "./disk.ts";
-import { createService, finished, firstBatch, jobsNet, jobsOptions, work } from "./handler-properties.ts";
+import { createService, finished, firstBatch, jobsNet, jobsOptions } from "./handler-properties.ts";
 import type { RuntimeFactory } from "./properties.ts";
 import { lastState } from "./properties.ts";
 
@@ -100,7 +100,7 @@ export async function brokenRun(factory: RuntimeFactory, net: Net, breakage: Bre
 			reports: disk.reports().map(String),
 			task: await outcomeOf(harness, task),
 			commits: disk.history().length - broken,
-			inFlight: operationsInFlight(new Set([work.id]), lastState(disk.history()).log),
+			inFlight: operationsInFlight(lastState(disk.history()).log),
 		};
 	} finally {
 		await harness.close(context);

@@ -29,7 +29,10 @@ function worked(token: string): LogEntry {
 
 /** The state after a log, as the runtime would have committed it. */
 function committed(log: readonly LogEntry[]): NetInstanceState {
-	const marking = log.reduce<Marking>((before, entry) => replayEntry(net, before, entry).marking, {});
+	const marking = log.reduce<Marking>(
+		(before, entry, index) => replayEntry(net, before, entry, [], index).marking,
+		{},
+	);
 	return { marking, log };
 }
 
@@ -122,7 +125,7 @@ function recordingOf(log: readonly LogEntry[]): LiveMessage {
 		type: "recording",
 		instance: "instance",
 		recording: {
-			format: "petrus-recording-1",
+			format: "petrus-recording-2",
 			title: "Work",
 			source: "test",
 			nodes: [
@@ -136,6 +139,7 @@ function recordingOf(log: readonly LogEntry[]): LiveMessage {
 			],
 			frames: replay(net, log),
 			committedMarking: state.marking,
+			committedInFlight: [],
 		},
 	};
 }
@@ -145,14 +149,14 @@ const log = [ingress("first", ["a", "b"]), worked("a"), worked("b")];
 describe("replayEntry", () => {
 	test("replay is the fold of replayEntry over the log, after the frame of the empty instance", () => {
 		let marking: Marking = {};
-		const frames = log.map((entry) => {
-			const next = replayEntry(net, marking, entry);
+		const frames = log.map((entry, index) => {
+			const next = replayEntry(net, marking, entry, [], index);
 			marking = next.marking;
 			return next.frame;
 		});
 		expect(replay(net, log).slice(1)).toStrictEqual(frames);
 		expect(marking).toStrictEqual({ [done.id]: ["a", "b"] });
-		expect(() => replayEntry(net, {}, worked("a"))).toThrow("Cannot replay work");
+		expect(() => replayEntry(net, {}, worked("a"), [], 0)).toThrow("Cannot replay work");
 	});
 });
 
@@ -168,6 +172,7 @@ describe("followLog", () => {
 				from: 1,
 				frames: replay(net, log.slice(0, 2)).slice(1),
 				committedMarking: { [todo.id]: ["b"], [done.id]: ["a"] },
+				committedInFlight: [],
 			},
 		]);
 		expect(host.follower.snapshot()).toStrictEqual(recordingOf(log.slice(0, 2)));
@@ -217,6 +222,7 @@ describe("followLog", () => {
 				from: 3,
 				frames: replay(net, log).slice(3),
 				committedMarking: { [done.id]: ["a", "b"] },
+				committedInFlight: [],
 			},
 		]);
 	});
@@ -406,5 +412,96 @@ describe("followLog", () => {
 		expect(host.reads()).toBe(2);
 		expect(host.emitted).toStrictEqual([]);
 		expect(host.reported).toStrictEqual([]);
+	});
+
+	test("replays handler reserve and complete entries incrementally across followLog reads", async () => {
+		const failed: Place = { id: placeId("failed"), colourSet: item };
+		const handlerNet: Net = {
+			places: [todo, done, failed],
+			transitions: [],
+			handlers: [
+				{
+					id: transitionId("review"),
+					variables: { i: item },
+					guard: () => true,
+					inputs: [{ place: todo, variables: ["i"] }],
+					variants: {
+						ok: { value: item, outputs: [{ place: done, expression: ({ i }) => (i === undefined ? [] : [i]) }] },
+						err: { value: item, outputs: [{ place: failed, expression: (_b, value) => [value] }] },
+					},
+				},
+			],
+		};
+		const handlerLog: readonly LogEntry[] = [
+			ingress("r1", ["pr-1"]),
+			{ kind: "reserve", opId: "review/1", transition: transitionId("review"), binding: { i: "pr-1" }, at: 1 },
+			{
+				kind: "complete",
+				opId: "review/1",
+				transition: transitionId("review"),
+				variant: "err",
+				value: "lint",
+				at: 2,
+			},
+		];
+		let state: NetInstanceState = { marking: {}, log: handlerLog.slice(0, 2) };
+		let wake = (): void => undefined;
+		const emitted: LiveMessage[] = [];
+		const reported: unknown[] = [];
+		const follower = followLog({
+			net: handlerNet,
+			instance: "h1",
+			title: "Review",
+			source: "test",
+			read: () => Promise.resolve(state),
+			subscribe: (w) => {
+				wake = w;
+				return () => undefined;
+			},
+			emit: (message) => emitted.push(message),
+			report: (error) => reported.push(error),
+		});
+		await flush();
+		expect(reported).toStrictEqual([]);
+		expect(emitted).toHaveLength(1);
+		const firstSnap = follower.snapshot();
+		expect(firstSnap.type === "recording" ? firstSnap.recording.committedInFlight : []).toStrictEqual([
+			{ opId: "review/1", transition: "review", binding: { i: "pr-1" } },
+		]);
+		state = { marking: { [failed.id]: ["lint"] }, log: handlerLog };
+		wake();
+		await flush();
+		expect(reported).toStrictEqual([]);
+		expect(emitted).toHaveLength(2);
+		const finalSnap = follower.snapshot();
+		expect(finalSnap.type === "recording" ? finalSnap.recording.committedInFlight : null).toStrictEqual([]);
+		expect(finalSnap.type === "recording" ? finalSnap.recording.frames.at(-1) : null).toMatchObject({
+			kind: "complete",
+			label: "review",
+			opId: "review/1",
+			variant: "err",
+			value: "lint",
+			binding: { i: "pr-1" },
+			inFlight: [],
+			marking: { failed: ["lint"] },
+		});
+		follower.stop();
+
+		// Reusing an already-completed opId at a later log index must fail replay.
+		expect(() =>
+			replay(handlerNet, [
+				ingress("r1", ["pr-1", "pr-2"]),
+				{ kind: "reserve", opId: "review/1", transition: transitionId("review"), binding: { i: "pr-1" }, at: 1 },
+				{
+					kind: "complete",
+					opId: "review/1",
+					transition: transitionId("review"),
+					variant: "ok",
+					value: "ok",
+					at: 2,
+				},
+				{ kind: "reserve", opId: "review/1", transition: transitionId("review"), binding: { i: "pr-2" }, at: 3 },
+			]),
+		).toThrow("Unexpected operation id review/1 at log index 3 (expected review/3)");
 	});
 });

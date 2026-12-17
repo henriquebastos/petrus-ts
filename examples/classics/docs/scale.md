@@ -20,9 +20,11 @@ factor. The log is the runtime's, so its length is exact.
   commits(2N) <= 2 commits(N) + 10, for both nets".
 - The largest storage write grows at most linearly. Test: `test/scale.test.ts` "the largest storage write grows
   at most linearly: largest(2N) <= 2 largest(N) + 1,000 bytes, for both nets".
-- Every authored firing has a start, result ingress, and end. Pure `Split` and `Ship` now follow that lifecycle too.
-  The final log has one batch entry, three entries per meal, and twelve entries per order.
-  Test: `test/scale.test.ts` "the final log has 3N + 1 entries for N philosophers, and 12N + 1 for N orders".
+- Each handler logs a `reserve` and a `complete` (2 entries); each plain transition logs one atomic `occurrence`.
+  A meal has one handler (`eat`), so N meals take `2N + 1` entries. An order has plain `Split` (1), handlers
+  `CheckStock` (2) and `Charge` (2), and either plain `Ship` (1) or handler `Undo` (2) for the `ceil(N / 3)` declined
+  orders, giving `6N + ceil(N / 3) + 1` entries.
+  Test: `test/scale.test.ts` "the final log has 2N + 1 entries for N philosophers, and 6N + ceil(N / 3) + 1 for N orders".
 - The same formulas hold for generated N from 2 to 30, including all three remainders modulo 3.
   Test: `test/scale.test.ts` "the log-length formulas hold for generated sizes from 2 to 30".
 

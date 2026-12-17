@@ -58,24 +58,30 @@ test("the largest storage write grows at most linearly: largest(2N) <= 2 largest
 	}
 });
 
+/** Number of declined orders in `runAtScale("orders", n)` (indices 0, 3, 6, ...). */
+function declinedOrders(n: number): number {
+	return Math.ceil(n / 3);
+}
+
 /**
- * Each authored start logs its occurrence, result ingress and end occurrence. A meal has one start. An order
- * has four: Split, CheckStock, Charge, and either Ship or Undo. Plain transitions use the same lifecycle.
+ * Each handler logs a reserve and a complete (2 entries); each plain transition logs one atomic occurrence (1 entry).
+ * A philosopher meal has 1 handler (`eat`). An order has plain `Split` (1), handlers `CheckStock` (2) and `Charge` (2),
+ * and either plain `Ship` (1) or handler `Undo` (2) for the `ceil(N / 3)` declined orders.
  */
-test("the final log has 3N + 1 entries for N philosophers, and 12N + 1 for N orders", async () => {
+test("the final log has 2N + 1 entries for N philosophers, and 6N + ceil(N / 3) + 1 for N orders", async () => {
 	const philosophers = await atSizeAndDouble("philosophers", (run) => run.logLength);
 	const orders = await atSizeAndDouble("orders", (run) => run.logLength);
 	expect({ philosophers, orders }).toStrictEqual({
-		philosophers: [3 * size + 1, 6 * size + 1],
-		orders: [12 * size + 1, 24 * size + 1],
+		philosophers: [2 * size + 1, 4 * size + 1],
+		orders: [6 * size + declinedOrders(size) + 1, 12 * size + declinedOrders(2 * size) + 1],
 	});
 });
 
 test("the log-length formulas hold for generated sizes from 2 to 30", async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 2, max: 30 }), async (n) => {
-			expect((await runAtScale("philosophers", n)).logLength).toBe(3 * n + 1);
-			expect((await runAtScale("orders", n)).logLength).toBe(12 * n + 1);
+			expect((await runAtScale("philosophers", n)).logLength).toBe(2 * n + 1);
+			expect((await runAtScale("orders", n)).logLength).toBe(6 * n + declinedOrders(n) + 1);
 		}),
 		{ numRuns: 8, examples: [[2], [3], [4]] },
 	);
@@ -85,7 +91,7 @@ test("the per-commit counters observe guards and token keys for both nets", asyn
 	for (const net of nets) {
 		for (const n of [size, 2 * size]) {
 			const run = await runOnce(net, n);
-			expect(run.work).toHaveLength(net === "philosophers" ? n + 1 : 4 * n + 1);
+			expect(run.work).toHaveLength(net === "philosophers" ? n + 1 : 2 * n + declinedOrders(n) + 1);
 			expect(run.stateHashes).toStrictEqual([]);
 			expect(run.work.slice(1).some((work) => work.guards > 0)).toBe(true);
 			expect(run.work.slice(1).every((work) => work.tokenKeys > 0)).toBe(true);
@@ -93,18 +99,18 @@ test("the per-commit counters observe guards and token keys for both nets", asyn
 	}
 });
 
-test("each authored start creates one coordinator and one native worker", async () => {
+test("each handler start creates one coordinator and one native worker, while plain transitions create zero tasks", async () => {
 	for (const net of nets) {
 		for (const n of [size, 2 * size]) {
 			const run = await runOnce(net, n);
-			expect(run.taskCount).toBe(net === "philosophers" ? 2 * n : 8 * n);
+			expect(run.taskCount).toBe(net === "philosophers" ? 2 * n : 4 * n + 2 * declinedOrders(n));
 		}
 	}
 });
 
-test.each(nets)("captured states replay on the expanded net without a historical hash comparison: %s", async (net) => {
+test.each(nets)("captured states replay on the boundary net without a historical hash comparison: %s", async (net) => {
 	const run = await runAtScale(net, 3, { takeTokenKeys: () => 0, recordStates: true });
-	expect(run.states).toHaveLength(net === "philosophers" ? 4 : 13);
+	expect(run.states).toHaveLength(net === "philosophers" ? 4 : 8);
 	expect(run.stateHashes).toHaveLength(run.states.length);
 	for (const state of run.states) {
 		expect(replay(run.net, state.log).at(-1)?.marking).toStrictEqual(state.marking);

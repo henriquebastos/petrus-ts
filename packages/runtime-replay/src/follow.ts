@@ -3,6 +3,7 @@ import { tokenKey } from "@petrus/petri-net";
 import type { LiveMessage, Recording, ViewFrame, ViewMarking } from "@petrus/net-view-model";
 import { projectNet } from "@petrus/net-view-model";
 import type { NetInstanceState } from "@petrus/runtime";
+import type { ReplayInFlight } from "./replay.ts";
 import { replay, replayFrom } from "./replay.ts";
 
 /** What a follower needs of the host of a running net instance. */
@@ -60,6 +61,7 @@ function viewMarking(marking: Marking): ViewMarking {
 type CheckedReplay = {
 	readonly frames: readonly ViewFrame[];
 	readonly marking: Marking;
+	readonly inFlight: readonly ReplayInFlight[];
 	readonly committed: ViewMarking;
 };
 
@@ -86,7 +88,7 @@ export function followLog(options: FollowOptions): Follower {
 	const { net } = options;
 	const graph = projectNet(net);
 	// Replaced only by a read that agreed. Until one has, it is the replay of an empty log, which no read checked.
-	let checked: CheckedReplay = { frames: replay(net, []), marking: {}, committed: {} };
+	let checked: CheckedReplay = { frames: replay(net, []), marking: {}, inFlight: [], committed: {} };
 	let failed: string | null = null;
 	let pending = false;
 	let reading = false;
@@ -104,12 +106,13 @@ export function followLog(options: FollowOptions): Follower {
 
 	function recording(): Recording {
 		return {
-			format: "petrus-recording-1",
+			format: "petrus-recording-2",
 			title: options.title,
 			source: options.source,
 			...graph,
 			frames: checked.frames,
 			committedMarking: checked.committed,
+			committedInFlight: checked.inFlight,
 		};
 	}
 
@@ -127,7 +130,7 @@ export function followLog(options: FollowOptions): Follower {
 		// The first frame is of no entry.
 		const entries = checked.frames.length - 1;
 		if (state.log.length < entries) throw new Error("The log is shorter than the part already replayed");
-		const added = replayFrom(net, checked.marking, state.log.slice(entries));
+		const added = replayFrom(net, checked.marking, state.log.slice(entries), checked.inFlight, entries);
 		if (multisetKey(added.marking) !== multisetKey(state.marking)) {
 			throw new Error("Replay differs from the committed marking");
 		}
@@ -135,6 +138,7 @@ export function followLog(options: FollowOptions): Follower {
 		return {
 			frames: checked.frames.concat(added.frames),
 			marking: added.marking,
+			inFlight: added.inFlight,
 			committed: viewMarking(state.marking),
 		};
 	}
@@ -166,7 +170,13 @@ export function followLog(options: FollowOptions): Follower {
 		const added = checked.frames.slice(from);
 		return added.length === 0
 			? undefined
-			: { type: "frames", from, frames: added, committedMarking: checked.committed };
+			: {
+					type: "frames",
+					from,
+					frames: added,
+					committedMarking: checked.committed,
+					committedInFlight: checked.inFlight,
+				};
 	}
 
 	/** Replays what one read of the committed state adds to the log, checks it, and emits it. */

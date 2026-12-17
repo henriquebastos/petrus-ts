@@ -11,8 +11,8 @@ import type { NetGraph, NetLayout, Point } from "@petrus/net-view-model";
 // (`.react-flow__edge-text`), and React Flow paints the box of an inscription. The sizes below are copied from
 // there by hand, in the units of that stylesheet at zoom 1; nothing checks that the two agree.
 
-/** The shapes of the display: a place is a circle and a transition is a bar, both `height` high. */
-const shape = { width: { place: 50, transition: 20 }, height: 50 } as const;
+/** The shapes of the display: a place is a circle, a transition is a narrow bar, and a handler is a wider framed bar. */
+const shape = { width: { place: 50, transition: 20, handler: 26 }, height: 50 } as const;
 
 /**
  * About the width of one character of a node's name in the display's 13-unit text. A wider guess spreads the layers.

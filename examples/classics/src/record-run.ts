@@ -47,12 +47,13 @@ export async function recordRun(
 		if ((await instance.inFlight(context)).length !== 0)
 			throw new Error("The recording ended with unfinished operations");
 		return {
-			format: "petrus-recording-1",
+			format: "petrus-recording-2",
 			source: "Generated from the local Petrus TS source",
 			title,
 			...projectNet(net),
 			frames,
 			committedMarking: Object.fromEntries(Object.entries(state.marking).map(([id, tokens]) => [id, [...tokens]])),
+			committedInFlight: [],
 		};
 	} finally {
 		await harness.close(context);

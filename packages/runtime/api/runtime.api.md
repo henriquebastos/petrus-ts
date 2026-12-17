@@ -6,20 +6,20 @@
 
 import type { Binding } from '@petrus/petri-net';
 import type { BindingElement } from '@petrus/petri-net';
-import type { ColourSet } from '@petrus/petri-net';
 import type { Context } from '@earendil-works/chord/context';
 import type { ConversationId } from '@earendil-works/pi-durable';
 import type { Extension } from '@earendil-works/pi-durable';
+import type { HandlerResult } from '@petrus/petri-net';
+import type { HandlerResultArc } from '@petrus/petri-net';
+import type { HandlerTransition } from '@petrus/petri-net';
+import type { HandlerVariant } from '@petrus/petri-net';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { Marking } from '@petrus/petri-net';
 import type { Net } from '@petrus/petri-net';
-import type { Place } from '@petrus/petri-net';
-import type { PlaceId } from '@petrus/petri-net';
 import type { SelectionPolicy } from '@petrus/petri-net';
 import type { Task } from '@earendil-works/pi-durable';
 import type { TaskId } from '@earendil-works/pi-durable';
 import type { Token } from '@petrus/petri-net';
-import type { Transition } from '@petrus/petri-net';
 import type { TransitionId } from '@petrus/petri-net';
 import type { Tx } from '@earendil-works/pi-durable';
 
@@ -30,9 +30,6 @@ export type Batch = {
 };
 
 // @public
-export function busyPlaceId(transition: TransitionId): PlaceId;
-
-// @public
 export type Clock = {
     readonly now: () => number;
 };
@@ -41,6 +38,24 @@ export type Clock = {
 export type Committed = {
     readonly ingress: Ingress;
     readonly fired: readonly Occurrence[];
+    readonly reserved: readonly Reserve[];
+};
+
+// @public
+export type CommittedCompletion = {
+    readonly completion: Complete;
+    readonly fired: readonly Occurrence[];
+    readonly reserved: readonly Reserve[];
+};
+
+// @public
+export type Complete = {
+    readonly kind: "complete";
+    readonly opId: string;
+    readonly transition: TransitionId;
+    readonly variant: string;
+    readonly value: Token;
+    readonly at: number;
 };
 
 // @public
@@ -66,16 +81,9 @@ export type ExecutionInput = {
     readonly startedAt: number;
 };
 
-// @public
-export type HandlerResult = {
-    readonly variant: string;
-    readonly value: Token;
-};
+export { HandlerResult }
 
-// @public
-export type HandlerTransition<V extends string = string> = Omit<Transition<V>, "outputs"> & {
-    readonly variants: Readonly<Record<string, Variant<V>>>;
-};
+export { HandlerTransition }
 
 // @public
 export type Ingress = Batch & {
@@ -84,7 +92,7 @@ export type Ingress = Batch & {
 };
 
 // @public
-export type LogEntry = Occurrence | Ingress;
+export type LogEntry = Occurrence | Reserve | Complete | Ingress;
 
 // @public
 export type NetInstance = {
@@ -94,7 +102,7 @@ export type NetInstance = {
     readonly budget: (context: Context) => Promise<StartBudget>;
     readonly raiseStartLimit: (ceiling: number, context: Context) => Promise<Committed>;
     readonly abort: (operationId: string, context: Context) => Promise<"marked" | "terminal">;
-    readonly resolve: (operationId: string, result: HandlerResult, context: Context) => Promise<Committed>;
+    readonly resolve: (operationId: string, result: HandlerResult, context: Context) => Promise<CommittedCompletion>;
 };
 
 // @public
@@ -120,13 +128,14 @@ export type Operation = {
 };
 
 // @public
-export type ResultArc<V extends string = string> = {
-    readonly place: Place;
-    readonly expression: (binding: Binding<V>, value: Token) => readonly Token[];
+export type Reserve = BindingElement & {
+    readonly kind: "reserve";
+    readonly opId: string;
+    readonly at: number;
 };
 
 // @public
-export function resultPlaceId(transition: TransitionId): PlaceId;
+export type ResultArc<V extends string = string> = HandlerResultArc<V>;
 
 // @public
 export type Runtime = {
@@ -157,13 +166,7 @@ export type StartBudget = {
 };
 
 // @public
-export type Variant<V extends string = string> = {
-    readonly value: ColourSet;
-    readonly outputs: readonly ResultArc<V>[];
-};
-
-// @public
-export function withHandlers(net: Net, transitions: readonly HandlerTransition[]): Net;
+export type Variant<V extends string = string> = HandlerVariant<V>;
 
 // (No @packageDocumentation comment for this package)
 

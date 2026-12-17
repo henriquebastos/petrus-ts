@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import fc from "fast-check";
-import type { InputArc, Marking, Token, Transition } from "@petrus/petri-net";
+import type { InputArc, Token, Transition } from "@petrus/petri-net";
 import { definitionOrder, enabledBindings, tokenKey, tokensAt, transitionId } from "@petrus/petri-net";
 import type { Runtime } from "@petrus/runtime";
-import { busyPlaceId, createRuntime } from "@petrus/runtime";
+import { createRuntime } from "@petrus/runtime";
 import { describe, expect, onTestFinished, test } from "vitest";
 import type { Table } from "../src/dining-philosophers.ts";
 import {
@@ -16,10 +16,11 @@ import {
 	leftFork,
 	seat,
 } from "../src/dining-philosophers.ts";
+import type { CommittedSnapshot } from "./disk.ts";
 import { clock, context, createDisk, runToEnd } from "./disk.ts";
 import { flush } from "./flush.ts";
 
-const eating = busyPlaceId(transitionId("eat"));
+const eatTransition = transitionId("eat");
 
 type SharedTable = Table & {
 	/** Each time two neighbours ate at once: their operation ids. */
@@ -79,32 +80,24 @@ function sortedKeys(tokens: readonly Token[]): string {
 	return JSON.stringify(tokens.map(tokenKey).sort());
 }
 
-function isList(token: Token): token is readonly Token[] {
-	return Array.isArray(token);
-}
-
-/** A variable of a meal's binding, read from its token on `eat:busy`. */
-function bound(binding: Token, variable: string): Token {
-	if (typeof binding !== "object" || binding === null || isList(binding)) {
-		return null;
-	}
-	return binding[variable] ?? null;
-}
-
 /** Each fork is on the table or in the hands of one eating philosopher, so no two neighbours eat at once. */
-function eachForkOnce(marking: Marking, size: number): boolean {
+function eachForkOnce(snapshot: CommittedSnapshot, size: number): boolean {
 	const all = [
-		...tokensAt(marking, forks.id),
-		...tokensAt(marking, eating).flatMap((binding) => {
-			const diner = seat(bound(binding, "philosopher"));
-			return [leftFork(diner), leftFork((diner + 1) % size)];
-		}),
+		...tokensAt(snapshot.marking, forks.id),
+		...snapshot.inFlight
+			.filter(({ transition }) => transition === eatTransition)
+			.flatMap(({ binding }) => {
+				const diner = seat(binding.philosopher ?? null);
+				return [leftFork(diner), leftFork((diner + 1) % size)];
+			}),
 	];
 	return sortedKeys(all) === sortedKeys(Array.from({ length: size }, (_, index) => leftFork(index)));
 }
 
-function diners(marking: Marking): readonly Token[] {
-	return tokensAt(marking, eating).map((binding) => bound(binding, "philosopher"));
+function diners(snapshot: CommittedSnapshot | undefined): readonly Token[] {
+	return (snapshot?.inFlight ?? [])
+		.filter(({ transition }) => transition === eatTransition)
+		.map(({ binding }) => binding.philosopher ?? null);
 }
 
 /** The `eat` transition of a table of `size`, whose forks arc records the philosopher of each run. */
@@ -146,7 +139,7 @@ describe("dining philosophers", () => {
 		const disk = createDisk();
 		const table = sharedTable(5, () => Promise.resolve());
 		await runToEnd(disk, runtimeOf(5, table), initialMarking(5, meals), undefined);
-		expect(diners(disk.history()[0] ?? {})).toStrictEqual(["p0", "p2"]);
+		expect(diners(disk.snapshots()[0])).toStrictEqual(["p0", "p2"]);
 		expect(sortedKeys(tokensAt(disk.last(), fed.id))).toBe(sortedKeys(meals));
 		expect(sortedKeys(tokensAt(disk.last(), forks.id))).toBe(sortedKeys(["f0", "f1", "f2", "f3", "f4"]));
 		expect(tokensAt(disk.last(), hungry.id)).toStrictEqual([]);
@@ -173,7 +166,7 @@ describe("dining philosophers", () => {
 						scheduler.waitFor(settling),
 					);
 					return (
-						disk.history().every((state) => eachForkOnce(state, size)) &&
+						disk.snapshots().every((state) => eachForkOnce(state, size)) &&
 						shared.overlaps().length === 0 &&
 						tokensAt(disk.last(), hungry.id).length === 0 &&
 						sortedKeys(tokensAt(disk.last(), fed.id)) === sortedKeys(meals) &&

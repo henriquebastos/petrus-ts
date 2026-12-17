@@ -148,7 +148,7 @@ const pendingOpSchema = obj(
 	{ operationId: str(), instanceId: int(), transition: str(), kind: str(), conversationId: opt(str()) },
 	{ open: true },
 );
-const logEntrySchema = obj({ kind: str(), transition: opt(str()) }, { open: true });
+const logEntrySchema = obj({ kind: str(), transition: opt(str()), variant: opt(str()) }, { open: true });
 const snapshotSchema = obj(
 	{
 		instanceId: int(),
@@ -209,7 +209,10 @@ const browserConsoleSchema = obj(
 const browserEvalCountSchema = obj(
 	{
 		success: lit(true),
-		data: obj({ result: obj({ nodes: int(), edges: int(), badges: int() }, { open: true }) }, { open: true }),
+		data: obj(
+			{ result: obj({ nodes: int(), edges: int(), badges: int(), leaked: int() }, { open: true }) },
+			{ open: true },
+		),
 	},
 	{ open: true },
 );
@@ -943,11 +946,12 @@ function captureLiveCanvas(
 		browser.run(
 			"eval",
 			"--json",
-			"({ nodes: document.querySelectorAll('.react-flow__node').length, edges: document.querySelectorAll('.react-flow__edge').length, badges: document.querySelectorAll('.pending-badge').length })",
+			"({ nodes: document.querySelectorAll('.react-flow__node').length, edges: document.querySelectorAll('.react-flow__edge').length, badges: document.querySelectorAll('.pending-badge').length, leaked: [...document.querySelectorAll('.node-name')].filter((el) => (el.textContent ?? '').includes(':')).length })",
 		),
 		browserEvalCountSchema,
 	).data.result;
 	assert.ok(stats.nodes >= 10 && stats.edges >= 10 && stats.badges >= 1);
+	assert.equal(stats.leaked, 0, "expected zero synthetic :busy/:result/:<variant> nodes on Live Canvas");
 	browser.run("screenshot", screenshotPath);
 	return stats;
 }
@@ -958,13 +962,17 @@ async function waitForVerifiedPublish(
 	sha2: string,
 	decisionNote: string,
 ): Promise<string> {
-	const snap = await pollUntil("gate.publish:published occurrence in log", async () => {
+	const snap = await pollUntil("gate.publish published completion in log", async () => {
 		const current = await fetchSnapshot(rt.panelUrl, instanceId);
-		const published = current.state.log.some((entry) => entry.transition === "gate.publish:published");
+		const published = current.state.log.some(
+			(entry) => entry.kind === "complete" && entry.transition === "gate.publish" && entry.variant === "published",
+		);
 		return published && existsSync(rt.reportPath) ? current : undefined;
 	});
 	assert.equal(
-		snap.state.log.some((entry) => entry.transition === "gate.publish:failed"),
+		snap.state.log.some(
+			(entry) => entry.kind === "complete" && entry.transition === "gate.publish" && entry.variant === "failed",
+		),
 		false,
 		"gate.publish failed in instance log",
 	);

@@ -101,16 +101,24 @@ test("repairs a faulted operation and resolves its result once without restartin
 	clock.moveTo(9);
 	const before = disk.history().length;
 	await expect(instance.resolve("work/1", { variant: "done", value: null }, context)).rejects.toThrow(
-		"invalid batch result:work/1",
+		"invalid result for work/1",
 	);
 	expect(disk.history()).toHaveLength(before);
 	const [first, repeated] = await Promise.all([
 		instance.resolve("work/1", answer, context),
 		instance.resolve("work/1", { variant: "refused", value: "refused" }, context),
 	]);
-	expect(first.ingress).toMatchObject({ requestId: "result:work/1", at: 9 });
-	expect(first.fired).toHaveLength(1);
-	expect(repeated).toStrictEqual({ ingress: first.ingress, fired: [] });
+	expect(first.completion).toStrictEqual({
+		kind: "complete",
+		opId: "work/1",
+		transition: work.id,
+		variant: answer.variant,
+		value: answer.value,
+		at: 9,
+	});
+	expect(first.fired).toStrictEqual([]);
+	expect(first.reserved).toStrictEqual([]);
+	expect(repeated).toStrictEqual({ completion: first.completion, fired: [], reserved: [] });
 	expect(disk.history()).toHaveLength(before + 1);
 	expect((await instance.state(context)).marking).toStrictEqual({
 		[slots.id]: ["slot", "slot"],
@@ -131,16 +139,16 @@ test("refuses invalid results and unknown operations without changing a terminal
 	const terminal = await harness.getTask(task.record.id, context);
 	const commits = disk.history().length;
 	await expect(instance.resolve("work/1", { variant: "lost", value: null }, context)).rejects.toThrow(
-		"invalid batch result:work/1",
+		"invalid result for work/1",
 	);
 	await expect(instance.resolve("work/999", answer, context)).rejects.toThrow(
 		"no coordinator runs the operation work/999",
 	);
 	await expect(instance.resolve("work/1", { variant: "done", value: null }, context)).rejects.toThrow(
-		"invalid batch result:work/1",
+		"invalid result for work/1",
 	);
 	const repeated = await instance.resolve("work/1", { variant: "refused", value: "refused" }, context);
-	expect(repeated).toStrictEqual({ ingress: before.log[2], fired: [] });
+	expect(repeated).toStrictEqual({ completion: before.log[2], fired: [], reserved: [] });
 	expect(await instance.state(context)).toStrictEqual(before);
 	expect(disk.history()).toHaveLength(commits);
 	expect(await harness.getTask(task.record.id, context)).toStrictEqual(terminal);
@@ -171,10 +179,12 @@ test("a failed resolution commits nothing and a retry releases an aborted operat
 	expect(disk.history()).toHaveLength(commits);
 	expect(await harness.getTask(task.record.id, context)).toStrictEqual(terminal);
 	const resolved = await instance.resolve("work/1", answer, context);
-	expect(resolved.fired).toHaveLength(1);
+	expect(resolved.fired).toStrictEqual([]);
+	expect(resolved.reserved).toStrictEqual([]);
 	expect(await instance.resolve("work/1", answer, context)).toStrictEqual({
-		ingress: resolved.ingress,
+		completion: resolved.completion,
 		fired: [],
+		reserved: [],
 	});
 	expect((await instance.state(context)).marking).toStrictEqual({
 		[slots.id]: ["slot", "slot"],

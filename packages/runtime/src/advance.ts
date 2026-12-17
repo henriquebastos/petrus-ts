@@ -1,10 +1,19 @@
-import type { IndexedMarking, SelectionPolicy, TransitionId } from "@petrus/petri-net";
-import { enabledElementsIndexed, stepIndexed } from "@petrus/petri-net";
-import type { Occurrence, StartBudget } from "./net-instance.ts";
+import type { BindingElement, IndexedMarking, SelectionPolicy, TransitionId } from "@petrus/petri-net";
+import { stepIndexed } from "@petrus/petri-net";
+import type { Occurrence, Reserve, StartBudget } from "./net-instance.ts";
 import { BrokenNetInstance } from "./net-instance.ts";
 
-/** What one step fired: its occurrences, in firing order, and the marking after it. */
+/** What one pure step fired: its occurrences, in firing order, and the marking after it. */
 export type Stepped = { readonly fired: readonly Occurrence[]; readonly indexed: IndexedMarking };
+
+/** What advancing operations produced: ordered log entries, split plain occurrences and handler reserves, and budget. */
+export type AdvancedOperations = {
+	readonly entries: readonly (Occurrence | Reserve)[];
+	readonly fired: readonly Occurrence[];
+	readonly reserved: readonly Reserve[];
+	readonly indexed: IndexedMarking;
+	readonly budget: StartBudget;
+};
 
 /**
  * Fires what the policy selects and stamps each occurrence with `at`. Consumes the index even when nothing fires.
@@ -29,40 +38,10 @@ export const stepLimit = 1_000;
  * the net, so it throws.
  */
 export function advanceUntilQuiet(policy: SelectionPolicy, indexed: IndexedMarking, at: number): Stepped {
-	return untilQuiet(indexed, (current) => advance(policy, current, at));
-}
-
-/** Internal ends settle before authored allocation, including while the durable start budget is paused. */
-export function advanceOperations(
-	policy: SelectionPolicy,
-	indexed: IndexedMarking,
-	at: number,
-	authored: ReadonlySet<TransitionId>,
-	budget: StartBudget,
-): Stepped & { readonly budget: StartBudget } {
-	let used = budget.used;
-	let paused = budget.paused;
-	const stepped = untilQuiet(indexed, (current) => {
-		const ends = enabledElementsIndexed(current).filter((element) => !authored.has(element.transition));
-		if (ends.length > 0) {
-			return advance(() => ends, current, at);
-		}
-		const step = stepIndexed(current, paused ? () => [] : policy, budget.ceiling - used);
-		used += step.fired.length;
-		paused ||= step.limited;
-		return {
-			indexed: step.indexed,
-			fired: step.fired.map((element) => ({ ...element, kind: "occurrence", at })),
-		};
-	});
-	return { ...stepped, budget: { ceiling: budget.ceiling, used, paused } };
-}
-
-function untilQuiet(indexed: IndexedMarking, step: (current: IndexedMarking) => Stepped): Stepped {
 	const fired: Occurrence[] = [];
 	let current = indexed;
 	for (let steps = 0; ; steps += 1) {
-		const stepped = step(current);
+		const stepped = advance(policy, current, at);
 		if (stepped.fired.length === 0) {
 			return { fired, indexed: stepped.indexed };
 		}
@@ -71,5 +50,84 @@ function untilQuiet(indexed: IndexedMarking, step: (current: IndexedMarking) => 
 		}
 		fired.push(...stepped.fired);
 		current = stepped.indexed;
+	}
+}
+
+function plainOnlyPolicy(policy: SelectionPolicy, handlerIds: ReadonlySet<TransitionId>): SelectionPolicy {
+	return (enabled) => policy(enabled.filter((element) => !handlerIds.has(element.transition)));
+}
+
+type AdvanceAcc = {
+	readonly entries: (Occurrence | Reserve)[];
+	readonly fired: Occurrence[];
+	readonly reserved: Reserve[];
+	logIndex: number;
+};
+
+/**
+ * Advances plain transitions (atomic `occurrence`, bounded by `stepLimit`) and handler transitions (`reserve`, bounded
+ * by `budget`) until the net is quiet. When handler starts pause on `budget`, plain transitions still execute atomically.
+ * `nextIndex` is the log index of the first entry this call emits.
+ */
+export function advanceOperations(
+	policy: SelectionPolicy,
+	indexed: IndexedMarking,
+	at: number,
+	handlerIds: ReadonlySet<TransitionId>,
+	budget: StartBudget,
+	nextIndex: number,
+): AdvancedOperations {
+	const acc: AdvanceAcc = { entries: [], fired: [], reserved: [], logIndex: nextIndex };
+	let current = indexed;
+	let paused = budget.paused;
+	const isHandler = (element: BindingElement): boolean => handlerIds.has(element.transition);
+	const plainOnly = plainOnlyPolicy(policy, handlerIds);
+
+	for (let steps = 0; ; steps += 1) {
+		const used = budget.used + acc.reserved.length;
+		const step = stepIndexed(current, paused ? plainOnly : policy, budget.ceiling - used, isHandler);
+		if (step.limited) {
+			paused = true;
+			current = step.indexed;
+			continue;
+		}
+		if (step.fired.length === 0) {
+			return { ...acc, indexed: step.indexed, budget: { ceiling: budget.ceiling, used, paused } };
+		}
+		checkStepLimit(steps);
+		appendStepElements(step.fired, handlerIds, at, acc);
+		current = step.indexed;
+	}
+}
+
+function checkStepLimit(steps: number): void {
+	if (steps === stepLimit) {
+		throw new BrokenNetInstance(`the net did not become quiet after ${String(stepLimit)} steps`);
+	}
+}
+
+function appendStepElements(
+	elements: readonly BindingElement[],
+	handlerIds: ReadonlySet<TransitionId>,
+	at: number,
+	acc: AdvanceAcc,
+): void {
+	for (const element of elements) {
+		if (handlerIds.has(element.transition)) {
+			const entry: Reserve = {
+				kind: "reserve",
+				opId: `${element.transition}/${String(acc.logIndex)}`,
+				transition: element.transition,
+				binding: element.binding,
+				at,
+			};
+			acc.entries.push(entry);
+			acc.reserved.push(entry);
+		} else {
+			const entry: Occurrence = { kind: "occurrence", transition: element.transition, binding: element.binding, at };
+			acc.entries.push(entry);
+			acc.fired.push(entry);
+		}
+		acc.logIndex += 1;
 	}
 }

@@ -12,7 +12,7 @@ import type {
 	NetInstanceState,
 	RuntimeOptions,
 } from "../src/index.ts";
-import { execution, withHandlers } from "../src/index.ts";
+import { execution } from "../src/index.ts";
 import { startedOperations } from "../src/operations.ts";
 import type { Disk, TestClock } from "./disk.ts";
 import { context, createClock, createDisk, enqueueAndSettle, inProcess } from "./disk.ts";
@@ -67,8 +67,8 @@ export const work: HandlerTransition<"j" | "s"> = {
 /** The net without its handler transition. The runtime adds it from the handler. */
 export const jobsNet: Net = { places: [queue, slots, finished, receipts, refused], transitions: [] };
 
-/** The plain net that the runtime runs, for replay. */
-export const plainJobsNet: Net = withHandlers(jobsNet, [work]);
+/** The authored net with its handler transition, for direct tests and replay. */
+export const plainJobsNet: Net = { ...jobsNet, handlers: [work] };
 
 /** The host's first batch: the jobs, and the two slots. */
 export function firstBatch(jobs: readonly string[]): Batch {
@@ -127,7 +127,7 @@ export function createService(
 	let mostAtOnce = 0;
 	let outage = true;
 	const run = async ({ binding, id: operationId }: ExecutionInput): Promise<HandlerResult> => {
-		const committed = startedOperations(new Set([work.id]), lastState(history()).log);
+		const committed = startedOperations(lastState(history()).log);
 		if (!committed.some(({ id, binding: b }) => id === operationId && tokenKey(b) === tokenKey(binding))) {
 			early.push(operationId);
 		}
@@ -225,16 +225,16 @@ function handlersHeld(
 	);
 }
 
-/** Each started operation has one result under its own request id, and the service did only committed operations. */
+/** Each started operation has one completion, and the service did only committed operations. */
 function operationsHeld(final: NetInstanceState, service: Service, jobCount: number): boolean {
-	const started = startedOperations(new Set([work.id]), final.log);
-	const results = final.log.flatMap((entry) =>
-		entry.kind === "ingress" && !hostRequestIds.has(entry.requestId) ? [entry.requestId] : [],
-	);
+	const started = startedOperations(final.log);
+	const completed = final.log.flatMap((entry) => (entry.kind === "complete" ? [entry.opId] : []));
+	const extraIngresses = final.log.filter((entry) => entry.kind === "ingress" && !hostRequestIds.has(entry.requestId));
 	const jobOf = new Map(started.map((operation) => [operation.id, operation.binding.j]));
 	return (
 		started.length === jobCount &&
-		JSON.stringify(results.sort()) === JSON.stringify(started.map(({ id }) => `result:${id}`).sort()) &&
+		extraIngresses.length === 0 &&
+		JSON.stringify(completed.sort()) === JSON.stringify(started.map(({ id }) => id).sort()) &&
 		[...service.effects()].every(([id, j]) => jobOf.get(id) === j) &&
 		service.early().length === 0
 	);
@@ -272,7 +272,7 @@ function raceHeld(net: Net, disk: Disk, service: Service, jobs: readonly string[
 
 /** Each operation's handler ran once, and the operation of job j2 twice: the outage, then the run that ended it. */
 function ranOnceEach(final: NetInstanceState, service: Service): boolean {
-	const jobOf = new Map(startedOperations(new Set([work.id]), final.log).map(({ id, binding }) => [id, binding.j]));
+	const jobOf = new Map(startedOperations(final.log).map(({ id, binding }) => [id, binding.j]));
 	return [...service.calls()].every(([id, count]) => count === (jobOf.get(id) === "j2" ? 2 : 1));
 }
 

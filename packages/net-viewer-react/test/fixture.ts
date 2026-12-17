@@ -5,7 +5,7 @@ const produce = { transition: "produce", binding: { order: "o1", slot: "slot" } 
 
 /** Five positions: the empty instance, an ingress of five orders, two occurrences of `produce`, and a late order. */
 const frames: readonly ViewFrame[] = [
-	{ kind: "initial", label: "Empty instance", at: null, binding: {}, marking: {}, enabled: [] },
+	{ kind: "initial", label: "Empty instance", at: null, binding: {}, marking: {}, enabled: [], inFlight: [] },
 	{
 		kind: "ingress",
 		label: "initial-orders",
@@ -13,6 +13,7 @@ const frames: readonly ViewFrame[] = [
 		binding: {},
 		marking: { orders: ["o1", "o2", "o3", "o4", "o5"], free: ["slot", "slot"] },
 		enabled: [produce, { ...produce, binding: { order: "o2", slot: "slot" } }],
+		inFlight: [],
 	},
 	{
 		kind: "occurrence",
@@ -21,6 +22,7 @@ const frames: readonly ViewFrame[] = [
 		binding: { order: "o1", slot: "slot" },
 		marking: { orders: ["o2", "o3", "o4", "o5"], free: ["slot"], busy: [{ slot: "slot", order: "o1" }] },
 		enabled: [{ ...produce, binding: { order: "o2", slot: "slot" } }],
+		inFlight: [],
 	},
 	{
 		kind: "occurrence",
@@ -35,6 +37,7 @@ const frames: readonly ViewFrame[] = [
 			],
 		},
 		enabled: [],
+		inFlight: [],
 	},
 	{
 		kind: "ingress",
@@ -49,13 +52,14 @@ const frames: readonly ViewFrame[] = [
 			],
 		},
 		enabled: [],
+		inFlight: [],
 	},
 ];
 
 /** The fixture net with the first `count` frames, as a host that has seen only those would pass it. */
 export function recordingOf(count: number): Recording {
 	return {
-		format: "petrus-recording-1",
+		format: "petrus-recording-2",
 		source: "UI fixture",
 		title: "Producer",
 		nodes: [
@@ -72,6 +76,7 @@ export function recordingOf(count: number): Recording {
 		],
 		frames: frames.slice(0, count),
 		committedMarking: {},
+		committedInFlight: [],
 	};
 }
 

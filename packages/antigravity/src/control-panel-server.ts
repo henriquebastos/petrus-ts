@@ -295,6 +295,7 @@ function recordingDelta(
 		from,
 		frames: snapshot.recording.frames.slice(from),
 		committedMarking: snapshot.recording.committedMarking,
+		committedInFlight: snapshot.recording.committedInFlight,
 	};
 }
 

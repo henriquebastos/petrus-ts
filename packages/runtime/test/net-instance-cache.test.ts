@@ -21,7 +21,8 @@ function parts(capacity: number): NetInstanceParts {
 		startLimit: 10_000,
 		net: contested,
 		policy: definitionOrder,
-		handlerIds: new Set(contested.transitions.map((transition) => transition.id)),
+		handlers: new Map(),
+		handlerIds: new Set(),
 		start: () => Promise.reject(new Error("the plain net starts no operations")),
 		cache: createNetInstanceCache("cache-test", capacity),
 	};
@@ -104,8 +105,8 @@ test("a transaction aborted after the journal write cannot reuse the uncommitted
 	expect((await instance.budget(context)).used).toBe(0);
 	await instance.enqueue(batch, context);
 	const state = await instance.state(context);
-	expect(state.marking).toStrictEqual({ "take-left:busy": [{ j: "j1" }] });
-	expect((await instance.budget(context)).used).toBe(1);
+	expect(state.marking).toStrictEqual({ [left.id]: ["j1"] });
+	expect((await instance.budget(context)).used).toBe(0);
 	expect(state.log).toHaveLength(2);
 	expect(disk.history()).toHaveLength(1);
 });

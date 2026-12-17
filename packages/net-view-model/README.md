@@ -1,15 +1,17 @@
 # 1 Display data for Petrus
 
-`src/index.ts` exports the display contract. `projectNet` converts a Petrus net into nodes and directed arcs.
-Place IDs and transition IDs have separate prefixes. Parallel arcs keep separate IDs.
+`src/index.ts` exports the display contract. `projectNet` converts a Petrus net into place, transition, and handler
+nodes and directed arcs, deduplicating handler variant outputs to at most one arc per `(handler, place)` pair.
+Place, transition, and handler IDs have separate prefixes. Plain parallel arcs keep separate IDs.
 `inspectMarking` gives a marking with the enabled bindings that Petrus finds in it. It does not fire a transition.
 `initialFrame` gives the frame of a marking that no entry of a log made.
 `viewTokens` preserves token values and multiplicity, including places with prototype names.
 
-`Recording` contains topology and one or more display frames. A static net needs one initial frame.
+`Recording` contains topology, one or more display frames, `committedMarking`, and `committedInFlight`.
 `readRecording` validates the shape of untrusted data with pi-schema. It does not verify execution history.
-It refuses a frame whose time or binding is not that of its kind: the initial frame has no time, an ingress and
-an occurrence have one, and only an occurrence has a binding that holds values. `readLiveMessage` refuses the same.
+It refuses a frame whose time or binding is not that of its kind: the initial frame has no time, log entries
+(`ingress`, `occurrence`, `reserve`, `complete`) have one, and only transition/handler frames carry non-empty bindings.
+`readLiveMessage` refuses the same.
 The host must create topology from a valid net and provide JSON-compatible tokens for serialized recordings.
 Guards and arc expressions remain in Petrus. They are not display strings that the viewer can execute.
 

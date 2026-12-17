@@ -105,11 +105,15 @@ export function everyCommitHeld(net: Net, policy: SelectionPolicy, history: read
 /** The log without times, so a model that has no clock can give it. */
 function untimed(log: readonly LogEntry[]): string {
 	return JSON.stringify(
-		log.map((entry) =>
-			entry.kind === "ingress"
-				? { requestId: entry.requestId, tokens: entry.tokens }
-				: { transition: entry.transition, binding: entry.binding },
-		),
+		log.map((entry) => {
+			if (entry.kind === "ingress") {
+				return { requestId: entry.requestId, tokens: entry.tokens };
+			}
+			if (entry.kind === "complete") {
+				return { opId: entry.opId, transition: entry.transition, variant: entry.variant, value: entry.value };
+			}
+			return { transition: entry.transition, binding: entry.binding };
+		}),
 	);
 }
 

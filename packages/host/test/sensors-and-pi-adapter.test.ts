@@ -37,7 +37,7 @@ async function flushMicrotasks(turns = 16): Promise<void> {
 }
 
 function fakeCommitted(requestId: string): Committed {
-	return { ingress: { kind: "ingress", requestId, tokens: {}, at: 0 }, fired: [] };
+	return { ingress: { kind: "ingress", requestId, tokens: {}, at: 0 }, fired: [], reserved: [] };
 }
 
 function createFakeModels(

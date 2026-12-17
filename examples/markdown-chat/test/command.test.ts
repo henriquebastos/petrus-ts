@@ -431,7 +431,10 @@ describe("runCommand", () => {
 			url,
 			events,
 			view,
-			labels: () => view().recording?.frames.map(({ label }) => label) ?? [],
+			labels: () =>
+				view().recording?.frames.map((frame) =>
+					frame.kind === "complete" ? `${frame.label}:${frame.variant}` : frame.label,
+				) ?? [],
 			texts: () => view().notes.map(({ text }) => text),
 		};
 	}
@@ -450,25 +453,18 @@ describe("runCommand", () => {
 		expect(view.status).toStrictEqual({ type: "following" });
 		expect(view.instance?.startsWith(`${statePath(file)}@`)).toBe(true);
 		expect(view.recording?.title).toBe("chat.md");
-		// A save can come at any time; the token of the cycle orders the rest. The index of a result varies with the saves.
-		const turn = display
-			.labels()
-			.filter((label) => !label.startsWith("save:"))
-			.map((label) => label.replace(/\/\d+$/, ""));
-		expect(turn.slice(0, 14)).toStrictEqual([
+		// A save can come at any time; the token of the cycle orders the rest.
+		const turn = display.labels().filter((label) => !label.startsWith("save:"));
+		expect(turn.slice(0, 10)).toStrictEqual([
 			"Initial marking",
 			"start",
 			"read",
-			"result:read",
 			"read:message",
 			"answer",
-			"result:answer",
 			"answer:answered",
 			"publish",
-			"result:publish",
 			"publish:published",
 			"read",
-			"result:read",
 			"read:nothing",
 		]);
 		expect(view.recording?.committedMarking).toStrictEqual({ idle: ["turn"] });
