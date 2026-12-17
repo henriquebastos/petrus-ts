@@ -35,6 +35,9 @@ test.each([
 						data={{
 							pulse,
 							firedId: "transition:b",
+							firedPhase: undefined,
+							firedVariant: undefined,
+							arcVariants: undefined,
 							route: [
 								{ x: 10, y: 20 },
 								{ x: 90, y: 20 },
@@ -68,7 +71,15 @@ test.each([
 						targetY={80}
 						sourcePosition={Position.Right}
 						targetPosition={Position.Left}
-						data={{ pulse: 0, firedId: null, route: [], inscriptionPoint: undefined }}
+						data={{
+							pulse: 0,
+							firedId: null,
+							firedPhase: undefined,
+							firedVariant: undefined,
+							arcVariants: undefined,
+							route: [],
+							inscriptionPoint: undefined,
+						}}
 					/>
 				</svg>
 			</ReactFlowProvider>,
@@ -103,7 +114,15 @@ test("a route with a repeated point or a single segment still gives a finite pat
 						targetY={0}
 						sourcePosition={Position.Right}
 						targetPosition={Position.Left}
-						data={{ pulse: 0, firedId: null, route, inscriptionPoint: undefined }}
+						data={{
+							pulse: 0,
+							firedId: null,
+							firedPhase: undefined,
+							firedVariant: undefined,
+							arcVariants: undefined,
+							route,
+							inscriptionPoint: undefined,
+						}}
 					/>
 				</svg>
 			</ReactFlowProvider>,
@@ -113,4 +132,87 @@ test("a route with a repeated point or a single segment still gives a finite pat
 		return path;
 	});
 	expect(paths).toStrictEqual(["M 0 0 L 0 0 Q 0 0 10 0 L 34 0", "M 4 0 L 4 0"]);
+});
+
+test.each([
+	{
+		name: "start animates only input arcs",
+		source: "transition:b",
+		target: "place:a",
+		firedPhase: "start" as const,
+		firedVariant: undefined,
+		arcVariants: ["ok"],
+		delays: [],
+	},
+	{
+		name: "complete skips input arcs",
+		source: "place:a",
+		target: "transition:b",
+		firedPhase: "complete" as const,
+		firedVariant: "ok",
+		arcVariants: undefined,
+		delays: [],
+	},
+	{
+		name: "complete animates matching grouped variant output at 0ms",
+		source: "transition:b",
+		target: "place:a",
+		firedPhase: "complete" as const,
+		firedVariant: "published",
+		arcVariants: ["published", "failed"],
+		delays: ["output 0ms", "output 36ms", "output 54ms"],
+	},
+	{
+		name: "complete skips non-matching variant output",
+		source: "transition:b",
+		target: "place:a",
+		firedPhase: "complete" as const,
+		firedVariant: "hold",
+		arcVariants: ["published", "failed"],
+		delays: [],
+	},
+	{
+		name: "complete without variant skips variant-restricted output",
+		source: "transition:b",
+		target: "place:a",
+		firedPhase: "complete" as const,
+		firedVariant: undefined,
+		arcVariants: ["published", "failed"],
+		delays: [],
+	},
+])("phased authored travel: $name", ({ source, target, firedPhase, firedVariant, arcVariants, delays }) => {
+	const { container } = render(
+		<ReactFlowProvider>
+			<svg>
+				<ReplayEdge
+					id="arc"
+					source={source}
+					target={target}
+					sourceX={0}
+					sourceY={0}
+					targetX={80}
+					targetY={0}
+					sourcePosition={Position.Right}
+					targetPosition={Position.Left}
+					data={{
+						pulse: 1,
+						firedId: "transition:b",
+						firedPhase,
+						firedVariant,
+						arcVariants,
+						route: [
+							{ x: 0, y: 0 },
+							{ x: 80, y: 0 },
+						],
+						inscriptionPoint: undefined,
+					}}
+				/>
+			</svg>
+		</ReactFlowProvider>,
+	);
+	expect(
+		[...container.querySelectorAll("circle")].map(
+			(dot) => `${String(dot.getAttribute("data-role"))} ${dot.style.animationDelay}`,
+		),
+	).toStrictEqual(delays);
 });

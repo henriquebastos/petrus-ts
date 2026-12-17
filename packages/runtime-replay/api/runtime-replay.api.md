@@ -4,6 +4,7 @@
 
 ```ts
 
+import type { HandlerVariants } from '@petrus/net-view-model';
 import type { LiveMessage } from '@petrus/net-view-model';
 import type { LogEntry } from '@petrus/runtime';
 import type { Marking } from '@petrus/petri-net';
@@ -23,6 +24,7 @@ export function followLog(options: FollowOptions): Follower;
 // @public
 export type FollowOptions = {
     readonly net: Net;
+    readonly handlerVariants?: HandlerVariants;
     readonly instance: string;
     readonly title: string;
     readonly source: string;

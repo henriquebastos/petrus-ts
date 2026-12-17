@@ -1,6 +1,6 @@
 import type { ReactElement, ReactNode } from "react";
 import { useState } from "react";
-import type { Recording, NetLayout, ViewFrame, ViewNote } from "@petrus/net-view-model";
+import type { NetLayout, Recording, ViewFrame, ViewNote, ViewOccurrencePhase } from "@petrus/net-view-model";
 import type { NodeActionContext, PendingOperation, ViewerActions } from "./actions.tsx";
 import { PendingOperationList, RailActionsBar } from "./actions.tsx";
 import type { ClockText } from "./clock-text.ts";
@@ -10,7 +10,7 @@ import { markingBefore, RunHistory } from "./history.tsx";
 import type { KeyAction } from "./keys.ts";
 import { useKeys } from "./keys.ts";
 import { NoteLog } from "./log.tsx";
-import type { Navigation, PlayTimer } from "./navigation.ts";
+import type { Navigation, PlayTimer, ProjectionNavigation } from "./navigation.ts";
 import { lastOf, useNavigation } from "./navigation.ts";
 import { NodeInspector } from "./node-inspector.tsx";
 import { StepInspector } from "./step-inspector.tsx";
@@ -234,13 +234,45 @@ function notesAndClock(
 	return { notes: notes ?? noNotes, clock: clock ?? tickText };
 }
 
+type FiredStep = {
+	readonly transition: string;
+	readonly phase: ViewOccurrencePhase | undefined;
+	readonly variant: string | undefined;
+};
+
 /**
- * The name of the transition of the last occurrence among the frames that a forward step brought, if any: the label of
- * an occurrence is that name.
+ * The transition and optional authored phase/variant of the last occurrence among the frames that a forward step
+ * brought, if any.
  */
-function firedSince(frames: readonly ViewFrame[], { pulse, since, cursor }: Navigation): string | null {
+function firedSince(frames: readonly ViewFrame[], { pulse, since, cursor }: Navigation): FiredStep | null {
 	if (pulse === 0) return null;
-	return frames.slice(since, cursor + 1).findLast(({ kind }) => kind === "occurrence")?.label ?? null;
+	const found = frames.slice(since, cursor + 1).findLast((item) => item.kind === "occurrence");
+	if (found === undefined) return null;
+	return { transition: found.label, phase: found.phase, variant: found.variant };
+}
+
+function firedProps(step: FiredStep | null): {
+	readonly fired: string | null;
+	readonly firedPhase: ViewOccurrencePhase | undefined;
+	readonly firedVariant: string | undefined;
+} {
+	return { fired: step?.transition ?? null, firedPhase: step?.phase, firedVariant: step?.variant };
+}
+
+function topologyKeyOf(recording: Recording): string {
+	return recording.nodes.map((node) => node.id).join("\0");
+}
+
+function liveJumpOf(
+	canFollow: boolean,
+	following: boolean,
+	last: number,
+	go: (index: number) => void,
+): (() => void) | undefined {
+	if (!canFollow || following) return undefined;
+	return () => {
+		go(last);
+	};
 }
 
 /**
@@ -266,6 +298,7 @@ export function Viewer({
 	actions,
 	railActions,
 	nodeActions,
+	projection,
 }: {
 	readonly recording: Recording;
 	readonly layout: NetLayout;
@@ -279,11 +312,13 @@ export function Viewer({
 	readonly actions?: ViewerActions | undefined;
 	readonly railActions?: ReactNode;
 	readonly nodeActions?: ((context: NodeActionContext) => ReactNode) | undefined;
+	/** Optional projection identity and canonical frame indexes so mode toggles preserve cursor without travel. */
+	readonly projection?: ProjectionNavigation | undefined;
 }): ReactElement {
 	const { frames } = recording;
 	// An offline feed is still that of a running net instance: its reader keeps following.
 	const canFollow = feed !== undefined;
-	const navigation = useNavigation(frames, canFollow, timer);
+	const navigation = useNavigation(frames, canFollow, timer, projection);
 	const { cursor, last, following, go } = navigation;
 	// The id of the selected node; the empty string while none is selected.
 	const [selected, setSelected] = useState("");
@@ -291,12 +326,7 @@ export function Viewer({
 	const [theme, nextTheme] = useTheme();
 	const frame = frames[cursor] ?? noFrame;
 	// The way back to the last frame of a live run is a jump to it: a reader who arrives there follows it.
-	const goLive =
-		canFollow && !following
-			? () => {
-					go(last);
-				}
-			: undefined;
+	const goLive = liveJumpOf(canFollow, following, last, go);
 	const keyMap = keyActions(navigation, canFollow, goLive);
 	useKeys((action) => keyMap[action]);
 	function select(id: string): void {
@@ -307,6 +337,7 @@ export function Viewer({
 		const found = recording.nodes.find((candidate) => candidate.id === target || candidate.name === target);
 		if (found !== undefined) select(found.id);
 	}
+	const firedStep = firedSince(frames, navigation);
 	return (
 		<main className="viewer">
 			<Header title={recording.title} chip={chipOf(feed, following, last - cursor)}>
@@ -316,11 +347,12 @@ export function Viewer({
 			<div className="workspace">
 				<section className="canvas" aria-label="Net canvas">
 					<NetCanvas
+						key={topologyKeyOf(recording)}
 						graph={recording}
 						layout={layout}
 						frame={frame}
 						pulse={navigation.pulse}
-						fired={firedSince(frames, navigation)}
+						{...firedProps(firedStep)}
 						selected={selected}
 						theme={theme}
 						onSelect={select}

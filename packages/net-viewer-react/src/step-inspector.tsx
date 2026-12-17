@@ -1,5 +1,5 @@
 import type { ReactElement } from "react";
-import type { ViewFrame, ViewMarking } from "@petrus/net-view-model";
+import type { ViewBusy, ViewFrame, ViewMarking } from "@petrus/net-view-model";
 import { markingChange } from "@petrus/net-view-model";
 import type { ClockText } from "./clock-text.ts";
 
@@ -161,6 +161,66 @@ function BindingSection({ binding }: { readonly binding: ViewFrame["binding"] })
 	);
 }
 
+function ResultSection({ frame }: { readonly frame: ViewFrame }): ReactElement | null {
+	if (frame.kind !== "occurrence" || frame.result === undefined) return null;
+	return (
+		<section className="step-section">
+			<h3>Result</h3>
+			<JsonValue value={frame.result} label="Frame result" />
+		</section>
+	);
+}
+
+function InFlightSection({
+	busy,
+	onSelectNamed,
+}: {
+	readonly busy: ViewBusy | undefined;
+	readonly onSelectNamed: SelectNamed;
+}): ReactElement | null {
+	const entries = busy === undefined ? [] : Object.entries(busy).filter(([, tokens]) => tokens.length > 0);
+	if (entries.length === 0) return null;
+	return (
+		<section className="step-section" aria-label="In-flight at this frame">
+			<h3>
+				In-flight at this frame{" "}
+				<span className="count">{entries.reduce((sum, [, list]) => sum + list.length, 0)}</span>
+			</h3>
+			{entries.map(([transition, tokens]) => (
+				<div key={transition} className="change-place">
+					<div className="change-row">
+						<SelectableName kind="transition" name={transition} onSelectNamed={onSelectNamed} />
+						<span className="change-delta">{tokens.length}</span>
+					</div>
+					{tokens.map((token, index) => (
+						<JsonValue key={index} value={token} />
+					))}
+				</div>
+			))}
+		</section>
+	);
+}
+
+function OccurrenceFacts({ frame }: { readonly frame: ViewFrame }): ReactElement | null {
+	if (frame.kind !== "occurrence") return null;
+	return (
+		<>
+			{frame.phase !== undefined && (
+				<>
+					<dt>Phase</dt>
+					<dd>{frame.phase}</dd>
+				</>
+			)}
+			{frame.variant !== undefined && (
+				<>
+					<dt>Variant</dt>
+					<dd>{frame.variant}</dd>
+				</>
+			)}
+		</>
+	);
+}
+
 function Facts({
 	frame,
 	clock,
@@ -184,6 +244,7 @@ function Facts({
 					<strong>{frame.label}</strong>
 				)}
 			</dd>
+			<OccurrenceFacts frame={frame} />
 			<dt>Time</dt>
 			<dd>{frame.at === null ? "not started" : clock(frame.at)}</dd>
 		</dl>
@@ -213,6 +274,8 @@ export function StepInspector({
 			</header>
 			<Facts frame={frame} clock={clock} onSelectNamed={onSelectNamed} />
 			<BindingSection binding={frame.binding} />
+			<ResultSection frame={frame} />
+			<InFlightSection busy={frame.busy} onSelectNamed={onSelectNamed} />
 			<MarkingChangeSection before={before} after={frame.marking} onSelectNamed={onSelectNamed} />
 			<EnabledSection enabled={frame.enabled} onSelectNamed={onSelectNamed} />
 		</section>

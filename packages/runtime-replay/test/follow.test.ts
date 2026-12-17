@@ -407,4 +407,24 @@ describe("followLog", () => {
 		expect(host.emitted).toStrictEqual([]);
 		expect(host.reported).toStrictEqual([]);
 	});
+
+	test("attaches declared handlerVariants to transition nodes in the recording snapshot", () => {
+		const follower = followLog({
+			net,
+			handlerVariants: { [work.id]: ["ok", "err"] },
+			instance: "i",
+			title: "Work",
+			source: "test",
+			read: () => Promise.resolve({ marking: {}, log: [] }),
+			subscribe: () => () => undefined,
+			emit: () => undefined,
+			report: () => undefined,
+		});
+		const snap = follower.snapshot();
+		expect(snap.type).toBe("recording");
+		if (snap.type === "recording") {
+			expect(snap.recording.nodes.find((node) => node.name === work.id)?.variants).toStrictEqual(["ok", "err"]);
+		}
+		follower.stop();
+	});
 });

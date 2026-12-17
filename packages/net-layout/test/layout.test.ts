@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import fc from "fast-check";
-import type { NetGraph, ViewArc } from "@petrus/net-view-model";
+import type { NetGraph, Point, ViewArc } from "@petrus/net-view-model";
 import { layoutNet } from "../src/index.ts";
 import { routeOf } from "../src/layout.ts";
 
@@ -266,4 +266,22 @@ test("an arc for which ELK gives no section is a bug of the layout, and the erro
 	const error = new Error('ELK gave no section for the arc "a7"');
 	expect(() => routeOf({ id: "a7", sources: ["p"], targets: ["t"] })).toThrow(error);
 	expect(() => routeOf({ id: "a7", sources: ["p"], targets: ["t"], sections: [] })).toThrow(error);
+});
+
+function separated(a: Point | undefined, b: Point | undefined): boolean {
+	if (a === undefined || b === undefined) return false;
+	return Math.abs(a.x - b.x) >= 50 || Math.abs(a.y - b.y) >= 22;
+}
+
+test("already placed non-empty inscriptions act as obstacles so nearby arc labels do not land on the same point", async () => {
+	const graph: NetGraph = {
+		nodes: [place("p"), transition("t"), place("q")],
+		arcs: [
+			{ id: "in", source: "p", target: "t", label: "x" },
+			{ id: "out1", source: "t", target: "q", label: "foo" },
+			{ id: "out2", source: "t", target: "q", label: "bar" },
+		],
+	};
+	const layout = await layoutNet(graph);
+	expect(separated(layout.inscriptionPoints.out1, layout.inscriptionPoints.out2)).toBe(true);
 });

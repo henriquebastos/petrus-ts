@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 import type { Edge, Node, NodeProps } from "@xyflow/react";
 import { Controls, Handle, Position, ReactFlow, useNodesState } from "@xyflow/react";
-import type { NetGraph, NetLayout, ViewArc, ViewFrame, ViewNode } from "@petrus/net-view-model";
+import type { NetGraph, NetLayout, ViewArc, ViewFrame, ViewNode, ViewOccurrencePhase } from "@petrus/net-view-model";
 import { viewTokens } from "@petrus/net-view-model";
 import type { PendingOperation, PendingOperationStatus } from "./actions.tsx";
 import { pendingSummaryFor } from "./actions.tsx";
@@ -24,6 +24,8 @@ type TransitionData = {
 	readonly detail: string;
 	/** The number of enabled bindings of the transition at the frame. */
 	readonly bindingCount: number;
+	/** The number of tokens currently executing inside this transition at the frame. */
+	readonly busyCount: number;
 	/** The frame at the cursor is an occurrence of this transition. */
 	readonly occurring: boolean;
 	/** The pulse of the forward step in which this transition fired, and 0 for every other transition. */
@@ -108,7 +110,22 @@ function PendingBadge({
 	);
 }
 
+function BusyBadge({ count }: { readonly count: number }): ReactElement | null {
+	if (count === 0) return null;
+	const label = `${String(count)} running`;
+	return (
+		<span className="busy-badge" title={`${label} at this frame`} aria-label={label}>
+			{count}
+		</span>
+	);
+}
+
+function busyTipLabel(data: NodeData): string | null {
+	return data.kind === "transition" && data.busyCount > 0 ? `${String(data.busyCount)} running at this frame` : null;
+}
+
 function NodeTip({ data }: { readonly data: NodeData }): ReactElement {
+	const busyLabel = busyTipLabel(data);
 	return (
 		<div className="node-tip" role="tooltip">
 			<span className="node-tip-kind">{data.kind}</span>
@@ -117,30 +134,47 @@ function NodeTip({ data }: { readonly data: NodeData }): ReactElement {
 				{data.kind === "place" ? "Colour set" : "Variables"}: {data.detail || "none"}
 			</span>
 			<span>{tipState(data)}</span>
+			{busyLabel !== null && <span>{busyLabel}</span>}
 			{data.pendingCount > 0 && <span>{pendingLabel(data.pendingCount, data.pendingStatus)}</span>}
 		</div>
 	);
 }
 
-/**
- * The state of a node as attributes, for `style.css` and for a host's checks. Every node has `data-active`,
- * `data-enabled` and `data-tokens`, so a place is never active or enabled, and a transition has 0 tokens.
- * Pending attributes appear only when at least one pending operation targets the node.
- */
-function stateAttributes(data: NodeData): {
+type NodeStateAttributes = {
 	readonly "data-active": boolean;
 	readonly "data-enabled": boolean;
 	readonly "data-tokens": number;
+	readonly "data-executing"?: boolean | undefined;
+	readonly "data-busy"?: number | undefined;
 	readonly "data-pending"?: number | undefined;
 	readonly "data-pending-status"?: PendingOperationStatus | undefined;
-} {
+};
+
+function transitionAttributes(
+	data: TransitionData,
+): Pick<NodeStateAttributes, "data-active" | "data-enabled" | "data-tokens" | "data-executing" | "data-busy"> {
+	return {
+		"data-active": data.occurring,
+		"data-enabled": data.bindingCount > 0,
+		"data-tokens": 0,
+		"data-executing": data.busyCount > 0,
+		...(data.busyCount > 0 ? { "data-busy": data.busyCount } : {}),
+	};
+}
+
+/**
+ * The state of a node as attributes, for `style.css` and for a host's checks. Every node has `data-active`,
+ * `data-enabled` and `data-tokens`, so a place is never active or enabled, and a transition has 0 tokens.
+ * Executing attributes reflect `frame.busy`, while pending attributes reflect live pending operations.
+ */
+function stateAttributes(data: NodeData): NodeStateAttributes {
 	const pending =
 		data.pendingCount > 0
 			? { "data-pending": data.pendingCount, "data-pending-status": data.pendingStatus ?? "pending" }
 			: {};
 	return data.kind === "place"
 		? { "data-active": false, "data-enabled": false, "data-tokens": data.tokenCount, ...pending }
-		: { "data-active": data.occurring, "data-enabled": data.bindingCount > 0, "data-tokens": 0, ...pending };
+		: { ...transitionAttributes(data), ...pending };
 }
 
 /** Displays supplied counts and enablement. The browser never evaluates the net. */
@@ -155,6 +189,7 @@ function PetriNode({ data, selected }: NodeProps<DisplayNode>): ReactElement {
 			) : (
 				<Bar key={data.firedPulse} fired={data.firedPulse > 0} />
 			)}
+			{data.kind === "transition" && <BusyBadge count={data.busyCount} />}
 			<PendingBadge count={data.pendingCount} status={data.pendingStatus} />
 			<div className="node-name">{data.name}</div>
 			<NodeTip data={data} />
@@ -203,11 +238,16 @@ function unmarked({ kind, name, detail }: ViewNode): NodeData {
 				name,
 				detail,
 				bindingCount: 0,
+				busyCount: 0,
 				occurring: false,
 				firedPulse: 0,
 				pendingCount: 0,
 				pendingStatus: undefined,
 			};
+}
+
+function busyCountOf(frame: ViewFrame, name: string): number {
+	return frame.busy === undefined ? 0 : viewTokens(frame.busy, name).length;
 }
 
 /**
@@ -235,6 +275,7 @@ function nodeState(
 	return {
 		...node,
 		bindingCount: frame.enabled.filter(({ transition }) => transition === node.name).length,
+		busyCount: busyCountOf(frame, node.name),
 		occurring: frame.kind === "occurrence" && node.name === frame.label,
 		firedPulse: node.name === firedName ? pulse : 0,
 		pendingCount: summary.count,
@@ -283,6 +324,8 @@ export function NetCanvas({
 	layout,
 	pulse,
 	fired: firedName,
+	firedPhase,
+	firedVariant,
 	selected,
 	theme,
 	onSelect,
@@ -295,6 +338,10 @@ export function NetCanvas({
 	readonly pulse: number;
 	/** The name of the transition whose arcs carry the travel and whose bar flashes. */
 	readonly fired: string | null;
+	/** Phase of the fired occurrence in an authored projection, when folded. */
+	readonly firedPhase?: ViewOccurrencePhase | undefined;
+	/** Handler variant of the fired occurrence in an authored projection, when applicable. */
+	readonly firedVariant?: string | undefined;
 	readonly selected: string;
 	readonly theme: ViewerTheme;
 	readonly onSelect: (id: string) => void;
@@ -335,11 +382,14 @@ export function NetCanvas({
 			data: {
 				pulse,
 				firedId,
+				firedPhase,
+				firedVariant,
+				arcVariants: arc.variants,
 				route: layout.routes[arc.id] ?? [],
 				inscriptionPoint: layout.inscriptionPoints[arc.id],
 			},
 			markerEnd: arrowheadOf[tone],
-			label: tone === "selected" ? arc.label : undefined,
+			label: arc.variants !== undefined || tone === "selected" ? arc.label : undefined,
 		};
 	});
 	return (

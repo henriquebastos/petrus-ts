@@ -1,3 +1,5 @@
+import type { Net } from "@petrus/petri-net";
+
 /**
  * A place or a transition. Two keys name it, and each field of this file says which it uses:
  * - `id` is unique in the graph (`projectNet` writes `place:<name>` and `transition:<name>`). Arcs, a layout and
@@ -12,6 +14,8 @@ export type ViewNode = {
 	readonly kind: "place" | "transition";
 	readonly name: string;
 	readonly detail: string;
+	/** Declared variant names in `.pnet` order when this transition is a handler. */
+	readonly variants?: readonly string[];
 };
 
 /**
@@ -23,6 +27,30 @@ export type ViewArc = {
 	readonly source: string;
 	readonly target: string;
 	readonly label: string;
+	/** Handler variant names routed along this outgoing arc when grouped by target place. */
+	readonly variants?: readonly string[];
+};
+
+/** One named outcome of a handler transition. Structurally compatible with `HandlerVariant` and `Variant`. */
+export type ViewHandlerVariant = {
+	readonly outputs: readonly { readonly place: { readonly id: string } }[];
+};
+
+/** A handler transition whose variants project onto grouped outgoing arcs. */
+export type ViewHandler = {
+	readonly id: string;
+	readonly variables: Readonly<Record<string, unknown>>;
+	readonly inputs: readonly {
+		readonly place: { readonly id: string };
+		readonly variables?: readonly string[];
+	}[];
+	readonly variants: Readonly<Record<string, ViewHandlerVariant>>;
+};
+
+/** Authored net topology: plain transitions in `net` plus declared handler transitions. */
+export type AuthoredNet = {
+	readonly net: Net;
+	readonly handlers: readonly ViewHandler[];
 };
 
 /** Topology without a renderer, layout, or executable expressions. */
@@ -50,6 +78,12 @@ export type NetLayout = {
  * Multiplicity and order remain intact.
  */
 export type ViewMarking = Readonly<Record<string, readonly unknown[]>>;
+
+/** Tokens currently executing inside each transition, keyed by transition name. */
+export type ViewBusy = Readonly<Record<string, readonly unknown[]>>;
+
+/** Execution phase of a folded two-phase transition occurrence in an authored projection. */
+export type ViewOccurrencePhase = "start" | "complete";
 
 /**
  * One frame: the marking after one entry of the log, or the initial marking. "The log" in this file is the
@@ -88,9 +122,17 @@ export type ViewFrame = (
 			readonly at: number;
 			/** The binding with which the transition occurred. */
 			readonly binding: Readonly<Record<string, unknown>>;
+			/** Phase of a folded two-phase transition occurrence in an authored projection. */
+			readonly phase?: ViewOccurrencePhase;
+			/** Handler variant chosen when completing a handler transition. */
+			readonly variant?: string;
+			/** Handler outcome payload unwrapped from the completion binding when non-null. */
+			readonly result?: unknown;
 	  }
 ) & {
 	readonly marking: ViewMarking;
+	/** Tokens currently in flight per transition, derived from runtime `:busy` places. */
+	readonly busy?: ViewBusy;
 	readonly enabled: readonly {
 		readonly transition: string;
 		readonly binding: Readonly<Record<string, unknown>>;

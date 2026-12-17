@@ -23,6 +23,7 @@ import type { DriverRegistry } from '@petrus/drivers';
 import type { Extension } from '@earendil-works/pi-durable';
 import type { Facet } from '@earendil-works/chord';
 import type { HandlerResult } from '@petrus/runtime';
+import type { HandlerVariants } from '@petrus/net-view-model';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { HostKind } from '@earendil-works/chord';
 import type { HumanDecision } from '@petrus/drivers';
@@ -590,6 +591,7 @@ export const listInstancesRpcArgsSchema: Schema<{
 // @public
 export type LiveFollowTarget = {
     readonly net: Net;
+    readonly handlerVariants?: HandlerVariants;
     readonly instance: string;
     readonly title: string;
     readonly source: string;

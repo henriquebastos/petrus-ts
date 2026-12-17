@@ -1,6 +1,6 @@
 import type { Marking, Net } from "@petrus/petri-net";
 import { tokenKey } from "@petrus/petri-net";
-import type { LiveMessage, Recording, ViewFrame, ViewMarking } from "@petrus/net-view-model";
+import type { HandlerVariants, LiveMessage, Recording, ViewFrame, ViewMarking } from "@petrus/net-view-model";
 import { projectNet } from "@petrus/net-view-model";
 import type { NetInstanceState } from "@petrus/runtime";
 import { replay, replayFrom } from "./replay.ts";
@@ -9,6 +9,8 @@ import { replay, replayFrom } from "./replay.ts";
 export type FollowOptions = {
 	/** The net that the instance runs. The replay looks up in it the transition of each occurrence of the log. */
 	readonly net: Net;
+	/** Declared handler variants in `.pnet` order, attached to transition nodes for authored projections. */
+	readonly handlerVariants?: HandlerVariants;
 	/** Names the net instance over restarts of its host, and differs between instances. */
 	readonly instance: string;
 	readonly title: string;
@@ -84,7 +86,7 @@ type CheckedReplay = {
  */
 export function followLog(options: FollowOptions): Follower {
 	const { net } = options;
-	const graph = projectNet(net);
+	const graph = projectNet(net, options.handlerVariants);
 	// Replaced only by a read that agreed. Until one has, it is the replay of an empty log, which no read checked.
 	let checked: CheckedReplay = { frames: replay(net, []), marking: {}, committed: {} };
 	let failed: string | null = null;

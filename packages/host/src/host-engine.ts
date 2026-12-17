@@ -881,6 +881,12 @@ function buildLiveManager(
 	});
 }
 
+function handlerVariantsOf(workflow: CompiledWorkflow): Readonly<Record<string, readonly string[]>> {
+	return Object.fromEntries(
+		workflow.lowered.handlers.map((handler) => [String(handler.id), Object.keys(handler.variants)]),
+	);
+}
+
 function resolveLiveTarget(
 	env: RuntimeEnvironment,
 	compiled: Map<WorkflowVersionId, CompiledWorkflow>,
@@ -898,6 +904,7 @@ function resolveLiveTarget(
 	const netInstance = workflow.runtime.instance(env.harness, record.instanceId);
 	return {
 		net: workflow.runtime.net,
+		handlerVariants: handlerVariantsOf(workflow),
 		instance: String(record.instanceId),
 		title: `${record.workflowId} (${record.versionId})`,
 		source: workflow.version.pnetSource,

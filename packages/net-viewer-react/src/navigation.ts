@@ -72,7 +72,19 @@ function settle(state: CursorState, last: number, canFollow: boolean): CursorSta
  * The cursor and the last frame of the render before, and what the move to them was: see `Navigation` for `pulse` and
  * `since`.
  */
-type Travel = { readonly cursor: number; readonly last: number; readonly pulse: number; readonly since: number };
+/** Identifies a view projection so switching projections remaps the cursor without flashing travel. */
+export type ProjectionNavigation = {
+	readonly mode: string;
+	readonly frameIndexes: readonly number[];
+};
+
+type Travel = {
+	readonly cursor: number;
+	readonly last: number;
+	readonly pulse: number;
+	readonly since: number;
+	readonly mode: string | undefined;
+};
 
 function isForwardStep(before: Travel, cursor: number, last: number): boolean {
 	if (cursor === before.cursor + 1) return true;
@@ -81,24 +93,46 @@ function isForwardStep(before: Travel, cursor: number, last: number): boolean {
 
 /**
  * A step to the next frame travels. So does growth under a reader at the last frame: a commit appends several
- * frames at once, and `since` is the first of them. Any other move is a jump and does not travel: its `pulse`
- * is 0, and the `since` written with it is read by nobody.
+ * frames at once, and `since` is the first of them. Any other move (or a projection switch) is a jump and does
+ * not travel: its `pulse` is 0, and the `since` written with it is read by nobody.
  */
-function nextTravel(before: Travel, cursor: number, last: number): Travel {
+function nextTravel(before: Travel, cursor: number, last: number, mode: string | undefined): Travel {
+	if (before.mode !== mode) return { cursor, last, pulse: 0, since: cursor, mode };
 	if (cursor === before.cursor) return { ...before, last };
 	const pulse = isForwardStep(before, cursor, last) ? before.pulse + 1 : 0;
-	return { cursor, last, pulse, since: before.cursor + 1 };
+	return { cursor, last, pulse, since: before.cursor + 1, mode };
 }
 
-function useTravel(cursor: number, last: number): Travel {
+function useTravel(cursor: number, last: number, mode: string | undefined): Travel {
 	// No step has happened yet: `pulse` is 0, so the first `since` is read by nobody.
-	const [travel, setTravel] = useState<Travel>({ cursor, last, pulse: 0, since: cursor });
-	if (travel.cursor === cursor && travel.last === last) return travel;
+	const [travel, setTravel] = useState<Travel>({ cursor, last, pulse: 0, since: cursor, mode });
+	if (travel.cursor === cursor && travel.last === last && travel.mode === mode) return travel;
 	// Derived state, set during render: React renders again at once with `next`, and that render returns above,
-	// because `next` holds this `cursor` and this `last`.
-	const next = nextTravel(travel, cursor, last);
+	// because `next` holds this `cursor`, `last` and `mode`.
+	const next = nextTravel(travel, cursor, last, mode);
 	setTravel(next);
 	return next;
+}
+
+function mapCursorIndex(cursor: number, fromIndexes: readonly number[], toIndexes: readonly number[]): number {
+	const canonical = fromIndexes[Math.min(Math.max(0, cursor), Math.max(0, fromIndexes.length - 1))] ?? cursor;
+	let best = 0;
+	for (let index = 0; index < toIndexes.length; index += 1) {
+		const candidate = toIndexes[index];
+		if (candidate !== undefined && candidate <= canonical) best = index;
+	}
+	return best;
+}
+
+function remapCursorState(
+	stored: CursorState,
+	last: number,
+	fromIndexes: readonly number[],
+	toIndexes: readonly number[],
+): CursorState {
+	if (stored.following) return { cursor: last, following: true, playing: false };
+	const mapped = mapCursorIndex(stored.cursor, fromIndexes, toIndexes);
+	return { cursor: Math.min(mapped, last), following: false, playing: false };
 }
 
 function usePlay(active: boolean, timer: PlayTimer, step: () => void): void {
@@ -112,18 +146,46 @@ function stepForward(state: CursorState): CursorState {
 	return { ...state, cursor: state.cursor + 1 };
 }
 
+function resolveNavigationState(
+	stored: CursorState,
+	last: number,
+	canFollow: boolean,
+	heldProjection: ProjectionNavigation | undefined,
+	projection: ProjectionNavigation | undefined,
+): CursorState {
+	if (projection !== undefined && heldProjection !== undefined && projection.mode !== heldProjection.mode) {
+		return remapCursorState(stored, last, heldProjection.frameIndexes, projection.frameIndexes);
+	}
+	return settle(stored, last, canFollow);
+}
+
+function useSettledCursor(
+	frames: readonly ViewFrame[],
+	last: number,
+	canFollow: boolean,
+	projection: ProjectionNavigation | undefined,
+): readonly [CursorState, (next: CursorState | ((current: CursorState) => CursorState)) => void] {
+	const [stored, setStored] = useState(() => start(frames, canFollow));
+	const [heldProjection, setHeldProjection] = useState(projection);
+	const settled = resolveNavigationState(stored, last, canFollow, heldProjection, projection);
+	if (projection !== heldProjection) setHeldProjection(projection);
+	if (settled !== stored) setStored(settled);
+	return [settled, setStored];
+}
+
 /**
  * The cursor over frames that may grow between renders. `canFollow` is true for the frames of a running net
  * instance: only their reader follows the last frame. The stored state of a recording may say `following` too,
  * after it reached the end; `canFollow` masks it.
  */
-export function useNavigation(frames: readonly ViewFrame[], canFollow: boolean, timer: PlayTimer): Navigation {
+export function useNavigation(
+	frames: readonly ViewFrame[],
+	canFollow: boolean,
+	timer: PlayTimer,
+	projection?: ProjectionNavigation,
+): Navigation {
 	const last = lastOf(frames);
-	const [stored, setStored] = useState(() => start(frames, canFollow));
-	const settled = settle(stored, last, canFollow);
-	// Set during render: React renders again at once with the settled state, and `settle` returns a settled
-	// state as it is, so that render sets nothing.
-	if (settled !== stored) setStored(settled);
+	const [settled, setStored] = useSettledCursor(frames, last, canFollow, projection);
 	const following = canFollow && settled.following;
 	// The settled cursor of a reader who follows is the last frame. That of another reader may be past it, after
 	// the frames became fewer.
@@ -137,7 +199,7 @@ export function useNavigation(frames: readonly ViewFrame[], canFollow: boolean, 
 		setStored({ cursor: Math.max(0, next), following: false, playing: false });
 	}, []);
 	usePlay(settled.playing && cursor < last, timer, step);
-	const { pulse, since } = useTravel(cursor, last);
+	const { pulse, since } = useTravel(cursor, last, projection?.mode);
 	return {
 		cursor,
 		last,

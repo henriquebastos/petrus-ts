@@ -470,8 +470,8 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 		const delta: LiveMessage = {
 			type: "frames",
 			from: 1,
-			committedMarking: {},
-			frames: [{ kind: "ingress", label: "in", at: 10, binding: {}, marking: {}, enabled: [] }],
+			committedMarking: { p: ["b", "a"] },
+			frames: [{ kind: "ingress", label: "in", at: 10, binding: {}, marking: { p: ["a", "b"] }, enabled: [] }],
 		};
 		const merged = advanceLiveBaseline(initial, delta);
 		expect(merged.type).toBe("recording");
@@ -479,6 +479,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 		expect(applied).not.toBe("resync");
 		if (applied !== "resync") {
 			expect(applied.recording?.frames).toHaveLength(2);
+			expect(applied.recording?.committedMarking).toStrictEqual({ p: ["b", "a"] });
 		}
 		expect(
 			advanceLiveBaseline(merged, {

@@ -119,6 +119,17 @@ function inscriptionBox(text: string, centre: Point, margin: number): Box {
 	};
 }
 
+function paintedInscriptionBox(text: string, centre: Point): Box {
+	const halfWidth = (text.length * inscription.character) / 2 + inscription.boxSide;
+	const halfHeight = inscription.lineHeight / 2 + inscription.boxAbove;
+	return {
+		left: centre.x - halfWidth,
+		top: centre.y - halfHeight,
+		right: centre.x + halfWidth,
+		bottom: centre.y + halfHeight,
+	};
+}
+
 /** True when the two boxes share some area. Two boxes that only share an edge do not overlap. */
 function overlap(a: Box, b: Box): boolean {
 	return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
@@ -133,8 +144,8 @@ function overlap(a: Box, b: Box): boolean {
  * distance the upper side before the lower. A vertical arc has no upper side: there the first side is the
  * right of an arc that runs down, and the left of one that runs up.
  *
- * When no distance is clear the result is the halfway point, where a node hides part of the text. Only nodes
- * are obstacles: two inscriptions may cover each other, as those of two arcs between the same pair of nodes.
+ * When no distance is clear the result is the halfway point, where an obstacle hides part of the text. Node
+ * shapes, node names and previously placed non-empty inscriptions all act as obstacles.
  */
 function inscriptionPoint(text: string, { at, along }: RoutePoint, obstacles: readonly Box[]): Point {
 	const clear = (centre: Point, margin: number): boolean =>
@@ -209,7 +220,7 @@ export function routeOf(edge: ElkExtendedEdge): Route {
 
 /**
  * The centre of the inscription of each arc, by the id of the arc: what `inscriptionPoint` gives for the halfway
- * point of its route, with the shape and the name of every node as obstacles.
+ * point of its route, with the shape and the name of every node and already placed inscriptions as obstacles.
  */
 function inscriptionPoints(
 	graph: NetGraph,
@@ -219,12 +230,14 @@ function inscriptionPoints(
 	const names = new Map(graph.nodes.map(({ id, name }) => [id, name]));
 	const obstacles = nodes.flatMap((node) => obstaclesOf(node, names.get(node.id) ?? ""));
 	const inscriptions = new Map(graph.arcs.map(({ id, label }) => [id, label]));
-	return Object.fromEntries(
-		Object.entries(routes).map(([id, route]) => [
-			id,
-			inscriptionPoint(inscriptions.get(id) ?? "", halfwayPoint(route), obstacles),
-		]),
-	);
+	const placed: (readonly [string, Point])[] = [];
+	for (const [id, route] of Object.entries(routes)) {
+		const text = inscriptions.get(id) ?? "";
+		const point = inscriptionPoint(text, halfwayPoint(route), obstacles);
+		placed.push([id, point]);
+		if (text.length > 0) obstacles.push(paintedInscriptionBox(text, point));
+	}
+	return Object.fromEntries(placed);
 }
 
 /**

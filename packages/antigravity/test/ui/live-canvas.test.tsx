@@ -221,3 +221,147 @@ test("a lost live feed says so, and Reconnect opens it again, also over a net it
 	fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
 	expect(host.feeds(feed)).toStrictEqual({ opened: 3, closed: 2 });
 });
+
+test("LiveCanvas defaults to Authored view (hiding 2PL nodes) and toggles Runtime instantaneously without reconnecting", async () => {
+	const host = liveHost();
+	show(host, {});
+	await openCanvas();
+	host.push(feed, {
+		type: "recording",
+		instance: "gate@1",
+		recording: {
+			format: "petrus-recording-1",
+			title: "human_gate",
+			source: "test",
+			nodes: [
+				{ id: "place:decision", kind: "place", name: "decision", detail: "Seq" },
+				{ id: "place:outbox", kind: "place", name: "outbox", detail: "Seq" },
+				{ id: "place:decided", kind: "place", name: "decided", detail: "Seq" },
+				{ id: "place:approve:busy", kind: "place", name: "approve:busy", detail: "approve binding" },
+				{ id: "place:approve:result", kind: "place", name: "approve:result", detail: "approve result" },
+				{
+					id: "transition:approve",
+					kind: "transition",
+					name: "approve",
+					detail: "d",
+					variants: ["publish", "hold"],
+				},
+				{ id: "transition:approve:publish", kind: "transition", name: "approve:publish", detail: "busy, result" },
+				{ id: "transition:approve:hold", kind: "transition", name: "approve:hold", detail: "busy, result" },
+			],
+			arcs: [
+				{ id: "approve:input:0", source: "place:decision", target: "transition:approve", label: "d" },
+				{ id: "approve:output:0", source: "transition:approve", target: "place:approve:busy", label: "expression" },
+				{
+					id: "approve:publish:input:0",
+					source: "place:approve:busy",
+					target: "transition:approve:publish",
+					label: "busy",
+				},
+				{
+					id: "approve:publish:input:1",
+					source: "place:approve:result",
+					target: "transition:approve:publish",
+					label: "result",
+				},
+				{
+					id: "approve:publish:output:0",
+					source: "transition:approve:publish",
+					target: "place:outbox",
+					label: "expression",
+				},
+				{
+					id: "approve:hold:input:0",
+					source: "place:approve:busy",
+					target: "transition:approve:hold",
+					label: "busy",
+				},
+				{
+					id: "approve:hold:input:1",
+					source: "place:approve:result",
+					target: "transition:approve:hold",
+					label: "result",
+				},
+				{
+					id: "approve:hold:output:0",
+					source: "transition:approve:hold",
+					target: "place:decided",
+					label: "expression",
+				},
+			],
+			frames: [
+				{
+					kind: "initial",
+					label: "Initial marking",
+					at: null,
+					binding: {},
+					marking: { decision: [1] },
+					enabled: [],
+				},
+				{
+					kind: "occurrence",
+					label: "approve",
+					at: 10,
+					binding: { d: 1 },
+					marking: { "approve:busy": [{ d: 1 }] },
+					enabled: [],
+				},
+			],
+			committedMarking: { "approve:busy": [{ d: 1 }] },
+		},
+	});
+	await screen.findByRole("heading", { name: "human_gate" });
+	expect(screen.getByRole("button", { name: "Authored" }).getAttribute("aria-pressed")).toBe("true");
+	expect(document.querySelector(".statusbar-note")?.textContent).toContain("4 nodes · 3 arcs");
+	expect(document.querySelector(".busy-badge")?.textContent).toBe("1");
+
+	// Incremental live append folds result:* ingress out of Authored frames
+	host.push(feed, {
+		type: "frames",
+		from: 2,
+		frames: [
+			{
+				kind: "ingress",
+				label: "result:op-1",
+				at: 20,
+				binding: {},
+				marking: {
+					"approve:busy": [{ d: 1 }],
+					"approve:result": [{ binding: { d: 1 }, variant: "hold", value: null }],
+				},
+				enabled: [],
+			},
+			{
+				kind: "occurrence",
+				label: "approve:hold",
+				at: 20,
+				binding: { busy: { d: 1 }, result: { binding: { d: 1 }, variant: "hold", value: null } },
+				marking: { decided: [1] },
+				enabled: [],
+			},
+		],
+		committedMarking: { decided: [1] },
+	});
+	expect(position()).toBe("2 / 2");
+
+	// Toggle to Runtime without reopening SSE, unmounting Viewer, or losing tab selection
+	fireEvent.click(screen.getByRole("tab", { name: "Node" }));
+	fireEvent.click(screen.getByRole("button", { name: "Runtime" }));
+	await waitFor(() => {
+		expect(document.querySelector(".statusbar-note")?.textContent).toContain("8 nodes · 8 arcs");
+	});
+	expect(screen.getByRole("tab", { name: "Node" }).getAttribute("aria-selected")).toBe("true");
+	expect(position()).toBe("3 / 3");
+	expect(document.querySelector(".travel-token")).toBeNull();
+	expect(host.feeds(feed)).toStrictEqual({ opened: 1, closed: 0 });
+
+	// Pause on Runtime f2 (folded result:op-1 ingress), then toggle Authored -> maps to Authored f1 (not live f2)
+	fireEvent.click(screen.getByRole("tab", { name: "Run history" }));
+	fireEvent.click(screen.getByRole("button", { name: /f2/i }));
+	expect(position()).toBe("2 / 3");
+	fireEvent.click(screen.getByRole("button", { name: "Authored" }));
+	expect(document.querySelector(".statusbar-note")?.textContent).toContain("4 nodes · 3 arcs");
+	expect(position()).toBe("1 / 2");
+	expect(document.querySelector(".chip")?.textContent).toBe("BEHIND 1");
+	expect(host.feeds(feed)).toStrictEqual({ opened: 1, closed: 0 });
+});

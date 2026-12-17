@@ -23,14 +23,15 @@ The position of an arc's inscription is the point halfway along its route, when 
 hide the text there. Otherwise, as on an arc shorter than its inscription, the position is beside the arc: at the
 nearest distance, in steps of 6 units up to 90, where the inscription is clear of every node, the upper side first.
 Beside a vertical arc the first side is the right of an arc that runs down and the left of one that runs up.
-When no distance is clear, the position is the halfway point. Inscriptions are not kept clear of each other.
+When no distance is clear, the position is the halfway point. Previously placed non-empty inscriptions also act as obstacles so nearby labels avoid overlapping.
 The inscription is taken as 12-unit monospace text, 7.2 units for each character.
 
 Tests: `test/layout.test.ts` "lays out arbitrary names, cycles, parallel arcs, and isolated nodes without changing topology",
 "the length of an arc inscription does not move a node, and a short inscription sits halfway along its arc",
 "an inscription longer than its arc sits beside the arc, clear of every node's shape and name",
-"an inscription that both sides of its arc have room for sits on the upper side" and
-"a chain of nodes with long names takes at most 150 units for each layer". For the route of every arc:
+"an inscription that both sides of its arc have room for sits on the upper side",
+"a chain of nodes with long names takes at most 150 units for each layer" and
+"already placed non-empty inscriptions act as obstacles so nearby arc labels do not land on the same point". For the route of every arc:
 "a place and a transition joined both ways get a route and an inscription point for each arc",
 "two parallel arcs between the same pair of nodes get a route and an inscription point each",
 "an arc between two nodes that share a layer without it moves its target a layer on and gets a route",

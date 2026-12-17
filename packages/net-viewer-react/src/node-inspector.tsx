@@ -159,14 +159,59 @@ function PlaceBody({
 	);
 }
 
-function TransitionBody({ nodeName, frame }: { readonly nodeName: string; readonly frame: ViewFrame }): ReactElement {
+function VariantsSection({ variants }: { readonly variants: readonly string[] | undefined }): ReactElement | null {
+	if (variants === undefined || variants.length === 0) return null;
 	return (
 		<>
+			<h3>
+				Variants <span className="count">{variants.length}</span>
+			</h3>
+			<div className="pills" aria-label="Declared variants">
+				{variants.map((variant) => (
+					<span key={variant} className="pill">
+						{variant}
+					</span>
+				))}
+			</div>
+		</>
+	);
+}
+
+function InFlightTokens({ tokens }: { readonly tokens: readonly unknown[] }): ReactElement | null {
+	if (tokens.length === 0) return null;
+	return (
+		<>
+			<h3>
+				In-flight <span className="count">{tokens.length}</span>
+			</h3>
+			<ol className="tokens" aria-label="In-flight bindings">
+				{tokens.map((token, index) => (
+					<li key={index}>
+						<pre>{JSON.stringify(token, null, 2)}</pre>
+					</li>
+				))}
+			</ol>
+		</>
+	);
+}
+
+function TransitionBody({
+	node,
+	frame,
+}: {
+	readonly node: Recording["nodes"][number];
+	readonly frame: ViewFrame;
+}): ReactElement {
+	const inFlight = frame.busy === undefined ? [] : viewTokens(frame.busy, node.name);
+	return (
+		<>
+			<VariantsSection variants={node.variants} />
+			<InFlightTokens tokens={inFlight} />
 			<h3>Enabled bindings</h3>
 			<p className="muted">Computed by Petrus TS at this frame. Enabled does not mean selected to fire.</p>
 			<pre className="json">
 				{JSON.stringify(
-					frame.enabled.filter(({ transition }) => transition === nodeName).map(({ binding }) => binding),
+					frame.enabled.filter(({ transition }) => transition === node.name).map(({ binding }) => binding),
 					null,
 					2,
 				)}
@@ -202,7 +247,7 @@ function NodeDetails({
 			{node.kind === "place" ? (
 				<PlaceBody node={node} frame={frame} onInject={actions?.onInject} />
 			) : (
-				<TransitionBody nodeName={node.name} frame={frame} />
+				<TransitionBody node={node} frame={frame} />
 			)}
 		</>
 	);

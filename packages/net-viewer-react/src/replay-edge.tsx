@@ -1,12 +1,18 @@
 import type { ReactElement } from "react";
 import type { Edge, EdgeProps } from "@xyflow/react";
 import { BaseEdge, getBezierPath } from "@xyflow/react";
-import type { Point } from "@petrus/net-view-model";
+import type { Point, ViewOccurrencePhase } from "@petrus/net-view-model";
 
 type ArcData = {
 	readonly pulse: number;
 	/** The id of the transition that fired in the last forward step, or null after a jump. */
 	readonly firedId: string | null;
+	/** Execution phase of the fired transition in an authored projection, when folded. */
+	readonly firedPhase: ViewOccurrencePhase | undefined;
+	/** Handler variant chosen when completing a handler transition, when applicable. */
+	readonly firedVariant: string | undefined;
+	/** Handler variants grouped onto this outgoing arc, when applicable. */
+	readonly arcVariants: readonly string[] | undefined;
 	/** The points of the layout's route, and none for an arc that the layout does not route. */
 	readonly route: readonly Point[];
 	/** The layout's inscription point of the arc, or `undefined` when the layout gives none. */
@@ -26,15 +32,33 @@ const cornerRadius = 10;
 /** The arrowhead stops short of the node, so it does not touch the shape. */
 const nodeGap = 6;
 
+function outputMatches(data: ArcData): boolean {
+	if (data.firedPhase === "start") return false;
+	if (data.firedPhase === "complete" && data.arcVariants !== undefined) {
+		return data.firedVariant !== undefined && data.arcVariants.includes(data.firedVariant);
+	}
+	return true;
+}
+
+function inputMatches(target: string, data: ArcData): boolean {
+	return target === data.firedId && data.firedPhase !== "complete";
+}
+
 /** What an arc is to the transition that fired, or null for an arc of another transition. */
-function roleOf(source: string, target: string, firedId: string | null): Role | null {
-	if (target === firedId) return "input";
-	return source === firedId ? "output" : null;
+function roleOf(source: string, target: string, data: ArcData): Role | null {
+	if (data.firedId === null) return null;
+	if (inputMatches(target, data)) return "input";
+	return source === data.firedId && outputMatches(data) ? "output" : null;
+}
+
+function startDelayOf(role: Role, firedPhase: ViewOccurrencePhase | undefined): number {
+	return role === "output" && firedPhase === "complete" ? 0 : phaseStart[role];
 }
 
 function Travel({ path, source, target, data }: EdgeProps<ReplayArc> & { readonly path: string }): ReactElement | null {
-	const role = roleOf(source, target, data.firedId);
+	const role = roleOf(source, target, data);
 	if (data.pulse === 0 || role === null) return null;
+	const baseDelay = startDelayOf(role, data.firedPhase);
 	return (
 		<>
 			{trailDelays.map((delay, index) => (
@@ -44,7 +68,7 @@ function Travel({ path, source, target, data }: EdgeProps<ReplayArc> & { readonl
 					data-role={role}
 					data-trail={index > 0 ? "true" : undefined}
 					r={index === 0 ? 5 : 3}
-					style={{ offsetPath: `path("${path}")`, animationDelay: `${String(phaseStart[role] + delay)}ms` }}
+					style={{ offsetPath: `path("${path}")`, animationDelay: `${String(baseDelay + delay)}ms` }}
 				/>
 			))}
 		</>

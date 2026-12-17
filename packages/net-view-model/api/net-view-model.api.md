@@ -11,7 +11,36 @@ import type { Net } from '@petrus/petri-net';
 export function applyLive(view: LiveView | null, update: LiveMessage): LiveView | "resync";
 
 // @public
+export type AuthoredFold = {
+    readonly frames: readonly ViewFrame[];
+    readonly counts: readonly number[];
+    readonly runtimeIndexes: readonly number[];
+    readonly lastRuntimeMarking: ViewMarking | undefined;
+};
+
+// @public
+export type AuthoredNet = {
+    readonly net: Net;
+    readonly handlers: readonly ViewHandler[];
+};
+
+// @public
+export type AuthoredProjector = {
+    readonly graph: NetGraph;
+    readonly initial: AuthoredFold;
+    readonly foldFrame: (state: AuthoredFold, frame: ViewFrame) => AuthoredFold;
+    readonly foldFrames: (state: AuthoredFold, frames: readonly ViewFrame[]) => AuthoredFold;
+    readonly filterMarking: (marking: ViewMarking) => ViewMarking;
+};
+
+// @public
+export function createAuthoredProjector(graph: NetGraph): AuthoredProjector;
+
+// @public
 export const emptyLiveView: LiveView;
+
+// @public
+export type HandlerVariants = Readonly<Record<string, readonly string[]>>;
 
 // @public
 export function initialFrame(net: Net, marking: Marking): ViewFrame;
@@ -84,7 +113,10 @@ export type Point = {
 };
 
 // @public
-export function projectNet(net: Net): NetGraph;
+export function projectAuthoredNet(authored: AuthoredNet): NetGraph;
+
+// @public
+export function projectNet(net: Net, handlerVariants?: HandlerVariants): NetGraph;
 
 // @public
 export function readLiveMessage(value: unknown): LiveMessage;
@@ -102,12 +134,28 @@ export type Recording = NetGraph & {
 };
 
 // @public
+export function remapAuthoredNotes(notes: readonly ViewNote[], counts: readonly number[]): readonly ViewNote[];
+
+// @public
+export function runtimeToAuthoredIndex(counts: readonly number[], runtimeIndex: number): number;
+
+// @public
+export function toAuthoredLiveView(view: LiveView): LiveView;
+
+// @public
+export function toAuthoredRecording(recording: Recording): Recording;
+
+// @public
 export type ViewArc = {
     readonly id: string;
     readonly source: string;
     readonly target: string;
     readonly label: string;
+    readonly variants?: readonly string[];
 };
+
+// @public
+export type ViewBusy = Readonly<Record<string, readonly unknown[]>>;
 
 // @public
 export type ViewFrame = ({
@@ -125,11 +173,37 @@ export type ViewFrame = ({
     readonly label: string;
     readonly at: number;
     readonly binding: Readonly<Record<string, unknown>>;
+    readonly phase?: ViewOccurrencePhase;
+    readonly variant?: string;
+    readonly result?: unknown;
 }) & {
     readonly marking: ViewMarking;
+    readonly busy?: ViewBusy;
     readonly enabled: readonly {
         readonly transition: string;
         readonly binding: Readonly<Record<string, unknown>>;
+    }[];
+};
+
+// @public
+export type ViewHandler = {
+    readonly id: string;
+    readonly variables: Readonly<Record<string, unknown>>;
+    readonly inputs: readonly {
+        readonly place: {
+            readonly id: string;
+        };
+        readonly variables?: readonly string[];
+    }[];
+    readonly variants: Readonly<Record<string, ViewHandlerVariant>>;
+};
+
+// @public
+export type ViewHandlerVariant = {
+    readonly outputs: readonly {
+        readonly place: {
+            readonly id: string;
+        };
     }[];
 };
 
@@ -142,6 +216,7 @@ export type ViewNode = {
     readonly kind: "place" | "transition";
     readonly name: string;
     readonly detail: string;
+    readonly variants?: readonly string[];
 };
 
 // @public
@@ -151,6 +226,9 @@ export type ViewNote = {
     readonly source: string;
     readonly text: string;
 };
+
+// @public
+export type ViewOccurrencePhase = "start" | "complete";
 
 // @public
 export function viewTokens(marking: ViewMarking, place: string): readonly unknown[];

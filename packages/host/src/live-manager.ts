@@ -1,4 +1,4 @@
-import type { LiveMessage } from "@petrus/net-view-model";
+import type { HandlerVariants, LiveMessage } from "@petrus/net-view-model";
 import type { Net } from "@petrus/petri-net";
 import type { NetInstanceState } from "@petrus/runtime";
 import type { Follower } from "@petrus/runtime-replay";
@@ -9,6 +9,8 @@ import { DEFAULT_LIVE_IDLE_MS } from "./seams.ts";
 /** Target metadata required to start an on-demand `followLog` session for one instance. */
 export type LiveFollowTarget = {
 	readonly net: Net;
+	/** Declared handler variants in `.pnet` order for authored canvas projections. */
+	readonly handlerVariants?: HandlerVariants;
 	readonly instance: string;
 	readonly title: string;
 	readonly source: string;

@@ -69,6 +69,14 @@ describe("On-demand followLog 30s idle teardown", () => {
 			});
 			expect(host.liveSessionCount()).toBe(1);
 			expect(seenA.length).toBeGreaterThanOrEqual(1);
+			const initialSnapshot = seenA[0];
+			expect(initialSnapshot?.type).toBe("recording");
+			if (initialSnapshot?.type === "recording") {
+				expect(initialSnapshot.recording.nodes.find((node) => node.name === "approve")?.variants).toStrictEqual([
+					"publish",
+					"hold",
+				]);
+			}
 
 			// Enqueue another token -> follower wakes and emits incremental frames.
 			await host.enqueue({

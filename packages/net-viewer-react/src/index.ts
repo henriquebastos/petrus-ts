@@ -12,5 +12,5 @@ export type {
 	ViewerActions,
 } from "./actions.tsx";
 export type { ClockText } from "./clock-text.ts";
-export type { PlayTimer } from "./navigation.ts";
+export type { PlayTimer, ProjectionNavigation } from "./navigation.ts";
 export type { ViewerTheme } from "./theme.tsx";

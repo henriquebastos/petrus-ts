@@ -352,9 +352,9 @@ code {
 .petri-node[data-pending-status="faulted"] .shape {
 	box-shadow: 0 0 0 2px var(--error);
 }
-.pending-badge {
+.pending-badge,
+.busy-badge {
 	position: absolute;
-	top: -7px;
 	right: -7px;
 	z-index: 2;
 	display: inline-flex;
@@ -365,12 +365,15 @@ code {
 	padding: 0 4px;
 	border: 1px solid var(--mantle);
 	border-radius: 9999px;
-	background: var(--behind);
 	color: var(--crust);
 	font:
 		700 11px / 1 var(--font-mono),
 		monospace;
 	pointer-events: none;
+}
+.pending-badge {
+	top: -7px;
+	background: var(--behind);
 }
 .pending-badge[data-status="running"] {
 	background: var(--selection);
@@ -380,6 +383,42 @@ code {
 }
 .pending-badge[data-status="faulted"] {
 	background: var(--error);
+}
+.transition[data-executing="true"] .shape {
+	background: var(--selection);
+	border-color: var(--selection);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--selection) 45%, transparent);
+}
+.busy-badge {
+	bottom: -4px;
+	background: var(--selection);
+}
+.card-phase {
+	color: var(--selection);
+	font:
+		600 11px var(--font-mono),
+		monospace;
+}
+.card-variant {
+	color: var(--enabled);
+}
+.view-mode-toggle {
+	display: inline-flex;
+	gap: 2px;
+	padding: 2px;
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	background: var(--crust);
+}
+.view-mode-toggle .header-button {
+	border: 0;
+	border-radius: 4px;
+	padding: 2px 8px;
+}
+.view-mode-toggle .header-button[aria-pressed="true"],
+.view-mode-toggle .header-button[aria-pressed="true"]:hover {
+	background: var(--selection);
+	color: var(--crust);
 }
 .node-name {
 	position: absolute;
