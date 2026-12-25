@@ -57,11 +57,11 @@ Requirements: Node 26.8.2 (`.node-version`), pnpm 11.5.2 (`npm install -g pnpm@1
 pnpm install
 pnpm check         # parallel static checks; Biome and ESLint scope to files changed against origin/main
 pnpm check:all     # parallel static checks across the whole repository
-pnpm ci            # full CI suite run locally and in .github/workflows/ci.yml
+pnpm verify        # full CI suite run locally and in .github/workflows/ci.yml
 pnpm test          # unit and property tests with coverage
 pnpm test:gates    # planted defects: each gate must still fail on its fixture
 pnpm periodic      # Stryker mutation testing, report in reports/mutation/
-pnpm scale         # time two classical nets at larger sizes (examples/classics/docs/scale.md); not in ci
+pnpm scale         # time two classical nets at larger sizes (examples/classics/docs/scale.md); not in verify
 pnpm format        # format code with Biome and fix Markdown with markdownlint
 ```
 
@@ -70,12 +70,12 @@ the tests, ESLint, dependency-cruiser with the entry-graph budgets in one pass, 
 markdownlint, and the docs check. Locally, Biome and ESLint check only files changed against `origin/main`;
 `pnpm check:all` (and `CI`) checks every file.
 
-`pnpm ci` (`scripts/ci.ts`) is the exact suite `.github/workflows/ci.yml` runs on pushes and pull requests to `main`:
-`check:all`, `vitest run --coverage`, `fallow audit` (config in `.fallowrc.json`) reusing that coverage file, and
-`test:gates` reusing the same coverage file. Fallow fails when a change brings a function in `packages/*/src`,
-`examples/*/src`, or `examples/*/viewer` to CRAP 10 or more, and when duplication exceeds 0.1% of the code. knip and
-dependency-cruiser cover dead code and architecture, so the audit skips those parts. There are no git hooks; run
-`pnpm check` while iterating and `pnpm ci` before pushing.
+`pnpm verify` (`scripts/verify.ts`) is the exact suite `.github/workflows/ci.yml` runs on pushes and pull requests
+to `main`: `check:all`, `vitest run --coverage`, `fallow audit` (config in `.fallowrc.json`) reusing that coverage
+file, and `test:gates` reusing the same coverage file. Fallow fails when a change brings a function in
+`packages/*/src`, `examples/*/src`, or `examples/*/viewer` to CRAP 10 or more, and when duplication exceeds 0.1% of
+the code. knip and dependency-cruiser cover dead code and architecture, so the audit skips those parts. There are no
+git hooks; run `pnpm check` while iterating and `pnpm verify` before pushing.
 
 `pnpm periodic` runs StrykerJS on the `src` of `packages/petri-net`, `packages/net-analysis`, `packages/net-text`,
 `packages/net-play`, `packages/net-check` and `packages/runtime`. It fails below a mutation score of 100: each surviving mutant needs a test, or a reasoned Stryker disable comment when it is equivalent.

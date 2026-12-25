@@ -6,11 +6,11 @@ orders run and the shop declines the payment of every third order. N is 2 or mor
 both forks, so nothing can eat. `SIZES` sets the sizes (default `100,300,1000`), and `WHICH` the nets:
 `philosophers`, `orders` or `both` (the default). For each net and size it prints one line: the total time in ms,
 the storage commits, ms per commit, the largest and the mean write in bytes, the length of the log, and the bytes of
-the final net-instance state. It measures time, which depends on the machine, so `pnpm ci` does not run it.
+the final net-instance state. It measures time, which depends on the machine, so `pnpm verify` does not run it.
 
 ## Count budgets
 
-`test/scale.test.ts` runs the same setup (`test/scale.ts`) at N = 20 and N = 40 in `pnpm ci`, and checks
+`test/scale.test.ts` runs the same setup (`test/scale.ts`) at N = 20 and N = 40 in `pnpm verify`, and checks
 counts only. Durable batches and stores its own records, so the number of commits and the size of a write depend
 on Durable. Thus the budgets bound only the growth from N to 2N, with a constant slack for Durable's records. They
 fail when a count grows faster than N between N = 20 and N = 40. They do not fail when a count grows by a constant

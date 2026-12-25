@@ -1,5 +1,5 @@
 /**
- * The full verification suite run by GitHub Actions (`.github/workflows/ci.yml`) and locally via `pnpm ci`:
+ * The full verification suite run by GitHub Actions (`.github/workflows/ci.yml`) and locally via `pnpm verify`:
  * 1. Full parallel static checks (`scripts/check.ts --all`)
  * 2. Full unit and property tests with coverage (`vitest run --coverage`)
  * 3. Fallow CRAP and duplication audit reusing the coverage file written in step 2
@@ -68,8 +68,8 @@ const started = performance.now();
 const failed = stages.some((stage) => !runStage(stage));
 const total = ((performance.now() - started) / 1000).toFixed(1);
 if (failed) {
-	console.error(`\nci failed (${total}s)`);
+	console.error(`\nverify failed (${total}s)`);
 	process.exitCode = 1;
 } else {
-	console.log(`\nci passed (${total}s)`);
+	console.log(`\nverify passed (${total}s)`);
 }

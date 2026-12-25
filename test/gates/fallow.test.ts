@@ -109,7 +109,7 @@ describe("Fallow audit gate for CRAP and duplication on changed code", () => {
 	});
 });
 
-/** Reuses fresh coverage from `pnpm ci` (`PETRUS_COVERAGE_FILE`), or measures it on a standalone run. */
+/** Reuses fresh coverage from `pnpm verify` (`PETRUS_COVERAGE_FILE`), or measures it on a standalone run. */
 async function withRepoCoverageFile<TResult>(run: (coverageFile: string) => Promise<TResult>): Promise<TResult> {
 	const provided = process.env.PETRUS_COVERAGE_FILE;
 	if (provided !== undefined) {

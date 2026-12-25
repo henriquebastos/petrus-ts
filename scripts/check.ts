@@ -2,7 +2,7 @@
  * Runs the repository's static quality checks in parallel, printing each step's elapsed time and buffered output
  * when it finishes. Locally, Biome and ESLint check only files changed against `origin/main` (including uncommitted
  * and untracked files); `--all` or `CI` runs them across the whole repository. Type-aware ESLint rules across
- * untouched callers of a changed signature are checked by `pnpm check:all` and `pnpm ci`.
+ * untouched callers of a changed signature are checked by `pnpm check:all` and `pnpm verify`.
  * Usage: node scripts/check.ts [--all]
  */
 import { spawn, spawnSync } from "node:child_process";

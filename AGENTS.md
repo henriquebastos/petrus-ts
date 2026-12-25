@@ -51,8 +51,8 @@ Read `README.md` first. Then read the doc for the topic you change, in full:
 
 ## Done means green
 
-- Run `pnpm check` while iterating and `pnpm ci` before you say a change is done. Report the result.
-- `.github/workflows/ci.yml` runs the same `pnpm ci` command on pushes and pull requests to `main` (full static checks,
+- Run `pnpm check` while iterating and `pnpm verify` before you say a change is done. Report the result.
+- `.github/workflows/ci.yml` runs the same `pnpm verify` command on pushes and pull requests to `main` (full static checks,
   tests with coverage, Fallow CRAP and duplication audit, and gate tests). There are no git hooks.
 - A behaviour change comes with a test that fails without it. Prefer a fast-check property when a rule holds for all inputs.
 - Run `pnpm format` to format. Do not format by hand.
@@ -69,7 +69,7 @@ Read `README.md` first. Then read the doc for the topic you change, in full:
   then a comment at the setting. Write a doc only for what spans many files.
 - A spec names the test that proves each invariant, as a path and the test title in quotes.
 - Docs name only files in this repository, and each Markdown file has at most 1,500 words.
-  `scripts/check-docs.ts` (run by `pnpm check` and `pnpm ci`) checks the paths, the cited test titles, the word limit and references to places outside the repository.
+  `scripts/check-docs.ts` (run by `pnpm check` and `pnpm verify`) checks the paths, the cited test titles, the word limit and references to places outside the repository.
 
 ## Rules that are easy to break
 

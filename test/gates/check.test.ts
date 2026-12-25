@@ -70,7 +70,7 @@ test("scripts/check.ts runs the agreed static gates and keeps knip ignored binar
 			{ open: true },
 		),
 	);
-	const scriptsText = ["scripts/check.ts", "scripts/check-entry-graphs.ts", "scripts/ci.ts"]
+	const scriptsText = ["scripts/check.ts", "scripts/check-entry-graphs.ts", "scripts/verify.ts"]
 		.map((file) => readFileSync(join(repoRoot, file), "utf8"))
 		.join("\n");
 	const binaryByPackage: Readonly<Record<string, string>> = {
