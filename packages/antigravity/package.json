@@ -18,7 +18,7 @@
 		"test": "vitest run --root ../.. packages/antigravity/test"
 	},
 	"dependencies": {
-		"@earendil-works/pi-schema": "1.10.0",
+		"@earendil-works/pi-schema": "1.11.0",
 		"@petrus/drivers": "workspace:*",
 		"@petrus/host": "workspace:*",
 		"@petrus/net-layout": "workspace:*",
@@ -31,9 +31,9 @@
 		"react-dom": "19.3.1"
 	},
 	"devDependencies": {
-		"@earendil-works/chord": "1.10.0",
-		"@earendil-works/pi-ai": "1.10.0",
-		"@earendil-works/pi-durable": "1.10.0",
+		"@earendil-works/chord": "1.11.0",
+		"@earendil-works/pi-ai": "1.11.0",
+		"@earendil-works/pi-durable": "1.11.0",
 		"@petrus/petri-net": "workspace:*",
 		"@testing-library/react": "16.3.3",
 		"@types/react": "19.3.0",
@@ -42,8 +42,8 @@
 		"vite": "8.3.5"
 	},
 	"peerDependencies": {
-		"@earendil-works/chord": "1.10.0",
-		"@earendil-works/pi-ai": "1.10.0",
-		"@earendil-works/pi-durable": "1.10.0"
+		"@earendil-works/chord": "1.11.0",
+		"@earendil-works/pi-ai": "1.11.0",
+		"@earendil-works/pi-durable": "1.11.0"
 	}
 }

@@ -6,7 +6,7 @@ pre-`resume` rehydration, a typed Chord v2 `Facet`, a loopback HTTP/SSE + local 
 edge ingress sensors (`fs.watch`, `webhook.http`, `git.local`), a built-in Pi Coding Agent adapter (`createPiAgentPort`),
 and the `petrus` CLI.
 
-The host installs `@earendil-works/chord`, `@earendil-works/pi-durable`, and `@earendil-works/pi-ai` at `1.10.0`, the
+The host installs `@earendil-works/chord`, `@earendil-works/pi-durable`, and `@earendil-works/pi-ai` at `1.11.0`, the
 peer dependencies of this package, so `@petrus/runtime`, `@petrus/drivers`, and `@petrus/host` share one copy of
 Durable.
 

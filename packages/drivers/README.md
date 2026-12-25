@@ -4,7 +4,7 @@ Extensible Pi Durable drivers for declarative `handler [...]` transitions on `@p
 user-defined drivers validate configuration with `@earendil-works/pi-schema`, compose alongside arbitrary TypeScript
 `execution(transition, task)` handlers, and store pending operations and large payloads in Pi Durable documents.
 
-The host installs `@earendil-works/pi-durable` and `@earendil-works/chord` at `1.10.0`, the peer dependencies of this
+The host installs `@earendil-works/pi-durable` and `@earendil-works/chord` at `1.11.0`, the peer dependencies of this
 package, so the host, `@petrus/runtime`, and `@petrus/drivers` share one copy of Durable.
 
 ```ts
