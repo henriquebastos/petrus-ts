@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -49,7 +49,7 @@ function committedPackages(): string {
 	return root;
 }
 
-describe("Fallow audit, the inspect gate for CRAP and duplication on changed code", () => {
+describe("Fallow audit gate for CRAP and duplication on changed code", () => {
 	test.concurrent("fails on an uncovered function with cyclomatic complexity 3 (CRAP 12), which the lint limit of 5 allows", async () => {
 		const root = committedPackages();
 		plant(root, {
@@ -57,7 +57,7 @@ describe("Fallow audit, the inspect gate for CRAP and duplication on changed cod
 			// The same function in the browser proof script must stay outside the measured-code gate.
 			"examples/classics/verify-viewer.ts": "fixtures/crap/retry-delay.ts",
 		});
-		await runTool("vitest", ["run", "--coverage"], root);
+		await runTool("vitest", ["run", "--coverage", "--no-cache"], root);
 		const run = await runTool("fallow", ["audit", "--format", "json", "--quiet"], root);
 		const report = parseJson(run.stdout, auditReport);
 		expect(run.exitCode).toBe(1);
@@ -110,34 +110,46 @@ describe("Fallow audit, the inspect gate for CRAP and duplication on changed cod
 });
 
 /** Reuses fresh coverage from `pnpm ci` (`PETRUS_COVERAGE_FILE`), or measures it on a standalone run. */
-async function repoCoverageFile(): Promise<string> {
+async function withRepoCoverageFile<TResult>(run: (coverageFile: string) => Promise<TResult>): Promise<TResult> {
 	const provided = process.env.PETRUS_COVERAGE_FILE;
-	if (provided !== undefined && existsSync(provided)) {
-		return provided;
+	if (provided !== undefined) {
+		if (!existsSync(provided) || !statSync(provided).isFile()) {
+			throw new Error(`PETRUS_COVERAGE_FILE does not point to an existing file: ${provided}`);
+		}
+		return run(provided);
 	}
 	const reports = mkdtempSync(join(tmpdir(), "petrus-coverage-"));
-	const coverage = await runTool("vitest", ["run", "--coverage", `--coverage.reportsDirectory=${reports}`], repoRoot);
-	expect(coverage.exitCode).toBe(0);
-	return join(reports, "coverage-final.json");
+	try {
+		const coverage = await runTool(
+			"vitest",
+			["run", "--coverage", "--no-cache", `--coverage.reportsDirectory=${reports}`],
+			repoRoot,
+		);
+		expect(coverage.exitCode).toBe(0);
+		return await run(join(reports, "coverage-final.json"));
+	} finally {
+		rmSync(reports, { recursive: true, force: true });
+	}
 }
 
-test.concurrent("the real code has no function at CRAP 10 or above and no clone group", async () => {
-	const coverageFile = await repoCoverageFile();
-	const health = await runTool(
-		"fallow",
-		["health", "--complexity", "--coverage", coverageFile, "--format", "json", "--quiet"],
-		repoRoot,
-	);
-	const dupes = await runTool("fallow", ["dupes", "--format", "json", "--quiet"], repoRoot);
-	expect({
-		exitCode: health.exitCode,
-		findings: parseJson(health.stdout, healthReport).findings,
-	}).toStrictEqual({
-		exitCode: 0,
-		findings: [],
-	});
-	expect({ exitCode: dupes.exitCode, groups: parseJson(dupes.stdout, dupesReport).clone_groups }).toStrictEqual({
-		exitCode: 0,
-		groups: [],
+test("the real code has no function at CRAP 10 or above and no clone group", async () => {
+	await withRepoCoverageFile(async (coverageFile) => {
+		const health = await runTool(
+			"fallow",
+			["health", "--complexity", "--coverage", coverageFile, "--format", "json", "--quiet"],
+			repoRoot,
+		);
+		const dupes = await runTool("fallow", ["dupes", "--format", "json", "--quiet"], repoRoot);
+		expect({
+			exitCode: health.exitCode,
+			findings: parseJson(health.stdout, healthReport).findings,
+		}).toStrictEqual({
+			exitCode: 0,
+			findings: [],
+		});
+		expect({ exitCode: dupes.exitCode, groups: parseJson(dupes.stdout, dupesReport).clone_groups }).toStrictEqual({
+			exitCode: 0,
+			groups: [],
+		});
 	});
 });

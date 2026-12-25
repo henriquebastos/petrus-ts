@@ -25,6 +25,13 @@ function bin(name: string): string {
 	return join(binDir, name);
 }
 
+function failureDetail(error: Error | undefined, signal: NodeJS.Signals | null, status: number | null): string {
+	if (error !== undefined) {
+		return error.message;
+	}
+	return signal !== null ? `signal ${signal}` : `exit ${String(status)}`;
+}
+
 function runStage(stage: Stage): boolean {
 	const started = performance.now();
 	console.log(`\n==> ${stage.name}`);
@@ -34,8 +41,9 @@ function runStage(stage: Stage): boolean {
 		env: { ...process.env, ...stage.env },
 	});
 	const seconds = ((performance.now() - started) / 1000).toFixed(1);
-	if (result.status !== 0) {
-		console.error(`==> ${stage.name} failed (${seconds}s, exit ${String(result.status ?? 1)})`);
+	if (result.error !== undefined || result.status !== 0) {
+		const detail = failureDetail(result.error, result.signal, result.status);
+		console.error(`==> ${stage.name} failed (${seconds}s, ${detail})`);
 		return false;
 	}
 	console.log(`==> ${stage.name} passed (${seconds}s)`);
@@ -45,7 +53,7 @@ function runStage(stage: Stage): boolean {
 mkdirSync(compileCache, { recursive: true });
 const nodeEnv = { NODE_COMPILE_CACHE: compileCache };
 const stages: readonly Stage[] = [
-	{ name: "check:all", command: process.execPath, args: ["scripts/check.ts", "--all"] },
+	{ name: "check:all", command: process.execPath, args: ["scripts/check.ts", "--all"], env: nodeEnv },
 	{ name: "test", command: bin("vitest"), args: ["run", "--coverage"], env: nodeEnv },
 	{ name: "fallow audit", command: bin("fallow"), args: ["audit"] },
 	{

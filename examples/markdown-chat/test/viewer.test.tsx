@@ -2,13 +2,18 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { LiveMessage } from "@petrus/net-view-model";
 import type { ReactElement } from "react";
-import { afterEach, beforeAll, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
 import type { LiveSource } from "../viewer/app.tsx";
 import { App } from "../viewer/app.tsx";
 import { framesOf, recordingOf, snapshotOf } from "./live-messages.ts";
 
+let originalScrollDescriptor: PropertyDescriptor | undefined;
+let originalResizeObserver: typeof globalThis.ResizeObserver;
+
 beforeAll(() => {
 	// jsdom has no layout. A browser checks the measured nodes, arcs and viewport controls.
+	originalScrollDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+	originalResizeObserver = globalThis.ResizeObserver;
 	Element.prototype.scrollIntoView = (): undefined => undefined;
 	globalThis.ResizeObserver = class {
 		observe(): undefined {
@@ -21,6 +26,14 @@ beforeAll(() => {
 			return undefined;
 		}
 	};
+});
+afterAll(() => {
+	if (originalScrollDescriptor !== undefined) {
+		Object.defineProperty(Element.prototype, "scrollIntoView", originalScrollDescriptor);
+	} else {
+		Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+	}
+	globalThis.ResizeObserver = originalResizeObserver;
 });
 afterEach(cleanup);
 

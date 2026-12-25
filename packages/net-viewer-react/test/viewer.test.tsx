@@ -1,14 +1,20 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
-import { afterEach, beforeAll, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
 import type { NetLayout, ViewNote } from "@petrus/net-view-model";
 import { Viewer } from "../src/index.ts";
 import { installLayoutFakes, layout, manualTimer, recordingOf } from "./fixture.ts";
 
 let scrolled: Element[] = [];
+let restoreLayout: (() => void) | undefined;
 beforeAll(() => {
-	scrolled = installLayoutFakes().scrolled;
+	const fakes = installLayoutFakes();
+	scrolled = fakes.scrolled;
+	restoreLayout = fakes.restore;
+});
+afterAll(() => {
+	restoreLayout?.();
 });
 afterEach(() => {
 	cleanup();

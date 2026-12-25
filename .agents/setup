@@ -36,9 +36,10 @@ pnpm install --frozen-lockfile
 echo "Dependencies ready in ${SECONDS}s"
 
 # `pnpm periodic` takes about 50 minutes on a 2-CPU orb without Stryker's incremental file, and under a minute with a
-# current one. Setup runs again on top of the last snapshot after each commit to main, and the snapshot keeps reports/, so setup keeps that file current for the next orb. A cold run stops after the time
-# budget; Stryker saves the results so far on SIGINT, and the next setup continues from them. The marker names the
-# commit of the last complete run, so commits that change no mutation input skip Stryker (scripts/mutation-inputs.ts).
+# current one. Setup runs again on top of the last snapshot after each commit to main, and the snapshot keeps
+# reports/, so setup keeps that file current for the next orb. A cold run stops after the time budget; Stryker saves
+# the results so far on SIGINT, and the next setup continues from them. The marker names the commit of the last
+# complete run, so commits that change no mutation input skip Stryker (scripts/mutation-inputs.ts).
 echo "Warming Stryker's incremental file"
 SECONDS=0
 marker=reports/mutation/stryker-incremental.commit

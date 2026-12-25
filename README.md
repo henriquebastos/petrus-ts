@@ -72,10 +72,10 @@ markdownlint, and the docs check. Locally, Biome and ESLint check only files cha
 
 `pnpm ci` (`scripts/ci.ts`) is the exact suite `.github/workflows/ci.yml` runs on pushes and pull requests to `main`:
 `check:all`, `vitest run --coverage`, `fallow audit` (config in `.fallowrc.json`) reusing that coverage file, and
-`test:gates` reusing the same coverage file. Fallow fails when a change brings a function in `packages/*/src` to CRAP
-10 or more, and when duplication exceeds 0.1% of the code. knip and dependency-cruiser cover dead code and
-architecture, so the audit skips those parts. There are no git hooks; run `pnpm check` while iterating and `pnpm ci`
-before pushing.
+`test:gates` reusing the same coverage file. Fallow fails when a change brings a function in `packages/*/src`,
+`examples/*/src`, or `examples/*/viewer` to CRAP 10 or more, and when duplication exceeds 0.1% of the code. knip and
+dependency-cruiser cover dead code and architecture, so the audit skips those parts. There are no git hooks; run
+`pnpm check` while iterating and `pnpm ci` before pushing.
 
 `pnpm periodic` runs StrykerJS on the `src` of `packages/petri-net`, `packages/net-analysis`, `packages/net-text`,
 `packages/net-play`, `packages/net-check` and `packages/runtime`. It fails below a mutation score of 100: each surviving mutant needs a test, or a reasoned Stryker disable comment when it is equivalent.

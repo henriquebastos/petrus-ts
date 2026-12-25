@@ -2,7 +2,7 @@
  * Compares the public API of each consumed package with its committed report in `packages/<name>/api/`.
  * The packages export `src/index.ts` and emit nothing, so `tsc` first writes declarations to a temp folder
  * and API Extractor reads them. `--update` rewrites the reports after an intended API change.
- * `--package <name>` checks only the named package(s).
+ * `--package <name>` (or `--package=<name>`) checks only the named package(s).
  * Run from the repository root (the gate test runs it from a sandbox copy).
  */
 import { spawnSync } from "node:child_process";
@@ -26,24 +26,67 @@ const reportedPackages = [
 	"host",
 	"antigravity",
 ];
-const update = process.argv.includes("--update");
+
+type CliOptions = { readonly update: boolean; readonly packages: readonly string[] };
+type CheckOutcome = "ok" | "tsc-failed" | "api-failed";
+
 const root = process.cwd();
 const tsc = join(import.meta.dirname, "..", "node_modules", ".bin", "tsc");
-const declarations = mkdtempSync(join(tmpdir(), "petrus-api-"));
 
-function selectedPackages(argv: readonly string[]): readonly string[] {
-	const chosen = argv.flatMap((arg, index) => (arg === "--package" ? [argv[index + 1] ?? ""] : []));
-	if (chosen.length === 0) {
-		return reportedPackages;
+function packageFlagValue(argv: readonly string[], index: number): string {
+	const value = argv[index + 1];
+	if (value === undefined || value.startsWith("-")) {
+		throw new Error("--package requires a package name");
 	}
-	const unknown = chosen.filter((name) => !reportedPackages.includes(name));
+	return value;
+}
+
+function packageEqualsValue(arg: string): string {
+	const value = arg.slice("--package=".length);
+	if (value === "") {
+		throw new Error("--package requires a package name");
+	}
+	return value;
+}
+
+function parseFlag(
+	argv: readonly string[],
+	index: number,
+	update: boolean,
+	chosen: string[],
+): { readonly update: boolean; readonly step: number } {
+	const arg = argv[index] ?? "";
+	if (arg === "--update") {
+		return { update: true, step: 1 };
+	}
+	if (arg === "--package") {
+		chosen.push(packageFlagValue(argv, index));
+		return { update, step: 2 };
+	}
+	if (arg.startsWith("--package=")) {
+		chosen.push(packageEqualsValue(arg));
+		return { update, step: 1 };
+	}
+	throw new Error(`Unknown option: ${arg}`);
+}
+
+function parseOptions(argv: readonly string[]): CliOptions {
+	let update = false;
+	const chosen: string[] = [];
+	for (let index = 0; index < argv.length; ) {
+		const parsed = parseFlag(argv, index, update, chosen);
+		update = parsed.update;
+		index += parsed.step;
+	}
+	const unique = [...new Set(chosen)];
+	const unknown = unique.filter((name) => !reportedPackages.includes(name));
 	if (unknown.length > 0) {
 		throw new Error(`Unknown package(s) for --package: ${unknown.join(", ")}`);
 	}
-	return chosen;
+	return { update, packages: unique.length === 0 ? reportedPackages : unique };
 }
 
-function checkPackage(name: string): boolean {
+function checkPackage(name: string, declarations: string, update: boolean): CheckOutcome {
 	const packageFolder = join(root, "packages", name);
 	const outDir = join(declarations, name);
 	const tsconfig = join(packageFolder, "tsconfig.json");
@@ -56,8 +99,8 @@ function checkPackage(name: string): boolean {
 		["-p", tsconfig, "--noEmit", "false", "--declaration", "--emitDeclarationOnly", "--outDir", outDir],
 		{ stdio: "inherit" },
 	);
-	if (emit.status !== 0) {
-		return false;
+	if (emit.error !== undefined || emit.status !== 0) {
+		return "tsc-failed";
 	}
 	const config = ExtractorConfig.prepare({
 		configObject: {
@@ -80,14 +123,33 @@ function checkPackage(name: string): boolean {
 		configObjectFullPath: undefined,
 		packageJsonFullPath: join(packageFolder, "package.json"),
 	});
-	return Extractor.invoke(config, { localBuild: update }).succeeded;
+	return Extractor.invoke(config, { localBuild: update }).succeeded ? "ok" : "api-failed";
 }
 
-const failed = selectedPackages(process.argv.slice(2)).filter((name) => !checkPackage(name));
-rmSync(declarations, { recursive: true, force: true });
-if (failed.length > 0) {
-	console.error(
-		`API check failed for: ${failed.join(", ")}. If the API change is intended, run: pnpm lint:api --update`,
-	);
-	process.exitCode = 1;
+function reportFailures(outcomes: readonly { readonly name: string; readonly outcome: CheckOutcome }[]): void {
+	const tscFailed = outcomes.filter((entry) => entry.outcome === "tsc-failed").map((entry) => entry.name);
+	const apiFailed = outcomes.filter((entry) => entry.outcome === "api-failed").map((entry) => entry.name);
+	if (tscFailed.length > 0) {
+		console.error(`Declaration emit failed for: ${tscFailed.join(", ")}.`);
+	}
+	if (apiFailed.length > 0) {
+		console.error(
+			`API check failed for: ${apiFailed.join(", ")}. If the API change is intended, run: pnpm lint:api --update`,
+		);
+	}
+	if (tscFailed.length > 0 || apiFailed.length > 0) {
+		process.exitCode = 1;
+	}
+}
+
+const options = parseOptions(process.argv.slice(2));
+const declarations = mkdtempSync(join(tmpdir(), "petrus-api-"));
+try {
+	const outcomes = options.packages.map((name) => ({
+		name,
+		outcome: checkPackage(name, declarations, options.update),
+	}));
+	reportFailures(outcomes);
+} finally {
+	rmSync(declarations, { recursive: true, force: true });
 }

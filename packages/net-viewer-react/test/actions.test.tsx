@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeAll, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
 import type {
 	DecisionSubmission,
 	NodeActionContext,
@@ -12,8 +12,12 @@ import type {
 import { NodeInspector, Viewer } from "../src/index.ts";
 import { installLayoutFakes, layout, manualTimer, recordingOf } from "./fixture.ts";
 
+let restoreLayout: (() => void) | undefined;
 beforeAll(() => {
-	installLayoutFakes();
+	restoreLayout = installLayoutFakes().restore;
+});
+afterAll(() => {
+	restoreLayout?.();
 });
 afterEach(() => {
 	cleanup();

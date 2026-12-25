@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import type { NetLayout, Recording } from "@petrus/net-view-model";
 import { Viewer } from "../src/index.ts";
 import { installLayoutFakes } from "./fixture.ts";
 
+let restoreLayout: (() => void) | undefined;
 beforeAll(() => {
-	installLayoutFakes();
+	restoreLayout = installLayoutFakes().restore;
+});
+afterAll(() => {
+	restoreLayout?.();
 });
 
 const idleTimer = (): (() => void) => () => undefined;

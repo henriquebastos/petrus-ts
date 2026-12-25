@@ -109,8 +109,10 @@ export function manualTimer(): {
 }
 
 /** jsdom has no layout: React Flow needs a ResizeObserver, and the rail scrolls its current card into view. */
-export function installLayoutFakes(): { readonly scrolled: Element[] } {
+export function installLayoutFakes(): { readonly scrolled: Element[]; readonly restore: () => void } {
 	const scrolled: Element[] = [];
+	const originalResizeObserver = globalThis.ResizeObserver;
+	const originalScrollDescriptor = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
 	globalThis.ResizeObserver = class {
 		observe(): undefined {
 			return undefined;
@@ -126,5 +128,13 @@ export function installLayoutFakes(): { readonly scrolled: Element[] } {
 		scrolled.push(this);
 		return undefined;
 	};
-	return { scrolled };
+	const restore = (): void => {
+		globalThis.ResizeObserver = originalResizeObserver;
+		if (originalScrollDescriptor !== undefined) {
+			Object.defineProperty(Element.prototype, "scrollIntoView", originalScrollDescriptor);
+		} else {
+			Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+		}
+	};
+	return { scrolled, restore };
 }

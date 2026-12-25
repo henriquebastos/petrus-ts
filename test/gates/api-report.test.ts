@@ -10,18 +10,18 @@ test.concurrent("the committed API reports match the real package roots", async 
 	expect(run.exitCode).toBe(0);
 });
 
-test.concurrent("a new runtime export fails the API check until the report is updated", async () => {
+test.concurrent("a new runtime export fails the default API check (all packages) until the report is updated", async () => {
 	const root = sandbox({ "tsconfig.base.json": "tsconfig.base.json", packages: "packages" });
 	appendFileSync(
 		join(root, "packages/runtime/src/index.ts"),
 		readFileSync(join(repoRoot, "fixtures/api/runtime-index-tail.ts")),
 	);
-	const changed = await runScript(script, ["--package", "runtime"], root);
+	const changed = await runScript(script, [], root);
 	expect(changed.exitCode).toBe(1);
 	expect(changed.stderr).toContain("You have changed the API signature for this project");
 	expect(changed.stderr).toContain("API check failed for: runtime.");
 
-	const updated = await runScript(script, ["--package", "runtime", "--update"], root);
+	const updated = await runScript(script, ["--package=runtime", "--update"], root);
 	expect(updated.exitCode).toBe(0);
 	expect(readFileSync(join(root, "packages/runtime/api/runtime.api.md"), "utf8")).toContain("export const stepLimit");
 	expect((await runScript(script, ["--package", "runtime"], root)).exitCode).toBe(0);
@@ -97,4 +97,13 @@ test.concurrent("an exported name without a JSDoc line fails the API check, even
 	const run = await runScript(script, ["--package", "petri-net", "--update"], root);
 	expect(run.exitCode).toBe(1);
 	expect(run.stdout + run.stderr).toContain('(ae-undocumented) Missing documentation for "retryLimit".');
+});
+
+test.concurrent("unknown or incomplete CLI options fail fast", async () => {
+	const unknown = await runScript(script, ["--bogus"], repoRoot);
+	expect(unknown.exitCode).toBe(1);
+	expect(unknown.stderr).toContain("Unknown option: --bogus");
+	const missing = await runScript(script, ["--package"], repoRoot);
+	expect(missing.exitCode).toBe(1);
+	expect(missing.stderr).toContain("--package requires a package name");
 });

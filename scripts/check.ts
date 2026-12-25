@@ -1,11 +1,13 @@
 /**
  * Runs the repository's static quality checks in parallel, printing each step's elapsed time and buffered output
  * when it finishes. Locally, Biome and ESLint check only files changed against `origin/main` (including uncommitted
- * and untracked files); `--all` or `CI` runs them across the whole repository.
+ * and untracked files); `--all` or `CI` runs them across the whole repository. Type-aware ESLint rules across
+ * untouched callers of a changed signature are checked by `pnpm check:all` and `pnpm ci`.
  * Usage: node scripts/check.ts [--all]
  */
 import { spawn, spawnSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync } from "node:fs";
+import { availableParallelism } from "node:os";
 import { join } from "node:path";
 
 const root = process.cwd();
@@ -14,42 +16,69 @@ const cacheDir = join(root, "node_modules", ".cache", "check");
 const maxChanged = 500;
 const maxEslintChanged = 200;
 
-const tsconfigs = [
-	"packages/petri-net/tsconfig.json",
-	"packages/net-analysis/tsconfig.json",
-	"packages/net-text/tsconfig.json",
-	"packages/net-play/tsconfig.json",
-	"packages/net-check/tsconfig.json",
-	"packages/runtime/tsconfig.json",
-	"packages/drivers/tsconfig.json",
-	"packages/net-view-model/tsconfig.json",
-	"packages/net-layout/tsconfig.json",
-	"packages/runtime-replay/tsconfig.json",
-	"packages/net-viewer-react/tsconfig.json",
-	"packages/host/tsconfig.json",
-	"packages/antigravity/tsconfig.json",
-	"examples/comment-replies/tsconfig.json",
-	"examples/classics/tsconfig.json",
-	"examples/pr-review/tsconfig.json",
-	"examples/markdown-chat/tsconfig.json",
-	"examples/pr-readiness/tsconfig.json",
-	"tsconfig.json",
-] as const;
-
-const eslintConfigTrigger = /^(eslint\.config\.js|tsconfig[^/]*\.json|package\.json|pnpm-lock\.yaml)$/;
+const biomeConfigTrigger = /^(biome\.json|\.gitignore)$/;
+const eslintConfigTrigger = /(?:^|\/)(?:eslint\.config\.js|tsconfig[^/]*\.json|package\.json|pnpm-lock\.yaml)$/;
 const eslintTarget = /\.(ts|tsx|js|cjs|mjs)$/;
-const eslintIgnored =
-	/^(fixtures\/|coverage\/|reports\/|\.stryker-tmp\/|(?:packages|examples)\/[^/]+\/(?:viewer\/)?dist\/)/;
 
 type Step = { readonly name: string; readonly command: string; readonly args: readonly string[] };
 type StepResult = { readonly name: string; readonly code: number; readonly seconds: number; readonly output: string };
+
+/** Discovers every workspace `tsconfig.json` under `packages/` and `examples/`, plus the root `tsconfig.json`. */
+export function discoverTsconfigs(repoRoot: string): readonly string[] {
+	const workspaces = ["packages", "examples"].flatMap((folder) => {
+		const dir = join(repoRoot, folder);
+		if (!existsSync(dir)) {
+			return [];
+		}
+		return readdirSync(dir, { withFileTypes: true })
+			.filter((entry) => entry.isDirectory())
+			.map((entry) => `${folder}/${entry.name}/tsconfig.json`)
+			.filter((path) => existsSync(join(repoRoot, path)))
+			.sort();
+	});
+	return [...workspaces, "tsconfig.json"];
+}
+
+function needsFullBiome(changed: readonly string[] | undefined): boolean {
+	return changed === undefined || changed.some((path) => biomeConfigTrigger.test(path));
+}
+
+/** Arguments for Biome format checking, or `undefined` when nothing changed. */
+export function biomeArgs(changed: readonly string[] | undefined): readonly string[] | undefined {
+	if (needsFullBiome(changed)) {
+		return ["format", "."];
+	}
+	if (changed === undefined || changed.length === 0) {
+		return undefined;
+	}
+	return ["format", "--no-errors-on-unmatched", "--files-ignore-unknown=true", "--", ...changed];
+}
+
+function needsFullEslint(changed: readonly string[] | undefined): boolean {
+	return changed === undefined || changed.some((path) => eslintConfigTrigger.test(path));
+}
+
+/** Arguments for ESLint, or `undefined` when no lintable file changed. */
+export function eslintArgs(changed: readonly string[] | undefined): readonly string[] | undefined {
+	if (needsFullEslint(changed)) {
+		return ["."];
+	}
+	const targets = (changed ?? []).filter((path) => eslintTarget.test(path));
+	if (targets.length === 0) {
+		return undefined;
+	}
+	if (targets.length > maxEslintChanged) {
+		return ["."];
+	}
+	return ["--no-warn-ignored", "--no-error-on-unmatched-pattern", "--", ...targets];
+}
 
 function bin(name: string): string {
 	return join(binDir, name);
 }
 
 function gitLines(args: readonly string[]): readonly string[] | undefined {
-	const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+	const result = spawnSync("git", ["-c", "core.quotepath=false", ...args], { cwd: root, encoding: "utf8" });
 	return result.status === 0 ? result.stdout.split("\n").filter((line) => line !== "") : undefined;
 }
 
@@ -72,36 +101,19 @@ function changedFiles(): readonly string[] | undefined {
 	return files !== undefined && files.length <= maxChanged ? files : undefined;
 }
 
-function biomeSteps(changed: readonly string[] | undefined): readonly Step[] {
-	if (changed === undefined) {
-		return [{ name: "biome", command: bin("biome"), args: ["format", "."] }];
+function optionalStep(name: string, command: string, args: readonly string[] | undefined): Promise<StepResult> {
+	if (args === undefined) {
+		return Promise.resolve({ name, code: 0, seconds: 0, output: "skipped (0 changed files)" });
 	}
-	if (changed.length === 0) {
-		return [];
-	}
-	return [
-		{
-			name: "biome",
-			command: bin("biome"),
-			args: ["format", "--no-errors-on-unmatched", "--files-ignore-unknown=true", ...changed],
-		},
-	];
+	return runCommand({ name, command, args });
 }
 
-function needsFullEslint(changed: readonly string[] | undefined): boolean {
-	return changed === undefined || changed.some((path) => eslintConfigTrigger.test(path));
-}
-
-function eslintSteps(changed: readonly string[] | undefined): readonly Step[] {
-	if (needsFullEslint(changed)) {
-		return [{ name: "eslint", command: bin("eslint"), args: ["."] }];
+function closeReason(code: number | null, signal: NodeJS.Signals | null, output: string): string {
+	if (code !== null) {
+		return output;
 	}
-	const targets = (changed ?? []).filter((path) => eslintTarget.test(path) && !eslintIgnored.test(path));
-	if (targets.length === 0) {
-		return [];
-	}
-	const args = targets.length > maxEslintChanged ? ["."] : targets;
-	return [{ name: "eslint", command: bin("eslint"), args }];
+	const detail = `terminated by ${signal ?? "unknown signal"}`;
+	return output === "" ? detail : `${output}\n${detail}`;
 }
 
 function runCommand(step: Step): Promise<StepResult> {
@@ -111,12 +123,16 @@ function runCommand(step: Step): Promise<StepResult> {
 		const chunks: Buffer[] = [];
 		child.stdout.on("data", (chunk: Buffer) => chunks.push(chunk));
 		child.stderr.on("data", (chunk: Buffer) => chunks.push(chunk));
-		child.on("close", (code) => {
+		child.on("error", (error) => {
+			resolve({ name: step.name, code: 1, seconds: (performance.now() - started) / 1000, output: error.message });
+		});
+		child.on("close", (code, signal) => {
+			const text = Buffer.concat(chunks).toString("utf8").trimEnd();
 			resolve({
 				name: step.name,
 				code: code ?? 1,
 				seconds: (performance.now() - started) / 1000,
-				output: Buffer.concat(chunks).toString("utf8").trimEnd(),
+				output: closeReason(code, signal, text),
 			});
 		});
 	});
@@ -126,17 +142,38 @@ function buildInfoFile(config: string): string {
 	return join(cacheDir, `${config.replaceAll("/", "_")}.tsbuildinfo`);
 }
 
+async function runPool<TItem, TResult>(
+	items: readonly TItem[],
+	limit: number,
+	worker: (item: TItem) => Promise<TResult>,
+): Promise<readonly TResult[]> {
+	const results = Array.from<TResult>({ length: items.length });
+	let next = 0;
+	const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+		while (next < items.length) {
+			const current = next;
+			next += 1;
+			const item = items[current];
+			if (item !== undefined) {
+				results[current] = await worker(item);
+			}
+		}
+	});
+	await Promise.all(runners);
+	return results;
+}
+
 async function runTypecheck(): Promise<StepResult> {
 	mkdirSync(cacheDir, { recursive: true });
 	const started = performance.now();
-	const runs = await Promise.all(
-		tsconfigs.map((config) =>
-			runCommand({
-				name: config,
-				command: bin("tsc"),
-				args: ["-p", config, "--incremental", "--tsBuildInfoFile", buildInfoFile(config)],
-			}),
-		),
+	const tsconfigs = discoverTsconfigs(root);
+	const limit = Math.max(2, Math.min(8, availableParallelism()));
+	const runs = await runPool(tsconfigs, limit, (config) =>
+		runCommand({
+			name: config,
+			command: bin("tsc"),
+			args: ["-p", config, "--incremental", "--tsBuildInfoFile", buildInfoFile(config)],
+		}),
 	);
 	const failed = runs.filter((run) => run.code !== 0);
 	const output = failed.map((run) => `[${run.name}]\n${run.output}`).join("\n");
@@ -154,11 +191,15 @@ function printResult(result: StepResult): void {
 	console.log(`-- ${result.name} (${result.seconds.toFixed(1)}s)${status}${body}`);
 }
 
-const fullScope = Boolean(process.env.CI) || process.argv.includes("--all");
-const changed = fullScope ? undefined : changedFiles();
-const steps: readonly Step[] = [
-	...biomeSteps(changed),
-	...eslintSteps(changed),
+function parseArgs(argv: readonly string[]): { readonly all: boolean } {
+	const unknown = argv.filter((arg) => arg !== "--all");
+	if (unknown.length > 0) {
+		throw new Error(`Unknown option(s): ${unknown.join(", ")}`);
+	}
+	return { all: argv.includes("--all") };
+}
+
+const fixedSteps: readonly Step[] = [
 	{ name: "deps", command: process.execPath, args: ["scripts/check-entry-graphs.ts", "--with-rules"] },
 	{ name: "api", command: process.execPath, args: ["scripts/check-api.ts"] },
 	{ name: "knip", command: bin("knip"), args: [] },
@@ -166,18 +207,37 @@ const steps: readonly Step[] = [
 	{ name: "docs", command: process.execPath, args: ["scripts/check-docs.ts"] },
 ];
 
-const started = performance.now();
-const tasks = [runTypecheck(), ...steps.map(runCommand)].map(async (task) => {
-	const result = await task;
-	printResult(result);
-	return result;
-});
-const results = await Promise.all(tasks);
-const failed = results.filter((result) => result.code !== 0);
-const total = ((performance.now() - started) / 1000).toFixed(1);
-if (failed.length > 0) {
-	console.error(`check failed (${total}s): ${failed.map((result) => result.name).join(", ")}`);
-	process.exitCode = 1;
-} else {
-	console.log(`check passed (${total}s)`);
+/** The static check names executed by `scripts/check.ts`. */
+export const staticCheckNames: readonly string[] = [
+	"typecheck",
+	"biome",
+	"eslint",
+	...fixedSteps.map((step) => step.name),
+];
+
+if (import.meta.main) {
+	const { all } = parseArgs(process.argv.slice(2));
+	const fullScope = Boolean(process.env.CI) || all;
+	const changed = fullScope ? undefined : changedFiles();
+
+	const started = performance.now();
+	const tasks = [
+		runTypecheck(),
+		optionalStep("biome", bin("biome"), biomeArgs(changed)),
+		optionalStep("eslint", bin("eslint"), eslintArgs(changed)),
+		...fixedSteps.map(runCommand),
+	].map(async (task) => {
+		const result = await task;
+		printResult(result);
+		return result;
+	});
+	const results = await Promise.all(tasks);
+	const failed = results.filter((result) => result.code !== 0);
+	const total = ((performance.now() - started) / 1000).toFixed(1);
+	if (failed.length > 0) {
+		console.error(`check failed (${total}s): ${failed.map((result) => result.name).join(", ")}`);
+		process.exitCode = 1;
+	} else {
+		console.log(`check passed (${total}s)`);
+	}
 }

@@ -30,7 +30,7 @@ describe("gates that skip fixtures/, run on a sandbox copy of the real config", 
 			"packages/x/src/branch.ts": "fixtures/coverage/branch.ts",
 			"packages/x/test/branch.test.ts": "fixtures/coverage/branch.test.ts",
 		});
-		const run = await runTool("vitest", ["run", "--coverage"], root);
+		const run = await runTool("vitest", ["run", "--coverage", "--no-cache"], root);
 		expect(run.exitCode).toBe(1);
 		const failed = [
 			...(run.stdout + run.stderr).matchAll(

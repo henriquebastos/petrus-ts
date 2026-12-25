@@ -1,40 +1,5 @@
 import { availableParallelism } from "node:os";
-import { relative } from "node:path";
 import { defineConfig } from "vitest/config";
-import type { TestSpecification } from "vitest/node";
-import { BaseSequencer } from "vitest/node";
-
-type RankedSpec = { readonly spec: TestSpecification; readonly duration: number | undefined; readonly size: number };
-
-function compareRanked(left: RankedSpec, right: RankedSpec): number {
-	if (left.duration !== undefined && right.duration !== undefined) {
-		return right.duration - left.duration;
-	}
-	if (left.duration !== right.duration) {
-		return left.duration === undefined ? -1 : 1;
-	}
-	return right.size - left.size;
-}
-
-/**
- * Schedules the longest test files first using Vitest's cached file durations (unknown/new files first, larger files
- * first), so slow integration files do not tail the run.
- */
-class LongestFirst extends BaseSequencer {
-	override sort(files: TestSpecification[]): Promise<TestSpecification[]> {
-		const { cache, config } = this.ctx;
-		const ranked = files.map((spec): RankedSpec => {
-			const key = `${spec.project.name}:${relative(config.root, spec.moduleId)}`;
-			return {
-				spec,
-				duration: cache.getFileTestResults(key)?.duration,
-				size: cache.getFileStats(key)?.size ?? 0,
-			};
-		});
-		ranked.sort(compareRanked);
-		return Promise.resolve(ranked.map(({ spec }) => spec));
-	}
-}
 
 export default defineConfig({
 	test: {
@@ -42,9 +7,6 @@ export default defineConfig({
 		// Tests inject typed fakes and never use `vi.mock`, so sharing workers avoids per-file module reload overhead.
 		isolate: false,
 		maxWorkers: Math.max(2, Math.round(availableParallelism() * 0.75)),
-		testTimeout: 120_000,
-		hookTimeout: 120_000,
-		sequence: { sequencer: LongestFirst },
 		restoreMocks: true,
 		clearMocks: true,
 		coverage: {

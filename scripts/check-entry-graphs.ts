@@ -3,15 +3,17 @@
  * workspace files its value-import graph may reach and which targets it must never reach, so one stray
  * re-export that drags a storage adapter into `petri-net` fails here. `import type` and `export type` edges are
  * erased before Node runs the code, so they do not count. dependency-cruiser resolves the imports; this
- * script only walks its JSON graph. Run from the repository root (the gate test runs it from a sandbox copy).
+ * script only walks its JSON graph. With `--with-rules`, it also enforces dependency-cruiser's own error
+ * rules over `packages` and `examples` in the same pass.
+ * Run from the repository root (the gate tests run it from sandbox copies).
  */
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { arr, bool, obj, opt, str } from "@earendil-works/pi-schema";
 import { parseJson } from "./json.ts";
 
 type Budget = { readonly maxFiles: number; readonly forbid: readonly RegExp[] };
+type CliOptions = { readonly withRules: boolean; readonly config: string; readonly budgets: boolean };
 
 /** Any npm package but cel-js, the pure expression language of net-text. */
 const notCel = /^node_modules\/(?!\.pnpm\/@marcbachmann\+cel-js@[^/]+\/node_modules\/@marcbachmann\/cel-js\/)/;
@@ -110,48 +112,110 @@ const cruiseOutput = obj(
 				{ open: true },
 			),
 		),
-		summary: opt(obj({ violations: arr(cruiseViolation) }, { open: true })),
+		summary: obj({ violations: arr(cruiseViolation) }, { open: true }),
 	},
 	{ open: true },
 );
 
 type Graph = ReadonlyMap<string, readonly string[]>;
+type Violation = {
+	readonly from: string;
+	readonly to: string;
+	readonly rule: { readonly name: string; readonly severity: string };
+};
 type CruiseResult = { readonly graph: Graph; readonly ruleViolations: readonly string[] };
 
 const erasedEdge = new Set(["type-only", "pre-compilation-only"]);
 
-function formatRuleViolations(
-	includeRules: boolean,
-	summary:
-		| {
-				readonly violations: readonly {
-					readonly from: string;
-					readonly to: string;
-					readonly rule: { readonly name: string; readonly severity: string };
-				}[];
-		  }
-		| undefined,
-): readonly string[] {
+function requireArgValue(argv: readonly string[], index: number, flag: string): string {
+	const value = argv[index + 1];
+	if (value === undefined || value.startsWith("-")) {
+		throw new Error(`${flag} requires a value`);
+	}
+	return value;
+}
+
+function parseConfigFlag(
+	argv: readonly string[],
+	index: number,
+	current: CliOptions,
+): { readonly next: CliOptions; readonly step: number } | undefined {
+	const arg = argv[index] ?? "";
+	if (arg === "--config") {
+		return { next: { ...current, config: requireArgValue(argv, index, "--config") }, step: 2 };
+	}
+	if (arg.startsWith("--config=")) {
+		const config = arg.slice("--config=".length);
+		if (config === "") {
+			throw new Error("--config requires a value");
+		}
+		return { next: { ...current, config }, step: 1 };
+	}
+	return undefined;
+}
+
+function parseFlag(
+	argv: readonly string[],
+	index: number,
+	current: CliOptions,
+): { readonly next: CliOptions; readonly step: number } {
+	const arg = argv[index] ?? "";
+	if (arg === "--with-rules") {
+		return { next: { ...current, withRules: true }, step: 1 };
+	}
+	if (arg === "--rules-only") {
+		return { next: { ...current, withRules: true, budgets: false }, step: 1 };
+	}
+	const configFlag = parseConfigFlag(argv, index, current);
+	if (configFlag !== undefined) {
+		return configFlag;
+	}
+	throw new Error(`Unknown option: ${arg}`);
+}
+
+function parseOptions(argv: readonly string[]): CliOptions {
+	let options: CliOptions = { withRules: false, config: ".dependency-cruiser.cjs", budgets: true };
+	for (let index = 0; index < argv.length; ) {
+		const { next, step } = parseFlag(argv, index, options);
+		options = next;
+		index += step;
+	}
+	if (options.config === "") {
+		throw new Error("--config requires a value");
+	}
+	return options;
+}
+
+function formatRuleViolations(includeRules: boolean, list: readonly Violation[]): readonly string[] {
 	if (!includeRules) {
 		return [];
 	}
-	return (summary?.violations ?? []).map((v) => `${v.rule.severity} ${v.rule.name}: ${v.from} -> ${v.to}`);
+	return list
+		.filter((v) => v.rule.severity === "error")
+		.map((v) => `${v.rule.severity} ${v.rule.name}: ${v.from} -> ${v.to}`);
 }
 
-function cruiseTargets(includeRules: boolean): readonly string[] {
-	return includeRules && existsSync("examples") ? ["packages", "examples"] : ["packages"];
+function describeSpawnFailure(
+	error: Error | undefined,
+	signal: NodeJS.Signals | null,
+	status: number | null,
+	stderr: string,
+): string {
+	const cause = error !== undefined ? error.message : signal !== null ? `signal ${signal}` : `exit ${String(status)}`;
+	const detail = stderr.trim();
+	return detail === "" ? `depcruise failed (${cause})` : `depcruise failed (${cause}):\n${detail}`;
 }
 
-function cruise(includeRules: boolean): CruiseResult {
+function cruise(options: CliOptions): CruiseResult {
 	const depcruise = join(import.meta.dirname, "..", "node_modules", ".bin", "depcruise");
-	const run = spawnSync(
-		depcruise,
-		[...cruiseTargets(includeRules), "--config", ".dependency-cruiser.cjs", "--output-type", "json"],
-		{
-			encoding: "utf8",
-			maxBuffer: 32 * 1024 * 1024,
-		},
-	);
+	const targets = options.withRules ? ["packages", "examples"] : ["packages"];
+	const run = spawnSync(depcruise, [...targets, "--config", options.config, "--output-type", "json"], {
+		encoding: "utf8",
+		maxBuffer: 32 * 1024 * 1024,
+	});
+	if (run.error !== undefined || run.status !== 0) {
+		throw new Error(describeSpawnFailure(run.error, run.signal, run.status, run.stderr));
+	}
 	const { modules, summary } = parseJson(run.stdout, cruiseOutput);
 	const graph = new Map(
 		modules.map((module) => [
@@ -161,7 +225,7 @@ function cruise(includeRules: boolean): CruiseResult {
 				.map(resolvedTarget),
 		]),
 	);
-	return { graph, ruleViolations: formatRuleViolations(includeRules, summary) };
+	return { graph, ruleViolations: formatRuleViolations(options.withRules, summary.violations) };
 }
 
 function resolvedTarget(dependency: {
@@ -211,9 +275,11 @@ function forbiddenTargets(entry: string, reached: readonly string[], forbid: rea
 	});
 }
 
-const withRules = process.argv.includes("--with-rules");
-const { graph, ruleViolations } = cruise(withRules);
-const budgetFailures = Object.entries(budgets).flatMap(([entry, budget]) => violations(graph, entry, budget));
+const options = parseOptions(process.argv.slice(2));
+const { graph, ruleViolations } = cruise(options);
+const budgetFailures = options.budgets
+	? Object.entries(budgets).flatMap(([entry, budget]) => violations(graph, entry, budget))
+	: [];
 const failures = [...ruleViolations, ...budgetFailures];
 for (const failure of failures) {
 	console.error(failure);
