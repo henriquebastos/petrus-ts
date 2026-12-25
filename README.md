@@ -50,7 +50,7 @@ An example imports packages only through their root, and no package imports an e
 
 ## Commands
 
-Requirements: Node 26.8.2 (`.node-version`), pnpm 11.5.2 (`npm install -g pnpm@11.5.2`) and git.
+Requirements: Node 26.15.1 (`.node-version`), pnpm 11.5.2 (`npm install -g pnpm@11.5.2`) and git.
 `pnpm install` needs the npm registry: it fetches the `@earendil-works/*` 1.11.0 packages.
 
 ```sh
