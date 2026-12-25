@@ -19,9 +19,20 @@ export function runScript(script: string, args: readonly string[], cwd: string):
 	return runFile(process.execPath, [join(repoRoot, script), ...args], cwd);
 }
 
+/** Env for a child process; strips repo-scoped git and Fallow base variables when running in a sandbox. */
+function childEnv(cwd: string): NodeJS.ProcessEnv {
+	if (cwd === repoRoot) {
+		return process.env;
+	}
+	const filtered = Object.entries(process.env).filter(
+		([key]) => key !== "FALLOW_AUDIT_BASE" && !key.startsWith("GIT_"),
+	);
+	return Object.fromEntries(filtered);
+}
+
 function runFile(file: string, args: readonly string[], cwd: string): Promise<ToolRun> {
 	return new Promise((resolve) => {
-		execFile(file, args, { cwd, maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
+		execFile(file, args, { cwd, env: childEnv(cwd), maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
 			const exitCode = error === null ? 0 : typeof error.code === "number" ? error.code : 1;
 			resolve({ exitCode, stdout, stderr });
 		});
