@@ -1,6 +1,6 @@
 // node scripts/mutation-inputs.ts <base sha> <head sha>
 // Prints "skip" when the commits from <base> to <head> change nothing that `pnpm periodic` reads, and "run" otherwise.
-// The pre-push hook runs periodic unless it reads "skip", so an error, which prints nothing, still runs it.
+// Callers (such as `.agents/setup`) skip `pnpm periodic` only when this prints "skip", so an error still runs it.
 import { execFileSync } from "node:child_process";
 
 // Stryker mutates packages/petri-net and packages/runtime, and runs only package tests (vitest.mutation.config.ts),

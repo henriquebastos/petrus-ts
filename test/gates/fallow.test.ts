@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
@@ -50,7 +50,7 @@ function committedPackages(): string {
 }
 
 describe("Fallow audit, the inspect gate for CRAP and duplication on changed code", () => {
-	test("fails on an uncovered function with cyclomatic complexity 3 (CRAP 12), which the lint limit of 5 allows", async () => {
+	test.concurrent("fails on an uncovered function with cyclomatic complexity 3 (CRAP 12), which the lint limit of 5 allows", async () => {
 		const root = committedPackages();
 		plant(root, {
 			"packages/petri-net/src/retry-delay.ts": "fixtures/crap/retry-delay.ts",
@@ -85,7 +85,7 @@ describe("Fallow audit, the inspect gate for CRAP and duplication on changed cod
 		]);
 	});
 
-	test("reports a 30-line block copied between two packages as one clone group, and fails", async () => {
+	test.concurrent("reports a 30-line block copied between two packages as one clone group, and fails", async () => {
 		const root = committedPackages();
 		plant(root, {
 			"packages/hamsterdan/src/summary.ts": "fixtures/dupes/summary.ts",
@@ -109,13 +109,23 @@ describe("Fallow audit, the inspect gate for CRAP and duplication on changed cod
 	});
 });
 
-test("the real code has no function at CRAP 10 or above and no clone group", async () => {
+/** Reuses fresh coverage from `pnpm ci` (`PETRUS_COVERAGE_FILE`), or measures it on a standalone run. */
+async function repoCoverageFile(): Promise<string> {
+	const provided = process.env.PETRUS_COVERAGE_FILE;
+	if (provided !== undefined && existsSync(provided)) {
+		return provided;
+	}
 	const reports = mkdtempSync(join(tmpdir(), "petrus-coverage-"));
 	const coverage = await runTool("vitest", ["run", "--coverage", `--coverage.reportsDirectory=${reports}`], repoRoot);
 	expect(coverage.exitCode).toBe(0);
+	return join(reports, "coverage-final.json");
+}
+
+test.concurrent("the real code has no function at CRAP 10 or above and no clone group", async () => {
+	const coverageFile = await repoCoverageFile();
 	const health = await runTool(
 		"fallow",
-		["health", "--complexity", "--coverage", join(reports, "coverage-final.json"), "--format", "json", "--quiet"],
+		["health", "--complexity", "--coverage", coverageFile, "--format", "json", "--quiet"],
 		repoRoot,
 	);
 	const dupes = await runTool("fallow", ["dupes", "--format", "json", "--quiet"], repoRoot);

@@ -62,7 +62,7 @@ test("Stryker runs at most 3 workers, because more of them, each with its own Vi
 	expect(config.concurrency).toBeLessThanOrEqual(3);
 });
 
-test("the pre-push hook skips mutation testing only for commits that change no package, Stryker, Vitest, TypeScript or dependency file", () => {
+test("mutationInputsChanged skips mutation testing only for commits that change no package, Stryker, Vitest, TypeScript or dependency file", () => {
 	const outside = ["README.md", "examples/pr-review/src/host.ts", "test/gates/docs.test.ts", "scripts/check-docs.ts"];
 	expect(mutationInputsChanged(outside)).toBe(false);
 	expect(mutationInputsChanged([])).toBe(false);

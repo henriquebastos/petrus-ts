@@ -5,25 +5,18 @@ import { readJson, repoRoot } from "./tools.ts";
 
 /** One command vocabulary, no aliases. A rename must change this list on purpose. */
 const scriptNames = [
-	"feedback",
+	"check",
+	"check:all",
+	"ci",
 	"format",
-	"format:check",
-	"inspect",
-	"lint",
 	"lint:api",
-	"lint:dead",
-	"lint:deps",
-	"lint:docs",
-	"lint:md",
 	"net-check",
 	"net-play",
 	"periodic",
-	"prepare",
 	"scale",
 	"scale:state",
 	"test",
 	"test:gates",
-	"typecheck",
 	"verify:e2e",
 ];
 

@@ -1,0 +1,38 @@
+name: CI
+
+on:
+   push:
+      branches: [main]
+   pull_request:
+      branches: [main]
+
+concurrency:
+   group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-{0}', github.sha) }}
+   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+   contents: read
+
+jobs:
+   ci:
+      runs-on: ubuntu-latest
+      timeout-minutes: 20
+      steps:
+         - uses: actions/checkout@v4
+           with:
+              fetch-depth: 0
+
+         - uses: pnpm/action-setup@v4
+
+         - uses: actions/setup-node@v4
+           with:
+              node-version-file: .node-version
+              cache: pnpm
+
+         - name: Install dependencies
+           run: pnpm install --frozen-lockfile
+
+         - name: Run CI suite
+           env:
+              FALLOW_AUDIT_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before || 'HEAD~1') }}
+           run: pnpm ci

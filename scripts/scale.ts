@@ -1,6 +1,6 @@
 /**
  * `pnpm scale` runs the dining philosophers and the order process of examples/classics through the runtime on
- * Durable's memory storage, at each size, and prints what each run cost. It times the runs, so `pnpm feedback` does
+ * Durable's memory storage, at each size, and prints what each run cost. It times the runs, so `pnpm ci` does
  * not run it; the count budgets in examples/classics/test/scale.test.ts run the same setup at small sizes.
  * `SIZES` is a comma-separated list of sizes (default 100,300,1000). `WHICH` is philosophers, orders or both
  * (the default).

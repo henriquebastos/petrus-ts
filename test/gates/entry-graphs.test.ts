@@ -5,13 +5,13 @@ import { repoRoot, runScript, sandbox } from "./tools.ts";
 
 const script = "scripts/check-entry-graphs.ts";
 
-test("the entry-graph budget holds for the real package roots", async () => {
+test.concurrent("the entry-graph budget holds for the real package roots", async () => {
 	const run = await runScript(script, [], repoRoot);
 	expect(run.stderr).toBe("");
 	expect(run.exitCode).toBe(0);
 });
 
-test("an `export *` of a node:sqlite module in the petri-net root breaks the petri-net and runtime budgets", async () => {
+test.concurrent("an `export *` of a node:sqlite module in the petri-net root breaks the petri-net and runtime budgets", async () => {
 	const root = sandbox({
 		".dependency-cruiser.cjs": ".dependency-cruiser.cjs",
 		"tsconfig.base.json": "tsconfig.base.json",
@@ -40,7 +40,7 @@ test("an `export *` of a node:sqlite module in the petri-net root breaks the pet
 	expect(run.stderr).toContain("packages/drivers/src/index.ts must not reach /^node:/:\n    node:sqlite");
 });
 
-test("an `export *` of a view package from the drivers root fails the drivers view-layer prohibition", async () => {
+test.concurrent("an `export *` of a view package from the drivers root fails the drivers view-layer prohibition", async () => {
 	const root = sandbox({
 		".dependency-cruiser.cjs": ".dependency-cruiser.cjs",
 		"tsconfig.base.json": "tsconfig.base.json",
@@ -66,7 +66,7 @@ test("an `export *` of a view package from the drivers root fails the drivers vi
 	);
 });
 
-test("an `export *` of @petrus/net-text from the drivers root fails the drivers net-text prohibition", async () => {
+test.concurrent("an `export *` of @petrus/net-text from the drivers root fails the drivers net-text prohibition", async () => {
 	const root = sandbox({
 		".dependency-cruiser.cjs": ".dependency-cruiser.cjs",
 		"tsconfig.base.json": "tsconfig.base.json",
@@ -100,7 +100,7 @@ test("an `export *` of @petrus/net-text from the drivers root fails the drivers 
 	);
 });
 
-test("an `export` of node:fs from the drivers root fails the node-builtin prohibition even when depcruise strips node:", async () => {
+test.concurrent("an `export` of node:fs from the drivers root fails the node-builtin prohibition even when depcruise strips node:", async () => {
 	const root = sandbox({
 		".dependency-cruiser.cjs": ".dependency-cruiser.cjs",
 		"tsconfig.base.json": "tsconfig.base.json",
@@ -115,7 +115,7 @@ test("an `export` of node:fs from the drivers root fails the node-builtin prohib
 	expect(run.stderr).toContain("packages/drivers/src/index.ts must not reach /^node:/:\n    node:fs");
 });
 
-test("an `export` of @petrus/net-viewer-react from the host root fails the host browser-layer prohibition", async () => {
+test.concurrent("an `export` of @petrus/net-viewer-react from the host root fails the host browser-layer prohibition", async () => {
 	const root = sandbox({
 		".dependency-cruiser.cjs": ".dependency-cruiser.cjs",
 		"tsconfig.base.json": "tsconfig.base.json",

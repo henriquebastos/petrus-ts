@@ -6,6 +6,7 @@
  * script only walks its JSON graph. Run from the repository root (the gate test runs it from a sandbox copy).
  */
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { arr, bool, obj, opt, str } from "@earendil-works/pi-schema";
 import { parseJson } from "./json.ts";
@@ -87,6 +88,15 @@ const budgets: Readonly<Record<string, Budget>> = {
 	},
 };
 
+const cruiseViolation = obj(
+	{
+		from: str(),
+		to: str(),
+		rule: obj({ name: str(), severity: str() }, { open: true }),
+	},
+	{ open: true },
+);
+
 const cruiseOutput = obj(
 	{
 		modules: arr(
@@ -100,22 +110,50 @@ const cruiseOutput = obj(
 				{ open: true },
 			),
 		),
+		summary: opt(obj({ violations: arr(cruiseViolation) }, { open: true })),
 	},
 	{ open: true },
 );
 
 type Graph = ReadonlyMap<string, readonly string[]>;
+type CruiseResult = { readonly graph: Graph; readonly ruleViolations: readonly string[] };
 
 const erasedEdge = new Set(["type-only", "pre-compilation-only"]);
 
-function valueGraph(): Graph {
+function formatRuleViolations(
+	includeRules: boolean,
+	summary:
+		| {
+				readonly violations: readonly {
+					readonly from: string;
+					readonly to: string;
+					readonly rule: { readonly name: string; readonly severity: string };
+				}[];
+		  }
+		| undefined,
+): readonly string[] {
+	if (!includeRules) {
+		return [];
+	}
+	return (summary?.violations ?? []).map((v) => `${v.rule.severity} ${v.rule.name}: ${v.from} -> ${v.to}`);
+}
+
+function cruiseTargets(includeRules: boolean): readonly string[] {
+	return includeRules && existsSync("examples") ? ["packages", "examples"] : ["packages"];
+}
+
+function cruise(includeRules: boolean): CruiseResult {
 	const depcruise = join(import.meta.dirname, "..", "node_modules", ".bin", "depcruise");
-	const run = spawnSync(depcruise, ["packages", "--config", ".dependency-cruiser.cjs", "--output-type", "json"], {
-		encoding: "utf8",
-		maxBuffer: 32 * 1024 * 1024,
-	});
-	const { modules } = parseJson(run.stdout, cruiseOutput);
-	return new Map(
+	const run = spawnSync(
+		depcruise,
+		[...cruiseTargets(includeRules), "--config", ".dependency-cruiser.cjs", "--output-type", "json"],
+		{
+			encoding: "utf8",
+			maxBuffer: 32 * 1024 * 1024,
+		},
+	);
+	const { modules, summary } = parseJson(run.stdout, cruiseOutput);
+	const graph = new Map(
 		modules.map((module) => [
 			module.source,
 			module.dependencies
@@ -123,6 +161,7 @@ function valueGraph(): Graph {
 				.map(resolvedTarget),
 		]),
 	);
+	return { graph, ruleViolations: formatRuleViolations(includeRules, summary) };
 }
 
 function resolvedTarget(dependency: {
@@ -172,12 +211,14 @@ function forbiddenTargets(entry: string, reached: readonly string[], forbid: rea
 	});
 }
 
-const graph = valueGraph();
-const failures = Object.entries(budgets).flatMap(([entry, budget]) => violations(graph, entry, budget));
+const withRules = process.argv.includes("--with-rules");
+const { graph, ruleViolations } = cruise(withRules);
+const budgetFailures = Object.entries(budgets).flatMap(([entry, budget]) => violations(graph, entry, budget));
+const failures = [...ruleViolations, ...budgetFailures];
 for (const failure of failures) {
 	console.error(failure);
 }
 if (failures.length > 0) {
-	console.error(`${String(failures.length)} entry-graph budget violation(s).`);
+	console.error(`${String(failures.length)} dependency / entry-graph violation(s).`);
 	process.exitCode = 1;
 }

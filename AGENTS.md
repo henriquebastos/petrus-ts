@@ -24,6 +24,21 @@ Read `README.md` first. Then read the doc for the topic you change, in full:
 | Code style                                            | `docs/style-guide.md`                                                                        |
 | A lint, type, dependency or test gate                 | the config file and its comments, the gate test in `test/gates/`, its fixture in `fixtures/` |
 
+## Communication
+
+- Technical prose only: short and direct.
+- No emojis and no filler anywhere (chat, docs, commits, issues, PRs, or code).
+- Use concise, clear, simple language. Define unavoidable jargon before using it.
+- Prefer concrete behavior and small illustrations over abstract summaries, dense terminology, or unexplained lists of changes.
+- Explain non-trivial designs and problems as: problem, concrete example or short trace, then solution. State why the solution is necessary and distinguish it from optional complexity.
+- Open every trace with a one-sentence scenario, avoid invented abbreviations (`P1`, `r1`), and show only the relevant data fields and concrete side effects using either:
+  - a **state table** (steps, who/event, relevant fields, side effects/return), or
+  - a **book-style annotated code trace** (one continuous snippet with boundary type annotations and inline `// ->` comments for outputs and side effects).
+- Never use bare sequential acronyms (`D1`, `QW-1`, `OQ3`) as shorthand in docs, handoffs, or chat; state what each rule or topic is about in plain words.
+- When the user asks a question, answer it first before making edits or running implementation commands.
+- When responding to user feedback or an analysis, explicitly say whether you agree or disagree before saying what you changed.
+- When reviewers report while others are still reviewing, do not relay findings piecemeal. Wait until every report is in, then give one combined report.
+
 ## Design rules
 
 - Use Pi Durable for storage, tasks, sleeps and aborts. Do not build a runner, a queue or a store of your own.
@@ -36,14 +51,13 @@ Read `README.md` first. Then read the doc for the topic you change, in full:
 
 ## Done means green
 
-- Run `pnpm feedback` before you say a change is done. Report the result.
+- Run `pnpm check` while iterating and `pnpm ci` before you say a change is done. Report the result.
+- `.github/workflows/ci.yml` runs the same `pnpm ci` command on pushes and pull requests to `main` (full static checks,
+  tests with coverage, Fallow CRAP and duplication audit, and gate tests). There are no git hooks.
 - A behaviour change comes with a test that fails without it. Prefer a fast-check property when a rule holds for all inputs.
 - Run `pnpm format` to format. Do not format by hand.
 - A change to a package's public API fails `lint:api`. If the change is intended, run `pnpm lint:api --update` and commit the report diff in `packages/*/api/`.
-- The pre-commit hook runs `pnpm feedback`, and the pre-push hook runs `pnpm inspect` (CRAP and duplication on the pushed
-  commits) and `pnpm periodic` (mutation testing, break score 100), unless the pushed commits change nothing that
-  mutation testing reads. Do not skip them with `--no-verify`.
-  Run `pnpm periodic` yourself after a change to `packages/*/src`, and read the surviving mutants.
+- Run `pnpm periodic` (mutation testing, break score 100) yourself after a change to the core `packages/*/src` listed in `stryker.config.json`, and read the surviving mutants.
 
 ## Docs
 
@@ -55,7 +69,7 @@ Read `README.md` first. Then read the doc for the topic you change, in full:
   then a comment at the setting. Write a doc only for what spans many files.
 - A spec names the test that proves each invariant, as a path and the test title in quotes.
 - Docs name only files in this repository, and each Markdown file has at most 1,500 words.
-  `pnpm lint:docs` checks the paths, the cited test titles, the word limit and references to places outside the repository.
+  `scripts/check-docs.ts` (run by `pnpm check` and `pnpm ci`) checks the paths, the cited test titles, the word limit and references to places outside the repository.
 
 ## Rules that are easy to break
 

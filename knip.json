@@ -2,8 +2,9 @@
 	"$schema": "https://unpkg.com/knip@6/schema.json",
 	"workspaces": {
 		".": {
-			"entry": ["test/**/*.test.ts"],
+			"entry": ["test/**/*.test.ts", "scripts/check-docs.ts", "scripts/check-entry-graphs.ts"],
 			"project": ["*.ts", "scripts/**/*.ts", "test/**/*.ts"],
+			"ignoreDependencies": ["@typescript/native", "dependency-cruiser", "fallow"],
 			"vitest": {
 				"config": ["vitest.config.ts", "vitest.mutation.config.ts"]
 			}
