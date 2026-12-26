@@ -57,8 +57,9 @@ Requirements: Node 26.15.1 (`.node-version`), pnpm 11.5.2 (`npm install -g pnpm@
 pnpm install
 pnpm check         # parallel static checks; Biome and ESLint scope to files changed against origin/main
 pnpm check:all     # parallel static checks across the whole repository
-pnpm verify        # full CI suite run locally and in .github/workflows/ci.yml
+pnpm verify        # static checks, tests with coverage, Fallow audit, and gate tests
 pnpm test          # unit and property tests with coverage
+pnpm test:evicting # runtime, drivers, and host tests with documentRetentionMs: 0
 pnpm test:gates    # planted defects: each gate must still fail on its fixture
 pnpm mutate:changed # diff-scoped Stryker mutation testing, report in reports/mutation/changed.{html,json}
 pnpm periodic      # full Stryker mutation testing, report in reports/mutation/
@@ -71,9 +72,10 @@ the tests, ESLint, dependency-cruiser with the entry-graph budgets in one pass, 
 markdownlint, and the docs check. Locally, Biome and ESLint check only files changed against `origin/main`;
 `pnpm check:all` (and `CI`) checks every file.
 
-`pnpm verify` (`scripts/verify.ts`) is the exact suite `.github/workflows/ci.yml` runs on pushes and pull requests
-to `main`: `check:all`, `vitest run --coverage`, `fallow audit` (config in `.fallowrc.json`) reusing that coverage
-file, and `test:gates` reusing the same coverage file. Fallow fails when a change brings a function in
+`pnpm verify` (`scripts/verify.ts`) runs `check:all`, `vitest run --coverage`, `fallow audit` (config in
+`.fallowrc.json`) reusing that coverage file, and `test:gates` reusing the same coverage file.
+`.github/workflows/ci.yml` runs `scripts/run-isolated.sh pnpm verify` and `scripts/run-isolated.sh pnpm test:evicting`
+on pushes and pull requests to `main`, plus PR-only `pnpm mutate:changed`. Fallow fails when a change brings a function in
 `packages/*/src`, `examples/*/src`, or `examples/*/viewer` to CRAP 10 or more, and when duplication exceeds 0.1% of
 the code. knip and dependency-cruiser cover dead code and architecture, so the audit skips those parts. There are no
 git hooks; run `pnpm check` while iterating and `pnpm verify` before pushing.

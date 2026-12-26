@@ -7,6 +7,20 @@ import { parseJson } from "../../scripts/json.ts";
 
 export const repoRoot = join(import.meta.dirname, "..", "..");
 
+/** Built-in pnpm commands that `pnpm <name>` intercepts instead of running a package.json script. */
+export const pnpmBuiltins: ReadonlySet<string> = new Set([
+	"ci",
+	"install",
+	"add",
+	"remove",
+	"update",
+	"audit",
+	"publish",
+	"pack",
+	"exec",
+	"dlx",
+]);
+
 export type ToolRun = { readonly exitCode: number; readonly stdout: string; readonly stderr: string };
 
 /** Runs a tool from the repository's node_modules and returns its exit code and output. It never throws on exit code. */

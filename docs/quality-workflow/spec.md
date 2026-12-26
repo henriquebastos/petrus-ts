@@ -312,15 +312,19 @@ final `pnpm verify`.
   queue1.ts or touching pre-existing incremental/full reports"; `test/gates/scripts.test.ts` "package.json has
   exactly the agreed script names and shadows no pnpm built-in".
 - **Release-age floor**: `pnpm-workspace.yaml` commits `minimumReleaseAge: 2880`, preserving `allowBuilds` and
-  `minimumReleaseAgeExclude`.
+  `minimumReleaseAgeExclude`. Tests: `test/gates/manifests.test.ts` "pnpm-workspace.yaml enforces minimumReleaseAge
+  >= 2880 while preserving allowBuilds and minimumReleaseAgeExclude, and rejects policy-weakening overrides".
 - **Reproducible CI**: `.github/workflows/ci.yml` runs on `ubuntu-latest` only with `.node-version` (`26.15.1`),
   `packageManager`, `pnpm install --frozen-lockfile`, commit-existence check for `FALLOW_AUDIT_BASE`, SHA-pinned
   Actions, isolated `scripts/run-isolated.sh pnpm verify`, isolated `scripts/run-isolated.sh pnpm test:evicting`,
   and a pull-request-only `pnpm mutate:changed` step passing base/head SHAs via `env:`. Full `pnpm periodic` stays
-  manual and `pnpm verify:e2e` stays deferred to a dedicated follow-up.
+  manual and `pnpm verify:e2e` stays deferred to a dedicated follow-up. Tests: `test/gates/manifests.test.ts`
+  ".github/workflows/ci.yml runs isolated verify, isolated test:evicting, and PR-only mutate:changed on
+  ubuntu-latest with SHA-pinned actions and valid pnpm scripts, and rejects planted or bypassed workflows".
 - **Minimal script vocabulary**: `test/gates/scripts.test.ts` matches `package.json` exactly and shadows no pnpm
   built-in (`pnpmBuiltins` shared via `test/gates/tools.ts`). Only `test:evicting` and `mutate:changed` are added
-  (13 -> 15 scripts).
+  (13 -> 15 scripts). Tests: `test/gates/scripts.test.ts` "package.json has exactly the agreed script names and
+  shadows no pnpm built-in".
 
 ## Verification matrix
 

@@ -1,0 +1,70 @@
+name: CI
+
+on:
+   push:
+      branches: [main]
+   pull_request:
+      branches: [main]
+
+concurrency:
+   group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-{0}', github.sha) }}
+   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+   contents: read
+
+jobs:
+   ci:
+      runs-on: ubuntu-latest
+      timeout-minutes: 45
+      steps:
+         - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+           with:
+              fetch-depth: 0
+
+         - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+         - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+           with:
+              node-version-file: .node-version
+              cache: pnpm
+
+         - name: Install dependencies
+           run: pnpm install --frozen-lockfile
+
+         - name: Resolve Fallow audit base
+           id: audit-base
+           shell: bash
+           env:
+              EVENT_NAME: ${{ github.event_name }}
+              PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+              PUSH_BEFORE_SHA: ${{ github.event.before }}
+           run: |
+              zero="0000000000000000000000000000000000000000"
+              candidate=""
+              if [[ "$EVENT_NAME" == "pull_request" && -n "$PR_BASE_SHA" ]]; then
+                candidate="$PR_BASE_SHA"
+              elif [[ -n "$PUSH_BEFORE_SHA" && "$PUSH_BEFORE_SHA" != "$zero" ]]; then
+                candidate="$PUSH_BEFORE_SHA"
+              fi
+              if [[ -n "$candidate" ]] && git cat-file -e "${candidate}^{commit}" 2>/dev/null; then
+                echo "FALLOW_AUDIT_BASE=$candidate" >> "$GITHUB_ENV"
+              elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+                echo "FALLOW_AUDIT_BASE=$(git rev-parse HEAD~1)" >> "$GITHUB_ENV"
+              fi
+
+         - name: Run CI suite
+           run: scripts/run-isolated.sh pnpm verify
+
+         - name: Run cache eviction pass
+           run: scripts/run-isolated.sh pnpm test:evicting
+
+         - name: Run planted unknown script
+           run: scripts/run-isolated.sh pnpm nonexistent:script
+
+         - name: Run diff-scoped mutation check
+           if: github.event_name == 'pull_request'
+           env:
+              PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+              PR_HEAD_SHA: ${{ github.sha }}
+           run: pnpm mutate:changed "$PR_BASE_SHA" "$PR_HEAD_SHA"

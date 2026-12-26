@@ -55,8 +55,8 @@ Read `README.md` first. Then read the doc for the topic you change, in full:
 ## Done means green
 
 - Run `pnpm check` while iterating and `pnpm verify` before you say a change is done. Report the result.
-- `.github/workflows/ci.yml` runs the same `pnpm verify` command on pushes and pull requests to `main` (full static checks,
-  tests with coverage, Fallow CRAP and duplication audit, and gate tests). There are no git hooks.
+- `.github/workflows/ci.yml` runs isolated `pnpm verify` and `pnpm test:evicting` on pushes and pull requests to
+  `main`, plus PR-only `pnpm mutate:changed`. There are no git hooks.
 - A behaviour change comes with a test that fails without it. Prefer a fast-check property when a rule holds for all inputs.
 - Run `pnpm format` to format. Do not format by hand.
 - A change to a package's public API fails `lint:api`. If the change is intended, run `pnpm lint:api --update` and commit the report diff in `packages/*/api/`.

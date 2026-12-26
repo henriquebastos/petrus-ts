@@ -16,7 +16,7 @@ permissions:
 jobs:
    ci:
       runs-on: ubuntu-latest
-      timeout-minutes: 20
+      timeout-minutes: 45
       steps:
          - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
            with:
@@ -54,4 +54,14 @@ jobs:
               fi
 
          - name: Run CI suite
-           run: pnpm verify
+           run: scripts/run-isolated.sh pnpm verify
+
+         - name: Run cache eviction pass
+           run: scripts/run-isolated.sh pnpm test:evicting
+
+         - name: Run diff-scoped mutation check
+           if: github.event_name == 'pull_request'
+           env:
+              PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+              PR_HEAD_SHA: ${{ github.sha }}
+           run: pnpm mutate:changed "$PR_BASE_SHA" "$PR_HEAD_SHA"
