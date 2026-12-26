@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import type { SelectionPolicy } from "@petrus/petri-net";
 import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import type { NetInstance, Runtime, RuntimeOptions } from "../src/index.ts";
 import { busyPlaceId, createRuntime } from "../src/index.ts";
 import { netInstanceRecord } from "../src/net-instance-record.ts";
@@ -35,7 +35,6 @@ async function opened(overrides: Partial<RuntimeOptions> = {}, clock: TestClock 
 
 async function instanceIn(disk: Disk, runtime: Runtime): Promise<Omit<Opened, "disk">> {
 	const process = await disk.open();
-	onTestFinished(() => process.harness.close(context));
 	return { process, instance: runtime.instance(process.harness, (await process.harness.root(context)).id) };
 }
 

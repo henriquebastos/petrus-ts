@@ -27,6 +27,8 @@ describe("gates that skip fixtures/, run on a sandbox copy of the real config", 
 	test("each coverage threshold fails when a branch and a function have no test", async () => {
 		const root = sandbox({
 			"vitest.config.ts": "vitest.config.ts",
+			"test/test-scope.ts": "test/test-scope.ts",
+			"test/test-scope-setup.ts": "test/test-scope-setup.ts",
 			"packages/x/src/branch.ts": "fixtures/coverage/branch.ts",
 			"packages/x/test/branch.test.ts": "fixtures/coverage/branch.test.ts",
 		});

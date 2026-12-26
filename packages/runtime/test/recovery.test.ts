@@ -1,4 +1,4 @@
-import { expect, onTestFinished, test } from "vitest";
+import { expect, test } from "vitest";
 import { defineTask } from "@earendil-works/pi-durable";
 import type { ConversationRecord, TaskInspection } from "@earendil-works/pi-durable";
 import type { Execution, ExecutionInput, HandlerResult, NetInstance, Runtime } from "../src/index.ts";
@@ -68,7 +68,6 @@ async function opened(handler?: Execution): Promise<
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const process = await disk.open();
-	onTestFinished(() => process.harness.close(context));
 	const root = await process.harness.root(context);
 	const instance = runtime.instance(process.harness, root.id);
 	await instance.enqueue(firstBatch(["j1"]), context);
@@ -251,7 +250,6 @@ test.each([false, true])(
 		});
 		const disk = createDisk([runtime.extension], clock);
 		const { harness, settle } = await disk.open();
-		onTestFinished(() => harness.close(context));
 		const instance = runtime.instance(harness, (await harness.root(context)).id);
 		await instance.enqueue(firstBatch(["j1"]), context);
 		await settle();
@@ -286,7 +284,6 @@ test("resolve refuses a live coordinator after its worker committed a terminal r
 	});
 	expect(outcome).toBe("crashed");
 	const { harness, settle } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const instance = runtime.instance(harness, (await harness.root(context)).id);
 	const records = await harness.commit((tx) => tx.scanTasks({}, 100), context);
 	const coordinator = records.items.find((record) => record.owner === undefined);

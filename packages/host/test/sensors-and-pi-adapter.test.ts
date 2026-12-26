@@ -23,12 +23,18 @@ import {
 	fsWatchIngress,
 	gitLocalIngress,
 	nodeCommandRunner,
-	openPetrusHost,
-	openPetrusServer,
 	signWebhookPayload,
 	webhookHttpIngress,
 } from "../src/index.ts";
-import { agentThenHumanPnet, createNonceSource, createTestClock, ctx, makeTempDir } from "./helpers.ts";
+import {
+	agentThenHumanPnet,
+	createNonceSource,
+	createTestClock,
+	ctx,
+	makeTempDir,
+	openTestHost,
+	openTestServer,
+} from "./helpers.ts";
 
 async function flushMicrotasks(turns = 16): Promise<void> {
 	for (let i = 0; i < turns; i += 1) {
@@ -191,12 +197,12 @@ describe("Built-in IngressExtension sensors", () => {
 
 	test("webhook.http verifies HMAC-SHA256 on loopback server and extracts deterministic requestIds", async () => {
 		const clock = createTestClock(2000);
-		const engine = await openPetrusHost(
+		const engine = await openTestHost(
 			{ storage: new MemoryStorage(), clock, setTimer: clock.setTimer, nonce: createNonceSource("wh") },
 			ctx,
 		);
 		const webhooks = createWebhookRouter();
-		const server = await openPetrusServer({ host: engine, port: 0, webhooks });
+		const server = await openTestServer({ host: engine, port: 0, webhooks });
 		const emitted: { readonly requestId: string; readonly tokens: unknown }[] = [];
 		const handle = await webhookHttpIngress.start(
 			{
@@ -397,7 +403,7 @@ describe("Pi Coding Agent adapter (piAgentPort)", () => {
 		const piPort = createPiAgentPort({
 			defaultAgent: { model: ref },
 		});
-		const host = await openPetrusHost(
+		const host = await openTestHost(
 			{
 				storage,
 				models,
@@ -442,7 +448,7 @@ describe("Pi Coding Agent adapter (piAgentPort)", () => {
 			defaultAgent: { model: ref },
 			errorVariant: "err",
 		});
-		const host = await openPetrusHost(
+		const host = await openTestHost(
 			{
 				storage,
 				models,
@@ -545,7 +551,7 @@ async function exercisePiPortDedupAndSend(clock: ReturnType<typeof createTestClo
 		profiles: { "pr-reviewer": { model: plainRef } },
 		defaultVariant: "ok",
 	});
-	const host3 = await openPetrusHost(
+	const host3 = await openTestHost(
 		{
 			storage: new MemoryStorage(),
 			models: plainModels,

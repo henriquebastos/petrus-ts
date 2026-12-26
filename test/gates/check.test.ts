@@ -3,8 +3,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { arr, bool, compile, obj, str } from "@earendil-works/pi-schema";
+import { arr, bool, compile, num, obj, str } from "@earendil-works/pi-schema";
 import { biomeArgs, discoverTsconfigs, docsArgs, eslintArgs, staticCheckNames } from "../../scripts/check.ts";
+import mainConfig from "../../vitest.config.ts";
 import mutationConfig from "../../vitest.mutation.config.ts";
 import { childEnv, commitBaseline, readJson, repoRoot, runScript } from "./tools.ts";
 
@@ -149,12 +150,52 @@ test("scripts/check.ts runs the agreed static gates and keeps knip ignored binar
 	}
 });
 
-test("vitest.mutation.config.ts keeps per-file isolation enabled for Stryker dry-run coverage", () => {
-	const parsed = compile(obj({ test: obj({ isolate: bool() }, { open: true }) }, { open: true })).validate(
-		mutationConfig,
+test("vitest.config.ts and vitest.mutation.config.ts enforce their explicit timeouts and isolation settings", () => {
+	const mainSchema = compile(
+		obj(
+			{
+				test: obj(
+					{
+						isolate: bool(),
+						maxWorkers: num(),
+						testTimeout: num(),
+						hookTimeout: num(),
+					},
+					{ open: true },
+				),
+			},
+			{ open: true },
+		),
 	);
-	expect(parsed.ok).toBe(true);
-	if (parsed.ok) {
-		expect(parsed.value.test.isolate).toBe(true);
+	const mainParsed = mainSchema.validate(mainConfig);
+	expect(mainParsed.ok).toBe(true);
+	if (mainParsed.ok) {
+		expect(mainParsed.value.test.isolate).toBe(false);
+		expect(mainParsed.value.test.maxWorkers).toBeGreaterThanOrEqual(2);
+		expect(mainParsed.value.test.testTimeout).toBe(120_000);
+		expect(mainParsed.value.test.hookTimeout).toBe(120_000);
+	}
+
+	const mutationSchema = compile(
+		obj(
+			{
+				test: obj(
+					{
+						isolate: bool(),
+						testTimeout: num(),
+						hookTimeout: num(),
+					},
+					{ open: true },
+				),
+			},
+			{ open: true },
+		),
+	);
+	const mutationParsed = mutationSchema.validate(mutationConfig);
+	expect(mutationParsed.ok).toBe(true);
+	if (mutationParsed.ok) {
+		expect(mutationParsed.value.test.isolate).toBe(true);
+		expect(mutationParsed.value.test.testTimeout).toBe(5_000);
+		expect(mutationParsed.value.test.hookTimeout).toBe(10_000);
 	}
 });

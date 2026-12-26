@@ -1,17 +1,20 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { arr, obj, opt, str } from "@earendil-works/pi-schema";
 import { describe, expect, test } from "vitest";
 import { createNodeCliEnv, runBin } from "../bin/petrus.ts";
 import type { CliEnv } from "../src/index.ts";
-import { defaultHostPaths, jsonValueSchema, openPetrusHost, openPetrusServer, runCli } from "../src/index.ts";
+import { jsonValueSchema, runCli } from "../src/index.ts";
 import {
 	createNonceSource,
+	createTestCliEnv,
 	createTestClock,
 	ctx,
 	humanGatePnet,
 	makeTempDir,
+	openTestHost,
+	openTestServer,
 	parseWith,
 	pureOrderPnet,
 } from "./helpers.ts";
@@ -30,17 +33,7 @@ const runOutputSchema = obj(
 const snapOpsSchema = obj({ pendingOps: arr(obj({ operationId: str() }, { open: true })) }, { open: true });
 
 function makeTestCliEnv(cwd: string, clock = createTestClock(90_000)): CliEnv {
-	const paths = defaultHostPaths(cwd);
-	return {
-		cwd,
-		defaultDbPath: paths.dbPath,
-		defaultSocketPath: paths.socketPath,
-		readFile: (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined),
-		fileExists: existsSync,
-		clock,
-		setTimer: clock.setTimer,
-		nonce: createNonceSource("cli"),
-	};
+	return createTestCliEnv(cwd, {}, clock);
 }
 
 describe("petrus CLI commands", () => {
@@ -81,7 +74,7 @@ describe("petrus CLI commands", () => {
 		expect(daemon.stdout).toContain('"status": "running"');
 
 		// Verify Node composition root helper constructs valid seams
-		const nodeEnv = createNodeCliEnv(dir);
+		const nodeEnv = createNodeCliEnv(dir, { openHost: openTestHost, openServer: openTestServer });
 		expect(nodeEnv.clock.now()).toBeGreaterThan(0);
 		const cancel = nodeEnv.setTimer(() => undefined, 10_000);
 		cancel();
@@ -94,6 +87,8 @@ describe("petrus CLI commands", () => {
 		const okCode = await runBin(["--help"], dir, {
 			writeStdout: (s) => outChunks.push(s),
 			writeStderr: (s) => errChunks.push(s),
+			openHost: openTestHost,
+			openServer: openTestServer,
 		});
 		expect(okCode).toBe(0);
 		expect(outChunks.join("")).toContain("Usage: petrus");
@@ -101,6 +96,8 @@ describe("petrus CLI commands", () => {
 		const errCode = await runBin(["not-a-command"], dir, {
 			writeStdout: (s) => outChunks.push(s),
 			writeStderr: (s) => errChunks.push(s),
+			openHost: openTestHost,
+			openServer: openTestServer,
 		});
 		expect(errCode).toBe(1);
 		expect(errChunks.join("")).toContain("unknown command");
@@ -141,11 +138,11 @@ prompt = "Approve {{x}}?"
 
 		const clock = createTestClock(100_000);
 		const env = makeTestCliEnv(dir, clock);
-		const engine = await openPetrusHost(
+		const engine = await openTestHost(
 			{ storage: new MemoryStorage(), clock, setTimer: clock.setTimer, nonce: createNonceSource("daemon") },
 			ctx,
 		);
-		const server = await openPetrusServer({ host: engine, port: 0, socketPath: env.defaultSocketPath });
+		const server = await openTestServer({ host: engine, port: 0, socketPath: env.defaultSocketPath });
 		try {
 			const doctor = await runCli(["doctor"], env);
 			expect(doctor.exitCode).toBe(0);

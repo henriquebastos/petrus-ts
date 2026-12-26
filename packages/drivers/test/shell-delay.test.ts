@@ -7,7 +7,7 @@ import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
 import type { ColourSet, Net, Place } from "@petrus/petri-net";
 import type { Execution, HandlerTransition } from "@petrus/runtime";
 import { createRuntime } from "@petrus/runtime";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import type { ArtifactId, ArtifactStore, ShellCommand, ShellOutputValue, ShellRunner } from "../src/index.ts";
 import {
 	artifactId,
@@ -126,7 +126,6 @@ describe("shell driver and ArtifactStore", () => {
 		});
 		const disk = createDisk([runtime.extension], clock);
 		const { harness, settle } = await disk.open();
-		onTestFinished(() => harness.close(context));
 		const convId = (await harness.root(context)).id;
 		const instance = runtime.instance(harness, convId);
 
@@ -209,7 +208,6 @@ describe("shell driver and ArtifactStore", () => {
 
 		// Full output survives process reopen in ArtifactStore.
 		const proc2 = await disk.open();
-		onTestFinished(() => proc2.harness.close(context));
 		const artifact = await getArtifact(proc2.harness, convId, value.artifactId, context);
 		expect(artifact?.content).toBe(fullStdout);
 		expect(artifact?.metadata).toMatchObject({ exitCode: 0, truncated: true });
@@ -303,7 +301,6 @@ describe("shell driver and ArtifactStore", () => {
 		});
 		const disk = createDisk([runtime.extension], clock);
 		const { harness, settle } = await disk.open();
-		onTestFinished(() => harness.close(context));
 		const convId = (await harness.root(context)).id;
 		await runtime.instance(harness, convId).enqueue(
 			{
@@ -401,7 +398,6 @@ describe("shell driver and ArtifactStore", () => {
 		});
 		const disk = createDisk([runtime.extension], clock);
 		const { harness, settle } = await disk.open();
-		onTestFinished(() => harness.close(context));
 		const convId = (await harness.root(context)).id;
 
 		await runtime
@@ -469,7 +465,6 @@ describe("shell driver and ArtifactStore", () => {
 		});
 		const disk = createDisk([runtime.extension], clock);
 		const { harness, settle } = await disk.open();
-		onTestFinished(() => harness.close(context));
 		const convA = (await harness.root(context)).id;
 		const convB = (await harness.createConversation({ ownership: { kind: "ownerless" } }, context)).id;
 
@@ -565,7 +560,6 @@ describe("shell driver and ArtifactStore", () => {
 		});
 		const disk = createDisk([runtime.extension], clock);
 		const { harness, runReady } = await disk.open();
-		onTestFinished(() => harness.close(context));
 		const convId = (await harness.root(context)).id;
 		const instance = runtime.instance(harness, convId);
 
@@ -644,7 +638,6 @@ describe("shell driver and ArtifactStore", () => {
 		});
 		const disk = createDisk([runtime.extension], clock);
 		const { harness, runReady } = await disk.open();
-		onTestFinished(() => harness.close(context));
 		const convId = (await harness.root(context)).id;
 		const instance = runtime.instance(harness, convId);
 
@@ -795,7 +788,6 @@ async function verifyUnresponsiveShellRunnerDeadline(lowered: LoweredNet): Promi
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	const instance = runtime.instance(harness, convId);
 
@@ -863,7 +855,6 @@ async function verifyDelayedTimerShellStillTimesOut(lowered: LoweredNet): Promis
 	});
 	const disk = createDisk([runtime.extension], skewedClock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime
 		.instance(harness, convId)
@@ -913,7 +904,6 @@ describe("delay driver", () => {
 
 		// Reopen before deadline with a fresh runtime + unique nonce, then advance clock to exact deadline.
 		const proc2 = await disk.open();
-		onTestFinished(() => proc2.harness.close(context));
 		clock.moveTo(3_499);
 		await proc2.runReady();
 		expect(
@@ -994,7 +984,6 @@ handler [sole]
 		});
 		const disk = createDisk([runtime.extension], clock);
 		const { harness, runReady } = await disk.open();
-		onTestFinished(() => harness.close(context));
 		const convId = (await harness.root(context)).id;
 		const instance = runtime.instance(harness, convId);
 		await instance.enqueue({ requestId: "ab", tokens: { [placeId("in_p")]: ["t1"] } }, context);
@@ -1060,7 +1049,6 @@ async function verifyDelayPersistsVariantAndAbortAcrossReopen(lowered: LoweredNe
 	});
 	const disk2 = createDisk([rt2.extension], clock, backing);
 	const proc2 = await disk2.open();
-	onTestFinished(() => proc2.harness.close(context));
 	const inst2 = rt2.instance(proc2.harness, convId);
 	// Abort first token -> must still use snapshotted abortVariant ("aborted") and release :busy!
 	expect(await inst2.abort(abortOpId, context)).toBe("marked");
@@ -1111,7 +1099,6 @@ async function verifyShellSkipsRunnerWhenDeadlineAlreadyElapsed(lowered: Lowered
 	});
 	const disk = createDisk([runtime.extension], harnessClock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime
 		.instance(harness, convId)
@@ -1161,7 +1148,6 @@ async function verifyShellSkipsRunnerWhenDeadlineAlreadyElapsed(lowered: Lowered
 	});
 	const disk2 = createDisk([runtime2.extension], advancingTimerClock);
 	const proc2 = await disk2.open();
-	onTestFinished(() => proc2.harness.close(context));
 	const convId2 = (await proc2.harness.root(context)).id;
 	await runtime2
 		.instance(proc2.harness, convId2)
@@ -1263,7 +1249,6 @@ async function verifyShellTimerDriftAndCooperativeTimeoutOutput(lowered: Lowered
 	});
 	const disk = createDisk([runtime.extension], driftClock);
 	const proc = await disk.open();
-	onTestFinished(() => proc.harness.close(context));
 	const convId = (await proc.harness.root(context)).id;
 
 	// Case A: consecutive 800ms + 100ms drift + async finally cleanup.
@@ -1342,7 +1327,6 @@ async function verifyFailClosedEnvAllowlistDefault(lowered: LoweredNet): Promise
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime
 		.instance(harness, convId)
@@ -1419,7 +1403,6 @@ async function verifySixteenTurnCleanupAndAbandonedOutputMetadata(lowered: Lower
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const proc = await disk.open();
-	onTestFinished(() => proc.harness.close(context));
 	const convId = (await proc.harness.root(context)).id;
 
 	await runtime
@@ -1501,7 +1484,6 @@ async function verifySyncAbortCountsAgainstGraceAndForegroundTimer(lowered: Lowe
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const proc = await disk.open();
-	onTestFinished(() => proc.harness.close(context));
 	const convId = (await proc.harness.root(context)).id;
 	await runtime
 		.instance(proc.harness, convId)
@@ -1552,7 +1534,6 @@ async function verifySyncAbortCountsAgainstGraceAndForegroundTimer(lowered: Lowe
 	});
 	const diskReal = createDisk([rtReal.extension], realClock);
 	const procReal = await diskReal.open();
-	onTestFinished(() => procReal.harness.close(context));
 	const convReal = (await procReal.harness.root(context)).id;
 	await rtReal
 		.instance(procReal.harness, convReal)
@@ -1689,7 +1670,6 @@ async function verifyDriftAllowsCommandBeforeDeadline(
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const proc = await disk.open();
-	onTestFinished(() => proc.harness.close(context));
 	const convId = (await proc.harness.root(context)).id;
 	await runtime
 		.instance(proc.harness, convId)
@@ -1768,7 +1748,6 @@ async function verifyDriftNeverOvershootsAndPreservesSyncOutput(
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const proc = await disk.open();
-	onTestFinished(() => proc.harness.close(context));
 	const convId = (await proc.harness.root(context)).id;
 	await runtime
 		.instance(proc.harness, convId)
@@ -1838,7 +1817,6 @@ async function verifySyncClockJumpAcrossGracePreservesCooperativeOutput(lowered:
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const proc = await disk.open();
-	onTestFinished(() => proc.harness.close(context));
 	const convId = (await proc.harness.root(context)).id;
 	await runtime
 		.instance(proc.harness, convId)
@@ -1894,7 +1872,6 @@ async function countShellTimerRegistrations(lowered: LoweredNet, driftsMs: reado
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime
 		.instance(harness, convId)
@@ -1948,7 +1925,6 @@ async function verifyRealClockBoundedTimerRegistrations(lowered: LoweredNet): Pr
 	});
 	const disk = createDisk([runtime.extension], subMsClock);
 	const proc = await disk.open();
-	onTestFinished(() => proc.harness.close(context));
 	const convId = (await proc.harness.root(context)).id;
 	await runtime
 		.instance(proc.harness, convId)
@@ -2029,7 +2005,6 @@ async function verifyThrowingPredicateFailsTaskInsteadOfFailVariant(): Promise<v
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, settle } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime.instance(harness, convId).enqueue({ requestId: "pb1", tokens: { [inPlace.id]: ["x"] } }, context);
 	await settle();
@@ -2102,7 +2077,6 @@ async function verifyShellCapExhaustionCancelsBeforeDeadline(lowered: LoweredNet
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime
 		.instance(harness, convId)
@@ -2166,7 +2140,6 @@ async function verifyShellCompensatedTimerRejectsSurprise100msSpike(lowered: Low
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime
 		.instance(harness, convId)
@@ -2239,7 +2212,6 @@ async function verifyDeepNestedJsonStdoutAndGetterResult(): Promise<void> {
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime
 		.instance(harness, convId)
@@ -2329,7 +2301,6 @@ async function verifyThirtyDayShellTimeoutSurvives32BitTimerClamping(): Promise<
 	});
 	const disk = createDisk([runtime.extension], clampingClock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime
 		.instance(harness, convId)
@@ -2517,7 +2488,6 @@ async function verifyShellRedactsSecretsFromOutputAndArtifacts(): Promise<void> 
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime
 		.instance(harness, convId)
@@ -2628,7 +2598,6 @@ async function verifyDepth64EscapedSecretAndCollidingKeyRedaction(): Promise<voi
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime.instance(harness, convId).enqueue(
 		{
@@ -2708,7 +2677,6 @@ async function verifyOversizedDepth65AndProtocolKeyRedaction(): Promise<void> {
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime
 		.instance(harness, convId)
@@ -2785,7 +2753,6 @@ async function runShellAbortGraceCase(
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	const instance = runtime.instance(harness, convId);
 	await instance.enqueue({ requestId: `${name}-1`, tokens: { [placeId("queued")]: ["fail-job"] } }, context);
@@ -2863,7 +2830,6 @@ async function verifyShellPersistedErrorsRedactSecrets(): Promise<void> {
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime
 		.instance(harness, convId)

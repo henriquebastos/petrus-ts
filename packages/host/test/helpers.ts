@@ -1,13 +1,24 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import type { ChildProcess } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import type { Context } from "@earendil-works/chord/context";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { Schema } from "@earendil-works/pi-schema";
 import { compile } from "@earendil-works/pi-schema";
 import type { Clock } from "@petrus/runtime";
-import { onTestFinished } from "vitest";
-import type { NonceSource, SetTimer } from "../src/index.ts";
+import type { TestScope } from "../../../test/test-scope.ts";
+import { combineSignals, currentTestScope, readRetentionEnv } from "../../../test/test-scope.ts";
+import type {
+	CliEnv,
+	NonceSource,
+	OpenPetrusHostOptions,
+	PetrusHost,
+	PetrusServer,
+	PetrusServerOptions,
+	SetTimer,
+} from "../src/index.ts";
+import { defaultHostPaths, openPetrusHost, openPetrusServer } from "../src/index.ts";
+
+export { readRetentionEnv };
 
 /** Validates an unknown value with a `pi-schema` schema in tests without unsafe `as` casts. */
 export function parseWith<T>(schema: Schema<T>, value: unknown): T {
@@ -86,13 +97,102 @@ export function createNonceSource(prefix = "nonce"): NonceSource {
 	};
 }
 
-/** Creates a temporary directory automatically deleted when the current Vitest test ends. */
+/** Creates a temporary directory owned by the active test teardown scope (deleted last). */
 export function makeTempDir(prefix = "petrus-host-"): string {
-	const dir = mkdtempSync(join(tmpdir(), prefix));
-	onTestFinished(() => {
-		rmSync(dir, { recursive: true, force: true });
+	return currentTestScope().makeTempDir(prefix);
+}
+
+/** Registers a spawned child process with the active test teardown scope so it exits before temp dirs are removed. */
+export function registerTestChild(child: ChildProcess, options?: { readonly detached?: boolean }): void {
+	currentTestScope().registerChild(child, options);
+}
+
+/** Registers a detached process group leader PID so teardown terminates it before temp dirs are removed. */
+export function registerTestProcessGroup(pid: number): void {
+	currentTestScope().registerProcessGroup(pid);
+}
+
+/** Registers a gate-release / subprocess-stop hook run before closing resources and removing temp dirs. */
+export function onTestBeforeClose(fn: () => void | Promise<void>): void {
+	currentTestScope().onBeforeClose(fn);
+}
+
+const trackedHosts = new WeakSet<PetrusHost>();
+
+/** Opens a `PetrusHost` wired into the active test teardown scope, wait diagnostics, and `readRetentionEnv()`. */
+export function openTestHost(
+	options: OpenPetrusHostOptions,
+	context: Context = ctx,
+	scope: TestScope = currentTestScope(),
+): Promise<PetrusHost> {
+	const retentionMs = readRetentionEnv();
+	const effectiveOptions: OpenPetrusHostOptions =
+		options.documentRetentionMs === undefined && retentionMs !== undefined
+			? { ...options, documentRetentionMs: retentionMs }
+			: options;
+	return scope.trackOpen(async () => {
+		const host = await openPetrusHost(
+			effectiveOptions,
+			withAbortSignal(combineSignals(context.abortSignal, scope.signal), context),
+		);
+		scope.registerResource(() => host.close(BACKGROUND_CONTEXT));
+		const wrapped: PetrusHost = {
+			...host,
+			waitUntilQuiescent: (waitContext = BACKGROUND_CONTEXT) =>
+				scope.trackWait("host.waitUntilQuiescent", (signal) =>
+					host.waitUntilQuiescent(withAbortSignal(combineSignals(waitContext.abortSignal, signal), waitContext)),
+				),
+			close: (closeContext = BACKGROUND_CONTEXT) =>
+				scope.isTearingDown() ? (scope.teardownPromise() ?? host.close(closeContext)) : host.close(closeContext),
+		};
+		trackedHosts.add(wrapped);
+		return wrapped;
 	});
-	return dir;
+}
+
+/** Opens a `PetrusServer` wired into the active test teardown scope (closed before hosts and temp dirs). */
+export function openTestServer(
+	options: PetrusServerOptions,
+	scope: TestScope = currentTestScope(),
+): Promise<PetrusServer> {
+	return scope.trackOpen(async () => {
+		const server = await openPetrusServer(options);
+		scope.registerServer(() => server.close());
+		return server;
+	});
+}
+
+/** Waits for `host` to become quiescent under wait diagnostics and teardown abort cancellation. */
+export function waitQuiescent(host: PetrusHost, context: Context = ctx): Promise<void> {
+	if (trackedHosts.has(host)) {
+		return host.waitUntilQuiescent(context);
+	}
+	return currentTestScope().trackWait("host.waitUntilQuiescent", (signal) =>
+		host.waitUntilQuiescent(withAbortSignal(combineSignals(context.abortSignal, signal), context)),
+	);
+}
+
+/** Builds a deterministic `CliEnv` whose `openHost` and `openServer` use the originating test scope and retention env. */
+export function createTestCliEnv(
+	cwd: string,
+	overrides: Partial<CliEnv> = {},
+	clock: TestClock = createTestClock(90_000),
+): CliEnv {
+	const scope = currentTestScope();
+	const paths = defaultHostPaths(cwd);
+	return {
+		cwd,
+		defaultDbPath: paths.dbPath,
+		defaultSocketPath: paths.socketPath,
+		readFile: (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined),
+		fileExists: existsSync,
+		clock,
+		setTimer: clock.setTimer,
+		nonce: createNonceSource("cli"),
+		openHost: (opts) => openTestHost(opts, ctx, scope),
+		openServer: (opts) => openTestServer(opts, scope),
+		...overrides,
+	};
 }
 
 /** Sample `.pnet` workflow with one human approval handler transition. */

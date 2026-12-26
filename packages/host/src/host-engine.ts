@@ -1,7 +1,7 @@
 import { posix } from "node:path";
 import type { Store } from "@earendil-works/chord";
 import type { Context } from "@earendil-works/chord/context";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, withAbortSignal, withoutAbortSignal } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { Models } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai";
@@ -50,7 +50,7 @@ import { parsePlay, runPlay } from "@petrus/net-play";
 import type { LoweredNet, ReadNetOptions } from "@petrus/net-text";
 import { readNet } from "@petrus/net-text";
 import type { Marking, Net, SelectionPolicy, Token } from "@petrus/petri-net";
-import { definitionOrder, placeId } from "@petrus/petri-net";
+import { definitionOrder, placeId, tokenKey } from "@petrus/petri-net";
 import type {
 	Batch,
 	Clock,
@@ -75,8 +75,8 @@ import {
 } from "./catalog.ts";
 import type { CommandRunner, IngressRegistry, WatchDirectory, WebhookRouter } from "./ingress.ts";
 import { createWebhookRouter, normalizeWebhookPath } from "./ingress.ts";
-import type { InstanceIngressManager } from "./instance-ingress.ts";
-import { createInstanceIngressManager } from "./instance-ingress.ts";
+import type { AbortPhaseScope, InternalInstanceIngressManager } from "./instance-ingress.ts";
+import { createAbortPhaseScope, createIngressStopError, createScopedIngressManager } from "./instance-ingress.ts";
 import type { LiveFollowTarget, LiveFrameListener, LiveFrameManager } from "./live-manager.ts";
 import { createLiveFrameManager } from "./live-manager.ts";
 import type { DeclarativeDriverBinding, DeclarativeIngressBinding } from "./manifest.ts";
@@ -144,6 +144,8 @@ export type OpenPetrusHostOptions = {
 	readonly onReport?: (report: Report) => void;
 	/** Optional callback receiving ingress sensor runtime errors. */
 	readonly onIngressError?: (error: unknown) => void;
+	/** Optional Pi Durable document cache retention delay in milliseconds (nonnegative safe integer). */
+	readonly documentRetentionMs?: number;
 };
 
 /** Input for static `.pnet` verification via `host.check`. */
@@ -349,7 +351,10 @@ type RuntimeEnvironment = {
 	readonly driverRegistry: DriverRegistry;
 	readonly ingressRegistry: IngressRegistry;
 	readonly webhooks: WebhookRouter;
-	readonly ingressManager: InstanceIngressManager;
+	readonly ingressManager: InternalInstanceIngressManager;
+	readonly closeController: AbortController;
+	readonly pendingStarts: Set<Promise<unknown>>;
+	readonly shutdownRollbackErrors: unknown[];
 	readonly policy: SelectionPolicy;
 	readonly clock: Clock;
 	readonly nonce: NonceSource;
@@ -377,12 +382,34 @@ export async function openPetrusHost(
 	options: OpenPetrusHostOptions,
 	context: Context = BACKGROUND_CONTEXT,
 ): Promise<PetrusHost> {
+	validateDocumentRetentionMs(options.documentRetentionMs);
 	const opened = await resolveHostStorage(options, context);
 	try {
 		return await bootHostWithStorage(options, opened, context);
 	} catch (error) {
-		await opened.close(context);
+		try {
+			await opened.close(withoutAbortSignal(context));
+		} catch (rollbackError) {
+			throw new AggregateError([error, rollbackError], "host open and storage rollback failed", {
+				cause: rollbackError,
+			});
+		}
 		throw error;
+	}
+}
+
+function validateDocumentRetentionMs(value: number | undefined): void {
+	if (value === undefined) {
+		return;
+	}
+	if (!Number.isSafeInteger(value) || value < 0 || Object.is(value, -0)) {
+		throw new RangeError(`documentRetentionMs must be a nonnegative safe integer, got ${String(value)}`);
+	}
+}
+
+function throwIfAborted(context: Context): void {
+	if (context.abortSignal?.aborted === true) {
+		throw abortReasonError(context.abortSignal.reason);
 	}
 }
 
@@ -502,8 +529,14 @@ async function bootHostWithStorage(
 	try {
 		return await initializeAndResumeHost(options, opened, harness, registry, scheduler, context);
 	} catch (error) {
-		scheduler.stop();
-		await harness.close(context);
+		const rollbackErrors: unknown[] = [];
+		runSyncStage(() => {
+			scheduler.stop();
+		}, rollbackErrors);
+		await runAsyncStage(() => harness.close(withoutAbortSignal(context)), rollbackErrors);
+		if (rollbackErrors.length > 0) {
+			throw new AggregateError([error, ...rollbackErrors], "host boot and rollback failed", { cause: error });
+		}
 		throw error;
 	}
 }
@@ -535,6 +568,9 @@ function buildHarnessOptions(
 		setTimer: adaptDurableTimer(options.setTimer),
 		onWake,
 		...(options.onReport !== undefined ? { onReport: options.onReport } : {}),
+		...(options.documentRetentionMs !== undefined
+			? { settings: { documentRetentionMs: options.documentRetentionMs } }
+			: {}),
 	};
 }
 
@@ -549,57 +585,133 @@ async function initializeAndResumeHost(
 	const env = buildRuntimeEnvironment(options, harness, registry);
 	const compiled = new Map<WorkflowVersionId, CompiledWorkflow>();
 	const instancesCache = new Map<string, StoredInstanceRecord>();
+	const bootPhase = createAbortPhaseScope(context.abortSignal);
 	try {
 		// Pre-resume rehydration: read catalog and live tasks BEFORE harness.resume().
 		const rehydratedVersions = await rehydrateActiveVersions(env, compiled, instancesCache, context);
+		throwIfAborted(context);
 		await harness.root(context);
+		throwIfAborted(context);
 		if (options.autoResume !== false) {
 			harness.resume();
 			scheduler.armCurrent();
 		}
-		await activateRehydratedIngress(env, compiled, instancesCache);
-		await replayUninitializedInstances(env, compiled, instancesCache, context);
+		await activateRehydratedInstances(env, compiled, instancesCache, context, bootPhase.signal);
+		throwIfAborted(context);
 		return assembleHostApi(options, opened, env, compiled, instancesCache, rehydratedVersions, scheduler);
 	} catch (error) {
-		await env.ingressManager.stopAll().catch(() => undefined);
+		await rollbackHostBoot(env.ingressManager, bootPhase, error);
 		throw error;
+	} finally {
+		bootPhase.finish();
 	}
 }
 
-async function replayUninitializedInstances(
+async function rollbackHostBoot(
+	ingressManager: InternalInstanceIngressManager,
+	bootPhase: AbortPhaseScope,
+	error: unknown,
+): Promise<void> {
+	try {
+		const stopping = ingressManager.stopAll();
+		bootPhase.abort(error);
+		await stopping;
+	} catch (rollbackError) {
+		throw new AggregateError([error, rollbackError], "host initialization and sensor rollback failed", {
+			cause: rollbackError,
+		});
+	}
+}
+
+type PendingReplayEntry = {
+	readonly record: StoredInstanceRecord;
+	readonly netInstance: NetInstance;
+	readonly flush: () => void;
+};
+
+async function activateRehydratedInstances(
 	env: RuntimeEnvironment,
 	compiled: ReadonlyMap<WorkflowVersionId, CompiledWorkflow>,
 	instancesCache: Map<string, StoredInstanceRecord>,
 	context: Context,
+	bootSignal: AbortSignal,
 ): Promise<void> {
+	const pendingReplay: PendingReplayEntry[] = [];
+	// Pass 1: activate all active instances' sensors (buffered for uninitialized ones) so any conflict fails boot before admission.
 	for (const record of instancesCache.values()) {
-		if (record.archivedAt !== undefined || record.initialized !== false) {
-			continue;
+		if (record.archivedAt === undefined) {
+			const pending = await activateOneRehydratedInstance(env, compiled, record, context, bootSignal);
+			if (pending !== undefined) {
+				pendingReplay.push(pending);
+			}
 		}
-		const workflow = compiled.get(record.versionId);
-		if (workflow === undefined) {
-			continue;
-		}
-		const netInstance = workflow.runtime.instance(env.harness, record.instanceId);
-		await admitPendingInitialTokens(env, netInstance, record, instancesCache, context);
+	}
+	// Pass 2: admit pending initial tokens for uninitialized instances, then flush each buffered sensor gate.
+	for (const entry of pendingReplay) {
+		throwIfAborted(context);
+		await admitPendingInitialTokens(env, entry.netInstance, entry.record, instancesCache, context);
+		entry.flush();
 	}
 }
 
-async function activateRehydratedIngress(
+async function activateOneRehydratedInstance(
 	env: RuntimeEnvironment,
 	compiled: ReadonlyMap<WorkflowVersionId, CompiledWorkflow>,
-	instancesCache: ReadonlyMap<string, StoredInstanceRecord>,
-): Promise<void> {
-	for (const record of instancesCache.values()) {
-		if (record.archivedAt !== undefined) {
-			continue;
-		}
-		const workflow = compiled.get(record.versionId);
-		if (workflow?.version.ingress !== undefined) {
-			const netInstance = workflow.runtime.instance(env.harness, record.instanceId);
-			await env.ingressManager.startForInstance(record.instanceId, workflow.version.ingress, netInstance);
-		}
+	record: StoredInstanceRecord,
+	context: Context,
+	bootSignal: AbortSignal,
+): Promise<PendingReplayEntry | undefined> {
+	throwIfAborted(context);
+	const workflow = compiled.get(record.versionId);
+	if (workflow === undefined) {
+		return undefined;
 	}
+	const netInstance = workflow.runtime.instance(env.harness, record.instanceId);
+	if (record.initialized === false) {
+		const flush = await env.ingressManager.startBufferedForInstance(
+			record.instanceId,
+			workflow.version.ingress,
+			netInstance,
+			context.abortSignal,
+			bootSignal,
+		);
+		throwIfAborted(context);
+		return { record, netInstance, flush };
+	}
+	await env.ingressManager.startForInstanceWithSignal(
+		record.instanceId,
+		workflow.version.ingress,
+		netInstance,
+		context.abortSignal,
+		bootSignal,
+	);
+	throwIfAborted(context);
+	return undefined;
+}
+
+const policyThrownErrors = new WeakSet<object>();
+
+function wrapSelectionPolicy(policy: SelectionPolicy): SelectionPolicy {
+	return (...args) => {
+		try {
+			return policy(...args);
+		} catch (error) {
+			if (typeof error === "object" && error !== null) {
+				policyThrownErrors.add(error);
+			}
+			throw error;
+		}
+	};
+}
+
+function isPolicyThrownError(error: unknown): boolean {
+	if (typeof error !== "object" || error === null) {
+		return false;
+	}
+	if (policyThrownErrors.has(error)) {
+		return true;
+	}
+	return error instanceof AggregateError && error.errors.some((item) => isPolicyThrownError(item));
 }
 
 function buildRuntimeEnvironment(
@@ -614,7 +726,10 @@ function buildRuntimeEnvironment(
 		artifacts: createArtifactStore(harness),
 		driverRegistry: options.driverRegistry ?? createDefaultDriverRegistry(),
 		...ingress,
-		policy: options.policy ?? definitionOrder,
+		closeController: new AbortController(),
+		pendingStarts: new Set(),
+		shutdownRollbackErrors: [],
+		policy: wrapSelectionPolicy(options.policy ?? definitionOrder),
 		clock: options.clock,
 		nonce: options.nonce,
 		defaultStartLimit: options.defaultStartLimit ?? DEFAULT_START_LIMIT,
@@ -628,7 +743,7 @@ function buildIngressEnvironment(
 ): Pick<RuntimeEnvironment, "ingressRegistry" | "webhooks" | "ingressManager"> {
 	const ingressRegistry = options.ingressRegistry ?? createDefaultIngressRegistry();
 	const webhooks = options.webhooks ?? createWebhookRouter();
-	const ingressManager = createInstanceIngressManager({
+	const ingressManager = createScopedIngressManager({
 		harness,
 		registry: ingressRegistry,
 		webhooks,
@@ -807,7 +922,7 @@ function assembleHostApi(
 	});
 	const liveManager = buildLiveManager(options, env, compiled, instancesCache);
 	const ops = createHostOperations(env, compiled, instancesCache);
-	let closed = false;
+	let closePromise: Promise<void> | undefined;
 	return {
 		harness: env.harness,
 		registry: env.registry,
@@ -824,18 +939,72 @@ function assembleHostApi(
 		watchChanges: (listener) => subscribeListener(changeListeners, listener),
 		waitUntilQuiescent: (waitContext = BACKGROUND_CONTEXT) =>
 			waitForHostQuiescence(env.harness, scheduler.waiters, waitContext),
-		close: async (closeContext = BACKGROUND_CONTEXT) => {
-			if (closed) {
-				return;
-			}
-			closed = true;
-			scheduler.stop();
-			commitObs.detach();
-			liveManager.stopAll();
-			await env.ingressManager.stopAll();
-			await closeHarnessAndStorage(env.harness, opened.close, closeContext);
+		close: (closeContext = BACKGROUND_CONTEXT) => {
+			closePromise ??= Promise.resolve().then(() =>
+				shutdownHost(scheduler, commitObs, liveManager, env, opened.close, withoutAbortSignal(closeContext)),
+			);
+			return closePromise;
 		},
 	};
+}
+
+async function shutdownHost(
+	scheduler: WakeScheduler,
+	commitObs: { readonly detach: () => void },
+	liveManager: LiveFrameManager,
+	env: RuntimeEnvironment,
+	closeStorage: (ctx: Context) => Promise<void>,
+	context: Context,
+): Promise<void> {
+	const errors: unknown[] = [];
+	if (!env.closeController.signal.aborted) {
+		env.closeController.abort(createIngressStopError("host closed"));
+	}
+	runSyncStage(() => {
+		scheduler.stop();
+	}, errors);
+	runSyncStage(() => {
+		commitObs.detach();
+	}, errors);
+	runSyncStage(() => {
+		liveManager.stopAll();
+	}, errors);
+	await runAsyncStage(() => env.ingressManager.stopAll(), errors);
+	await runAsyncStage(() => awaitPendingStartsSet(env.pendingStarts), errors);
+	errors.push(...env.shutdownRollbackErrors.splice(0, env.shutdownRollbackErrors.length));
+	await runAsyncStage(() => closeHarnessAndStorage(env.harness, closeStorage, context), errors);
+	throwCollectedErrors(errors);
+}
+
+async function awaitPendingStartsSet(pendingStarts: Set<Promise<unknown>>): Promise<void> {
+	while (pendingStarts.size > 0) {
+		await Promise.allSettled([...pendingStarts]);
+	}
+}
+
+function runSyncStage(stage: () => void, errors: unknown[]): void {
+	try {
+		stage();
+	} catch (error) {
+		errors.push(error);
+	}
+}
+
+async function runAsyncStage(stage: () => Promise<void>, errors: unknown[]): Promise<void> {
+	try {
+		await stage();
+	} catch (error) {
+		errors.push(error);
+	}
+}
+
+function throwCollectedErrors(errors: readonly unknown[]): void {
+	if (errors.length === 1) {
+		throw errors[0];
+	}
+	if (errors.length > 1) {
+		throw new AggregateError(errors, "host close failed");
+	}
 }
 
 async function waitForHostQuiescence(harness: Harness, waiters: Set<() => void>, context: Context): Promise<void> {
@@ -1179,7 +1348,7 @@ function checkDuplicateWebhookPath(binding: DeclarativeIngressBinding, webhookPa
 	webhookPaths.add(normalized);
 }
 
-async function startInstance(
+function startInstance(
 	env: RuntimeEnvironment,
 	readCatalog: (context: Context) => Promise<WorkflowCatalogState>,
 	resolveCompiledVersion: (versionId: WorkflowVersionId, context: Context) => Promise<CompiledWorkflow>,
@@ -1187,9 +1356,26 @@ async function startInstance(
 	input: StartInstanceInput,
 	context: Context,
 ): Promise<StartInstanceResult> {
-	const catalog = await readCatalog(context);
+	const startContext = withHostCloseSignal(context, env.closeController.signal);
+	const started = runStartInstance(env, readCatalog, resolveCompiledVersion, instancesCache, input, startContext);
+	env.pendingStarts.add(started);
+	return started.finally(() => {
+		env.pendingStarts.delete(started);
+	});
+}
+
+async function runStartInstance(
+	env: RuntimeEnvironment,
+	readCatalog: (context: Context) => Promise<WorkflowCatalogState>,
+	resolveCompiledVersion: (versionId: WorkflowVersionId, context: Context) => Promise<CompiledWorkflow>,
+	instancesCache: Map<string, StoredInstanceRecord>,
+	input: StartInstanceInput,
+	startContext: Context,
+): Promise<StartInstanceResult> {
+	throwIfAborted(startContext);
+	const catalog = await readCatalog(startContext);
 	const versionId = resolveStartVersionId(catalog, input);
-	const workflow = await resolveCompiledVersion(versionId, context);
+	const workflow = await resolveCompiledVersion(versionId, startContext);
 	if (workflow.version.workflowId !== input.workflowId) {
 		throw new Error(
 			`version ${versionId} belongs to workflow ${workflow.version.workflowId}, not ${input.workflowId}`,
@@ -1197,7 +1383,7 @@ async function startInstance(
 	}
 	const mergedInitial = mergeMarkings(workflow.lowered.initial, input.initialTokens);
 	validateInitialTokens(workflow.runtime.net, workflow.lowered, mergedInitial);
-	return createAndInitializeInstance(env, workflow, mergedInitial, instancesCache, input, context);
+	return createAndInitializeInstance(env, workflow, mergedInitial, instancesCache, input, startContext);
 }
 
 async function createAndInitializeInstance(
@@ -1206,19 +1392,36 @@ async function createAndInitializeInstance(
 	mergedInitial: Marking,
 	instancesCache: Map<string, StoredInstanceRecord>,
 	input: StartInstanceInput,
-	context: Context,
+	startContext: Context,
 ): Promise<StartInstanceResult> {
-	const conversation = await env.harness.createConversation({ ownership: { kind: "ownerless" } }, context);
+	throwIfAborted(startContext);
+	const conversation = await env.harness.createConversation({ ownership: { kind: "ownerless" } }, startContext);
+	throwIfAborted(startContext);
 	const createdAt = env.clock.now();
 	const record = buildInitialInstanceRecord(conversation.id, workflow, createdAt, mergedInitial, input);
-	await env.harness.commit((tx) => recordInstanceInTx(tx, record), context);
+	await env.harness.commit((tx) => recordInstanceInTx(tx, record), startContext);
 	instancesCache.set(String(record.instanceId), record);
+	const netInstance = workflow.runtime.instance(env.harness, record.instanceId);
+	let admissionStarted = false;
+	let admissionCommitted = false;
 	try {
-		const netInstance = workflow.runtime.instance(env.harness, record.instanceId);
-		// Activate manifest ingress sensors BEFORE admitting initial tokens so sensor conflicts never leave admitted tokens.
-		await env.ingressManager.startForInstance(record.instanceId, workflow.version.ingress, netInstance);
+		throwIfAborted(startContext);
+		// Activate manifest ingress sensors with buffered emissions, admit initial tokens before flushing, then mark initialized.
+		await env.ingressManager.startForInstanceWithSignal(
+			record.instanceId,
+			workflow.version.ingress,
+			netInstance,
+			startContext.abortSignal,
+			undefined,
+			record.initialized === false
+				? async () => {
+						admissionStarted = true;
+						admissionCommitted = await enqueuePendingInitialTokens(netInstance, record, startContext);
+					}
+				: undefined,
+		);
 		if (record.initialized === false) {
-			await admitPendingInitialTokens(env, netInstance, record, instancesCache, context);
+			await markInstanceInitialized(env, record.instanceId, instancesCache, startContext);
 		}
 		return {
 			instanceId: record.instanceId,
@@ -1227,9 +1430,24 @@ async function createAndInitializeInstance(
 			createdAt,
 		};
 	} catch (error) {
-		await rollbackFailedStart(env, instancesCache, record.instanceId, context);
+		await rollbackIfUncommitted(
+			env,
+			instancesCache,
+			record,
+			netInstance,
+			admissionStarted,
+			admissionCommitted,
+			error,
+			startContext,
+		);
 		throw error;
 	}
+}
+
+function withHostCloseSignal(context: Context, closeSignal: AbortSignal): Context {
+	const combined =
+		context.abortSignal === undefined ? closeSignal : AbortSignal.any([context.abortSignal, closeSignal]);
+	return withAbortSignal(combined, context);
 }
 
 function buildInitialInstanceRecord(
@@ -1259,12 +1477,41 @@ async function admitPendingInitialTokens(
 	instancesCache: Map<string, StoredInstanceRecord>,
 	context: Context,
 ): Promise<void> {
+	await enqueuePendingInitialTokens(netInstance, record, context);
+	await markInstanceInitialized(env, record.instanceId, instancesCache, context);
+}
+
+function resolveInitialBatch(record: StoredInstanceRecord): Batch | undefined {
 	const pending = record.pendingInitialTokens;
-	if (pending !== undefined && Object.keys(pending).length > 0) {
-		const requestId = record.initRequestId ?? `init:${String(record.instanceId)}`;
-		await netInstance.enqueue({ requestId, tokens: jsonRecordToMarking(pending) }, context);
+	if (pending === undefined || Object.keys(pending).length === 0) {
+		return undefined;
 	}
-	const updated = await env.harness.commit((tx) => markInstanceInitializedInTx(tx, record.instanceId), context);
+	return {
+		requestId: record.initRequestId ?? `init:${String(record.instanceId)}`,
+		tokens: jsonRecordToMarking(pending),
+	};
+}
+
+async function enqueuePendingInitialTokens(
+	netInstance: NetInstance,
+	record: StoredInstanceRecord,
+	context: Context,
+): Promise<boolean> {
+	const batch = resolveInitialBatch(record);
+	if (batch === undefined) {
+		return false;
+	}
+	await netInstance.enqueue(batch, context);
+	return true;
+}
+
+async function markInstanceInitialized(
+	env: RuntimeEnvironment,
+	instanceId: ConversationId,
+	instancesCache: Map<string, StoredInstanceRecord>,
+	context: Context,
+): Promise<void> {
+	const updated = await env.harness.commit((tx) => markInstanceInitializedInTx(tx, instanceId), context);
 	if (updated !== undefined) {
 		instancesCache.set(String(updated.instanceId), updated);
 	}
@@ -1291,15 +1538,85 @@ function tokenToJsonValue(token: Token): JsonValue {
 	return Object.fromEntries(Object.entries(token).map(([k, v]) => [k, tokenToJsonValue(v)]));
 }
 
+async function rollbackIfUncommitted(
+	env: RuntimeEnvironment,
+	instancesCache: Map<string, StoredInstanceRecord>,
+	record: StoredInstanceRecord,
+	netInstance: NetInstance,
+	admissionStarted: boolean,
+	admissionCommitted: boolean,
+	startError: unknown,
+	context: Context,
+): Promise<void> {
+	if (admissionCommitted) {
+		return;
+	}
+	if (admissionStarted && (await shouldPreserveAdmissionRecord(env, netInstance, record, startError, context))) {
+		return;
+	}
+	await rollbackFailedStart(env, instancesCache, record.instanceId, startError, context);
+}
+
+async function shouldPreserveAdmissionRecord(
+	env: RuntimeEnvironment,
+	netInstance: NetInstance,
+	record: StoredInstanceRecord,
+	startError: unknown,
+	context: Context,
+): Promise<boolean> {
+	if (isPolicyThrownError(startError)) {
+		return false;
+	}
+	const batch = resolveInitialBatch(record);
+	if (batch === undefined) {
+		return false;
+	}
+	const expectedKey = tokenKey(batch.tokens);
+	const readContext = withAbortSignal(env.closeController.signal, withoutAbortSignal(context));
+	try {
+		const state = await netInstance.state(readContext);
+		return hasMatchingIngress(state.log, batch.requestId, expectedKey);
+	} catch (readError) {
+		return isSessionFailedError(readError);
+	}
+}
+
+function isSessionFailedError(error: unknown): boolean {
+	return error instanceof Error && error.name === "SessionFailed";
+}
+
+function hasMatchingIngress(
+	log: readonly { readonly kind: string; readonly requestId?: string; readonly tokens?: Marking }[],
+	requestId: string,
+	expectedKey: string,
+): boolean {
+	const entry = log.find((item) => item.kind === "ingress" && item.requestId === requestId);
+	return entry?.tokens !== undefined && tokenKey(entry.tokens) === expectedKey;
+}
+
 async function rollbackFailedStart(
 	env: RuntimeEnvironment,
 	instancesCache: Map<string, StoredInstanceRecord>,
 	instanceId: ConversationId,
+	startError: unknown,
 	context: Context,
 ): Promise<void> {
-	await env.ingressManager.stopForInstance(instanceId);
+	const rollbackErrors: unknown[] = [];
+	await runAsyncStage(() => env.ingressManager.stopForInstance(instanceId), rollbackErrors);
 	instancesCache.delete(String(instanceId));
-	await env.harness.commit((tx) => removeInstanceInTx(tx, instanceId), context).catch(() => undefined);
+	await runAsyncStage(
+		() => env.harness.commit((tx) => removeInstanceInTx(tx, instanceId), withoutAbortSignal(context)),
+		rollbackErrors,
+	);
+	if (rollbackErrors.length > 0) {
+		const aggregate = new AggregateError([startError, ...rollbackErrors], "instance start and rollback failed", {
+			cause: startError,
+		});
+		if (env.closeController.signal.aborted) {
+			env.shutdownRollbackErrors.push(aggregate);
+		}
+		throw aggregate;
+	}
 }
 
 function validateInitialTokens(net: Net, lowered: LoweredNet, marking: Marking): void {

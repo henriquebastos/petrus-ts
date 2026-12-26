@@ -1,7 +1,6 @@
 import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { copyJson } from "@earendil-works/chord/json";
 import { arr, compile, int, lit, map, obj, opt, str, union, unknown } from "@earendil-works/pi-schema";
@@ -9,8 +8,11 @@ import { readNet } from "@petrus/net-text";
 import type { Marking, Net, PlaceId, Token } from "@petrus/petri-net";
 import { fire, placeId, transitionId } from "@petrus/petri-net";
 import { withHandlers } from "@petrus/runtime";
-import { afterEach, describe, expect, onTestFinished, test } from "vitest";
-import { SIGKILL_PNET, SIGKILL_WORKER_PATH } from "./sigkill-worker.ts";
+import { defineExtension, MemoryStorage } from "@earendil-works/pi-durable";
+import { describe, expect, test } from "vitest";
+import { currentTestScope } from "../../../test/test-scope.ts";
+import { makeTempDir, registerTestChild } from "./disk.ts";
+import { openWorkerHarness, SIGKILL_PNET, SIGKILL_WORKER_PATH } from "./sigkill-worker.ts";
 
 const settledMetaSchema = obj({
 	settledAt: int({ minimum: 0 }),
@@ -108,26 +110,13 @@ function workerArgs(mode: string, nonce: string, files: ScenarioFiles): readonly
 	return [SIGKILL_WORKER_PATH, mode, nonce, files.dbPath, files.storePath, files.dispatchLogPath, files.shellLogPath];
 }
 
-const activeChildren = new Set<ChildProcess>();
-
 function spawnTrackedWorker(args: readonly string[]): ChildProcess {
-	const child = spawn(process.execPath, [...args], { stdio: ["ignore", "pipe", "pipe"] });
-	activeChildren.add(child);
-	const forget = (): void => {
-		activeChildren.delete(child);
-	};
-	child.once("close", forget);
-	child.once("exit", forget);
-	return child;
-}
-
-function killActiveChildren(): void {
-	for (const child of activeChildren) {
-		if (child.exitCode === null && child.signalCode === null) {
-			child.kill("SIGKILL");
-		}
+	if (currentTestScope().isTearingDown()) {
+		throw new Error("cannot spawn worker after test teardown started");
 	}
-	activeChildren.clear();
+	const child = spawn(process.execPath, [...args], { stdio: ["ignore", "pipe", "pipe"] });
+	registerTestChild(child);
+	return child;
 }
 
 function spawnAndKillAtMarker(
@@ -265,18 +254,13 @@ function assertExpectedRecoveryOutput(output: WorkerOutput, analysisNet: Net): v
 }
 
 describe("real SIGKILL crash recovery over SQLite storage", () => {
-	afterEach(killActiveChildren);
-
 	test("recovers across all child-process SIGKILL boundaries with fresh nonces, zero duplicate effects, concrete settledMeta, and independent log replay", async () => {
 		const parsed = readNet(SIGKILL_PNET);
 		if (!parsed.ok) {
 			throw new Error("invalid sigkill pnet");
 		}
 		const replayNet = withHandlers(parsed.value.net, parsed.value.handlers);
-		const dir = mkdtempSync(join(tmpdir(), "petrus-drivers-sigkill-"));
-		onTestFinished(() => {
-			rmSync(dir, { recursive: true, force: true });
-		});
+		const dir = makeTempDir("petrus-drivers-sigkill-");
 
 		const baseFiles = scenarioFiles(dir, "base");
 		const baseline = await runWorkerToCompletion("baseline", "sk-base-1", baseFiles);
@@ -339,4 +323,18 @@ describe("real SIGKILL crash recovery over SQLite storage", () => {
 			expect(recovered).toStrictEqual(baseline);
 		}
 	}, 30_000);
+
+	test("openWorkerHarness opens against injected storage and respects readRetentionEnv", async () => {
+		const session = await openWorkerHarness(
+			"unused.sqlite",
+			defineExtension({ name: "sigkill.smoke.ext" }),
+			new MemoryStorage(),
+		);
+		try {
+			await session.runReady();
+			expect(session.reports).toStrictEqual([]);
+		} finally {
+			await session.close();
+		}
+	});
 });

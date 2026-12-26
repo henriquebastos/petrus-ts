@@ -7,7 +7,7 @@ import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
 import type { Clock, ExecutionInput, HandlerResult } from "@petrus/runtime";
 import { createRuntime, execution } from "@petrus/runtime";
 import fc from "fast-check";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import type { DriverExtension } from "../src/index.ts";
 import {
 	AgentSettled,
@@ -190,7 +190,6 @@ describe("driver contract and bindLoweredNet", () => {
 		});
 		const disk = createDisk([runtime.extension, ...bound.extensions], clock);
 		const { harness, settle } = await disk.open();
-		onTestFinished(() => harness.close(context));
 		const instance = runtime.instance(harness, (await harness.root(context)).id);
 		await instance.enqueue({ requestId: "req-1", tokens: { [placeId("inbox")]: ["a"] } }, context);
 		await settle();
@@ -874,7 +873,6 @@ describe("driver contract and bindLoweredNet", () => {
 		});
 		const disk = createDisk([runtime.extension], createClock(250));
 		const { harness, settle } = await disk.open();
-		onTestFinished(() => harness.close(context));
 		const convId = (await harness.root(context)).id;
 		await runtime
 			.instance(harness, convId)

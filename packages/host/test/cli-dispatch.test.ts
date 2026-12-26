@@ -1,17 +1,18 @@
-import type { ChildProcess } from "node:child_process";
+import type { ChildProcess, ChildProcessByStdio } from "node:child_process";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import type { Readable } from "node:stream";
 import { fc } from "@fast-check/vitest";
 import { describe, expect, test } from "vitest";
+import { currentTestScope } from "../../../test/test-scope.ts";
 import { createNodeCliEnv } from "../bin/petrus.ts";
 import type { CliEnv, ExternalPluginDiscovery, SignalSource } from "../src/index.ts";
 import {
 	BUILTIN_CLI_COMMANDS,
 	collectPluginSearchDirs,
 	createNodePluginDiscovery,
-	defaultHostPaths,
 	deriveSiblingPluginDirs,
 	discoverExternalPlugins,
 	exitCodeForSignal,
@@ -22,7 +23,17 @@ import {
 	runCli,
 	spawnExternalCommand,
 } from "../src/index.ts";
-import { createNonceSource, createTestClock, makeTempDir } from "./helpers.ts";
+import {
+	createNonceSource,
+	createTestCliEnv,
+	createTestClock,
+	makeTempDir,
+	onTestBeforeClose,
+	openTestHost,
+	openTestServer,
+	registerTestChild,
+	registerTestProcessGroup,
+} from "./helpers.ts";
 
 const HOST_PKG_DIR = resolve(import.meta.dirname, "..");
 const PETRUS_BIN = join(HOST_PKG_DIR, "bin", "petrus.ts");
@@ -76,19 +87,7 @@ function makeFakeDiscovery(
 }
 
 function makeBaseCliEnv(cwd: string, overrides: Partial<CliEnv> = {}): CliEnv {
-	const paths = defaultHostPaths(cwd);
-	const clock = createTestClock(50_000);
-	return {
-		cwd,
-		defaultDbPath: paths.dbPath,
-		defaultSocketPath: paths.socketPath,
-		readFile: (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined),
-		fileExists: existsSync,
-		clock,
-		setTimer: clock.setTimer,
-		nonce: createNonceSource("dispatch"),
-		...overrides,
-	};
+	return createTestCliEnv(cwd, { nonce: createNonceSource("dispatch"), ...overrides }, createTestClock(50_000));
 }
 
 function writeExecutableScript(filePath: string, jsBody: string): void {
@@ -121,14 +120,15 @@ function killGroupBestEffort(pid: number | undefined): void {
 
 function waitForExitWithTimeout(child: ChildProcess, timeoutMs = 5_000): Promise<number | null> {
 	return new Promise((resolveExit, rejectExit) => {
-		const timer = setTimeout(() => {
-			killGroupBestEffort(child.pid);
-			rejectExit(new Error(`child timed out waiting to exit after ${String(timeoutMs)}ms`));
-		}, timeoutMs);
-		child.once("exit", (code) => {
+		const onExit = (code: number | null): void => {
 			clearTimeout(timer);
 			resolveExit(code);
-		});
+		};
+		const timer = setTimeout(() => {
+			child.off("exit", onExit);
+			rejectExit(new Error(`child timed out waiting to exit after ${String(timeoutMs)}ms`));
+		}, timeoutMs);
+		child.once("exit", onExit);
 	});
 }
 
@@ -136,6 +136,64 @@ function cleanupLivingChild(child: ChildProcess): void {
 	if (child.exitCode === null && child.signalCode === null) {
 		killGroupBestEffort(child.pid);
 	}
+}
+
+function readPluginPid(readyFile: string): number | undefined {
+	if (!existsSync(readyFile)) {
+		return undefined;
+	}
+	const parsed = Number(readFileSync(readyFile, "utf8").trim());
+	return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
+}
+
+function stopCliGracefullyThenKill(parent: ChildProcess, readyFile: string): Promise<void> {
+	const killKnownPlugin = (): void => {
+		const pid = readPluginPid(readyFile);
+		if (pid !== undefined) {
+			killGroupBestEffort(pid);
+		}
+	};
+	if (parent.exitCode !== null || parent.signalCode !== null) {
+		killKnownPlugin();
+		return Promise.resolve();
+	}
+	return new Promise<void>((resolveStop) => {
+		const finish = (): void => {
+			clearTimeout(timer);
+			killKnownPlugin();
+			resolveStop();
+		};
+		const timer = setTimeout(() => {
+			parent.off("exit", finish);
+			cleanupLivingChild(parent);
+			finish();
+		}, 500);
+		parent.once("exit", finish);
+		try {
+			parent.kill("SIGTERM");
+		} catch {
+			finish();
+		}
+	});
+}
+
+function spawnTrackedCli(
+	binDir: string,
+	dir: string,
+	pluginName: string,
+): ChildProcessByStdio<null, Readable, Readable> {
+	if (currentTestScope().isTearingDown()) {
+		throw new Error("cannot spawn CLI process after test teardown started");
+	}
+	const childEnv = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` };
+	const parent = spawn(process.execPath, [PETRUS_BIN, pluginName], {
+		cwd: dir,
+		env: childEnv,
+		detached: true,
+		stdio: ["ignore", "pipe", "pipe"],
+	});
+	registerTestChild(parent, { detached: true });
+	return parent;
 }
 
 async function runSingleDeliverySignalCheck(
@@ -155,17 +213,12 @@ process.once(${JSON.stringify(signal)}, () => {
   appendFileSync(${JSON.stringify(countFile)}, "1\\n");
   setTimeout(() => process.exit(0), 80);
 });
-writeFileSync(${JSON.stringify(readyFile)}, "ready");
+writeFileSync(${JSON.stringify(readyFile)}, String(process.pid));
 setTimeout(() => process.exit(99), 10_000);`,
 	);
 
-	const childEnv = { ...process.env, PATH: `${binDir}:${process.env.PATH ?? ""}` };
-	const parent = spawn(process.execPath, [PETRUS_BIN, pluginName], {
-		cwd: dir,
-		env: childEnv,
-		detached: true,
-		stdio: ["ignore", "pipe", "pipe"],
-	});
+	const parent = spawnTrackedCli(binDir, dir, pluginName);
+	onTestBeforeClose(() => stopCliGracefullyThenKill(parent, readyFile));
 	let parentStdout = "";
 	parent.stdout.setEncoding("utf8");
 	parent.stdout.on("data", (chunk: string) => {
@@ -173,6 +226,10 @@ setTimeout(() => process.exit(99), 10_000);`,
 	});
 	try {
 		await waitForFile(readyFile);
+		const pid = readPluginPid(readyFile);
+		if (pid !== undefined) {
+			registerTestProcessGroup(pid);
+		}
 		const exitPromise = waitForExitWithTimeout(parent);
 		const targetPid = parent.pid ?? -1;
 		expect(targetPid).toBeGreaterThan(0);
@@ -182,7 +239,7 @@ setTimeout(() => process.exit(99), 10_000);`,
 		expect(parentStdout).toBe("");
 		expect(readFileSync(countFile, "utf8")).toBe("1\n");
 	} finally {
-		cleanupLivingChild(parent);
+		await stopCliGracefullyThenKill(parent, readyFile);
 	}
 }
 
@@ -436,7 +493,12 @@ describe("git-style external subcommand dispatch", () => {
 		const searchDirs = collectPluginSearchDirs(`${binA}::./rel-bin:.///`, [binA, binB], root, ":");
 		expect(searchDirs).toStrictEqual([binA, `${root}/rel-bin`, root, binB]);
 
-		const nodeEnv = createNodeCliEnv(root, { pathEnv: binB, extraPluginDirs: [binA] });
+		const nodeEnv = createNodeCliEnv(root, {
+			pathEnv: binB,
+			extraPluginDirs: [binA],
+			openHost: openTestHost,
+			openServer: openTestServer,
+		});
 		expect(nodeEnv.pluginDiscovery?.searchDirs).toContain(realBinB);
 	});
 
@@ -454,6 +516,10 @@ setTimeout(() => process.exit(99), 10_000);`,
 		);
 		const termSignals = createFakeSignalSource();
 		const termPromise = spawnExternalCommand(termScript, [], { cwd: dir }, termSignals.source);
+		onTestBeforeClose(async () => {
+			termSignals.emit("SIGTERM");
+			await termPromise;
+		});
 		await waitForFile(readyTerm);
 		expect(termSignals.listenerCount("SIGINT")).toBe(1);
 		expect(termSignals.listenerCount("SIGTERM")).toBe(1);
@@ -476,6 +542,10 @@ setTimeout(() => process.exit(99), 10_000);`,
 		);
 		const intSignals = createFakeSignalSource();
 		const intPromise = spawnExternalCommand(intScript, [], { cwd: dir }, intSignals.source);
+		onTestBeforeClose(async () => {
+			intSignals.emit("SIGINT");
+			await intPromise;
+		});
 		await waitForFile(readyInt);
 		intSignals.emit("SIGINT");
 		const intResult = await intPromise;

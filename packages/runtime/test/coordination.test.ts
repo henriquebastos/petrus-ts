@@ -6,7 +6,7 @@ import { defineTask, MemoryStorage } from "@earendil-works/pi-durable";
 import { commitWrites } from "@earendil-works/pi-durable/testing";
 import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
 import type { Net, Transition } from "@petrus/petri-net";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, test } from "vitest";
 import fc from "fast-check";
 import type { ExecutionInput, HandlerResult, HandlerTransition, NetInstanceHost, Runtime } from "../src/index.ts";
 import { createRuntime, execution } from "../src/index.ts";
@@ -61,7 +61,6 @@ async function opened(
 	readonly instance: ReturnType<Runtime["instance"]>;
 }> {
 	const process = await disk.open();
-	onTestFinished(() => process.harness.close(context));
 	const instance = runtime.instance(process.harness, (await process.harness.root(context)).id);
 	return { process, instance };
 }

@@ -9,6 +9,7 @@ import { MemoryStorage, ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable"
 import { operationId } from "@petrus/drivers";
 import { placeId, transitionId } from "@petrus/petri-net";
 import { describe, expect, test } from "vitest";
+import { currentTestScope } from "../../../test/test-scope.ts";
 import type { CliEnv, CommandRunner, IngressExtension, SetTimer, WatchDirectory } from "../src/index.ts";
 import {
 	connectSocketLink,
@@ -21,14 +22,22 @@ import {
 	gitLocalConfigSchema,
 	hostLockNameForPath,
 	MAX_TIMER_SLICE_MS,
-	openPetrusHost,
-	openPetrusServer,
 	PetrusHostContract,
 	runCli,
 	SensorCursorsDoc,
 	WorkflowCatalogDoc,
 } from "../src/index.ts";
-import { createNonceSource, createTestClock, ctx, humanGatePnet, makeTempDir, pureOrderPnet } from "./helpers.ts";
+import {
+	createNonceSource,
+	createTestClock,
+	ctx,
+	humanGatePnet,
+	makeTempDir,
+	openTestHost,
+	openTestServer,
+	pureOrderPnet,
+	registerTestChild,
+} from "./helpers.ts";
 import { SIGKILL_LOCK_HOLDER_PATH } from "./sigkill-lock-holder.ts";
 
 const okOrErrPnet = `
@@ -117,6 +126,7 @@ async function waitUntil(check: () => Promise<boolean>, limit = 100): Promise<vo
 
 async function spawnSigkillLockHolder(sqlitePath: string): Promise<void> {
 	const child = spawn(process.execPath, [SIGKILL_LOCK_HOLDER_PATH, sqlitePath], { stdio: ["ignore", "pipe", "pipe"] });
+	registerTestChild(child);
 	await new Promise<void>((resolveReady, rejectReady) => {
 		let out = "";
 		child.stdout.on("data", (chunk: Buffer) => {
@@ -144,7 +154,7 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 		const fake1 = createFauxReplyModels(badReply);
 		const clock = createTestClock(10_000);
 		const pi1 = createPiAgentPort({ defaultAgent: { model: fake1.ref } });
-		const host1 = await openPetrusHost(
+		const host1 = await openTestHost(
 			{
 				storage: new MemoryStorage(),
 				models: fake1.models,
@@ -197,7 +207,7 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 			seenDelays.push(ms);
 			return clock.setTimer(cb, ms);
 		};
-		const host = await openPetrusHost(
+		const host = await openTestHost(
 			{ storage: new MemoryStorage(), clock, setTimer: clampedTimer, nonce: createNonceSource("r2-1b") },
 			ctx,
 		);
@@ -262,10 +272,11 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 	});
 
 	test("2a, 1i, 1h, 3f: validates ingress config on deploy, activates sensors before init, replays uninitialized instances, and cleans up failed boot sensors", async () => {
+		const scope = currentTestScope();
 		const dir = makeTempDir("petrus-r2-lifecycle-");
 		const sqlitePath = join(dir, "life.sqlite");
 		const clock = createTestClock(20_000);
-		const host = await openPetrusHost(
+		const host = await openTestHost(
 			{ sqlitePath, clock, setTimer: clock.setTimer, nonce: createNonceSource("r2-life") },
 			ctx,
 		);
@@ -339,9 +350,10 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 			}, ctx);
 			await host.close(ctx);
 
-			const restarted = await openPetrusHost(
+			const restarted = await openTestHost(
 				{ sqlitePath, clock, setTimer: clock.setTimer, nonce: createNonceSource("r2-life-2") },
 				ctx,
+				scope,
 			);
 			try {
 				await restarted.waitUntilQuiescent(ctx);
@@ -357,10 +369,11 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 		}
 
 		// 3f: failed boot rehydration stops all previously started sensors so none leak!
-		await assertBootSensorFailureStopsEarlierSensors(clock);
+		await assertBootSensorFailureStopsEarlierSensors(clock, scope);
 	});
 
 	test("1k: external CLI AgentPort persists dispatch handles durably across SQLite restart", async () => {
+		const scope = currentTestScope();
 		const dir = makeTempDir("petrus-r2-1k-");
 		const sqlitePath = join(dir, "ext-agent.sqlite");
 		const clock = createTestClock(30_000);
@@ -370,9 +383,10 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 			return Promise.resolve({ exitCode: 0, stdout: `ag-conv-${String(calls)}\n`, stderr: "" });
 		};
 		const port1 = createAntigravityCliAgentPort({ runCommand: runner });
-		const host1 = await openPetrusHost(
+		const host1 = await openTestHost(
 			{ sqlitePath, clock, setTimer: clock.setTimer, nonce: createNonceSource("1k-1"), agentPort: port1 },
 			ctx,
+			scope,
 		);
 		port1.attach(host1.harness);
 		const ac = new AbortController();
@@ -392,9 +406,10 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 
 		// Restart with a fresh port instance -> findByOperationId recovers from ExternalAgentBindingsDoc in SQLite!
 		const port2 = createAntigravityCliAgentPort({ runCommand: runner });
-		const host2 = await openPetrusHost(
+		const host2 = await openTestHost(
 			{ sqlitePath, clock, setTimer: clock.setTimer, nonce: createNonceSource("1k-2"), agentPort: port2 },
 			ctx,
+			scope,
 		);
 		port2.attach(host2.harness);
 		try {
@@ -407,6 +422,7 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 	});
 
 	test("2d: git.local recovers from crash between emit and cursor commit without RequestConflict", async () => {
+		const scope = currentTestScope();
 		const dir = makeTempDir("petrus-r2-2d-");
 		const sqlitePath = join(dir, "git-crash.sqlite");
 		const clock = createTestClock(40_000);
@@ -414,7 +430,7 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 		let headSha = "sha-1";
 		const runner: CommandRunner = () => Promise.resolve({ exitCode: 0, stdout: `${headSha}\n`, stderr: "" });
 
-		const host1 = await openPetrusHost(
+		const host1 = await openTestHost(
 			{
 				sqlitePath,
 				clock,
@@ -424,6 +440,7 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 				onIngressError: (err) => errors.push(err),
 			},
 			ctx,
+			scope,
 		);
 		await host1.deploy({
 			workflowId: "git-crash",
@@ -456,7 +473,7 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 
 		// HEAD moved to sha-2 while host was down -> restart replays pending seq=1 idempotently, then emits seq=2 (sha-2)!
 		headSha = "sha-2";
-		const host2 = await openPetrusHost(
+		const host2 = await openTestHost(
 			{
 				sqlitePath,
 				clock,
@@ -466,6 +483,7 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 				onIngressError: (err) => errors.push(err),
 			},
 			ctx,
+			scope,
 		);
 		try {
 			await waitUntil(
@@ -483,7 +501,7 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 
 	test("2h: rejects archiving paused instances and serializes concurrent archive vs enqueue", async () => {
 		const clock = createTestClock(50_000);
-		const host = await openPetrusHost(
+		const host = await openTestHost(
 			{ storage: new MemoryStorage(), clock, setTimer: clock.setTimer, nonce: createNonceSource("r2-2h") },
 			ctx,
 		);
@@ -533,8 +551,9 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 			nonce: createNonceSource("r2-cli"),
 			openHost: (opts) => {
 				hostOpenedCount += 1;
-				return openPetrusHost(opts, ctx);
+				return openTestHost(opts, ctx);
 			},
+			openServer: openTestServer,
 		};
 
 		// 2i & 2c: negative, out-of-range, missing, or non-numeric --port/--view fails BEFORE opening host (0 opens!)
@@ -566,14 +585,14 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 		const dir = makeTempDir("petrus-r2-ipc-");
 		const socketPath = join(dir, "daemon.sock");
 		const clock = createTestClock(70_000);
-		const host = await openPetrusHost(
+		const host = await openTestHost(
 			{ storage: new MemoryStorage(), clock, setTimer: clock.setTimer, nonce: createNonceSource("r2-ipc") },
 			ctx,
 		);
-		const server = await openPetrusServer({ host, socketPath });
+		const server = await openTestServer({ host, socketPath });
 		try {
 			// 3g: a second daemon attempting to bind the same live Unix socket fails cleanly without replacing it!
-			await expect(openPetrusServer({ host, socketPath })).rejects.toThrow("already in use by a live daemon");
+			await expect(openTestServer({ host, socketPath })).rejects.toThrow("already in use by a live daemon");
 
 			// 2j: connect directly with a real Chord v2 Host over connectSocketLink(socketPath)!
 			type LocalP = Principal & { readonly kind: "local"; readonly id: string };
@@ -600,12 +619,12 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 		// 1d safety: regular file at socketPath MUST be rejected and NEVER unlinked!
 		const regularFile = join(dir, "do-not-delete.txt");
 		writeFileSync(regularFile, "precious data", "utf8");
-		const host2 = await openPetrusHost(
+		const host2 = await openTestHost(
 			{ storage: new MemoryStorage(), clock, setTimer: clock.setTimer, nonce: createNonceSource("r2-ipc2") },
 			ctx,
 		);
 		try {
-			await expect(openPetrusServer({ host: host2, socketPath: regularFile })).rejects.toThrow(
+			await expect(openTestServer({ host: host2, socketPath: regularFile })).rejects.toThrow(
 				"not a Unix domain socket",
 			);
 			expect(readFileSync(regularFile, "utf8")).toBe("precious data");
@@ -613,7 +632,7 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 			// 3g: real stale Unix domain socket (left by a SIGKILLed listener) IS safely reclaimed!
 			const staleSock = join(dir, "stale.sock");
 			await spawnSigkillUnixSocketHolder(staleSock);
-			const reclaimed = await openPetrusServer({ host: host2, socketPath: staleSock });
+			const reclaimed = await openTestServer({ host: host2, socketPath: staleSock });
 			await reclaimed.close();
 		} finally {
 			await host2.close(ctx);
@@ -648,7 +667,7 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 			},
 		});
 		const reg = createDefaultIngressRegistry().register(eagerSensor).register(failSensor);
-		const host1 = await openPetrusHost(
+		const host1 = await openTestHost(
 			{
 				storage: new MemoryStorage(),
 				clock,
@@ -690,7 +709,7 @@ async function assertNeverCoercedToOk(
 ): Promise<void> {
 	const fake = createFauxReplyModels(reply);
 	const pi = createPiAgentPort({ defaultAgent: { model: fake.ref } });
-	const host = await openPetrusHost(
+	const host = await openTestHost(
 		{
 			storage: new MemoryStorage(),
 			models: fake.models,
@@ -724,6 +743,7 @@ async function spawnSigkillUnixSocketHolder(socketPath: string): Promise<void> {
 	const child = spawn(process.execPath, ["--input-type=module", "-e", script, socketPath], {
 		stdio: ["ignore", "pipe", "pipe"],
 	});
+	registerTestChild(child);
 	await new Promise<void>((resolveReady, rejectReady) => {
 		let out = "";
 		child.stdout.on("data", (chunk: Buffer) => {
@@ -750,7 +770,7 @@ async function assertMultiRefGitLocalSensors(clock: ReturnType<typeof createTest
 		const ref = args[1] ?? "HEAD";
 		return Promise.resolve({ exitCode: 0, stdout: ref === "main" ? "sha-1\n" : "sha-2\n", stderr: "" });
 	};
-	const host = await openPetrusHost(
+	const host = await openTestHost(
 		{
 			storage: new MemoryStorage(),
 			clock,
@@ -792,8 +812,11 @@ async function assertMultiRefGitLocalSensors(clock: ReturnType<typeof createTest
 	}
 }
 
-async function assertBootSensorFailureStopsEarlierSensors(clock: ReturnType<typeof createTestClock>): Promise<void> {
-	const dir = makeTempDir("petrus-r2-3f-");
+async function assertBootSensorFailureStopsEarlierSensors(
+	clock: ReturnType<typeof createTestClock>,
+	scope: ReturnType<typeof currentTestScope>,
+): Promise<void> {
+	const dir = scope.makeTempDir("petrus-r2-3f-");
 	const sqlitePath = join(dir, "boot-fail.sqlite");
 	let stoppedCount = 0;
 	let failSecondBoot = false;
@@ -818,9 +841,10 @@ async function assertBootSensorFailureStopsEarlierSensors(clock: ReturnType<type
 		},
 	});
 	const registry = createDefaultIngressRegistry().register(okSensor).register(flakySensor);
-	const h1 = await openPetrusHost(
+	const h1 = await openTestHost(
 		{ sqlitePath, clock, setTimer: clock.setTimer, nonce: createNonceSource("3f-1"), ingressRegistry: registry },
 		ctx,
+		scope,
 	);
 	await h1.deploy({
 		workflowId: "wf-1",
@@ -837,9 +861,10 @@ async function assertBootSensorFailureStopsEarlierSensors(clock: ReturnType<type
 	stoppedCount = 0;
 	failSecondBoot = true;
 	await expect(
-		openPetrusHost(
+		openTestHost(
 			{ sqlitePath, clock, setTimer: clock.setTimer, nonce: createNonceSource("3f-2"), ingressRegistry: registry },
 			ctx,
+			scope,
 		),
 	).rejects.toThrow("boom on boot rehydration");
 	expect(stoppedCount).toBe(1);
@@ -851,7 +876,7 @@ async function assertDistinctFsWatchSensorRequestIds(clock: ReturnType<typeof cr
 		handlers.set(dir, onChange);
 		return () => undefined;
 	};
-	const host = await openPetrusHost(
+	const host = await openTestHost(
 		{
 			storage: new MemoryStorage(),
 			clock,

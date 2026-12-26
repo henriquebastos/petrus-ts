@@ -111,17 +111,50 @@ function buildServerHandle(
 	ipc: IpcChordHandle | undefined,
 	sseEnders: Set<() => void>,
 ): PetrusServer {
+	let closePromise: Promise<void> | undefined;
 	return {
 		port: tcp?.port,
 		url: tcp !== undefined ? `http://127.0.0.1:${String(tcp.port)}` : undefined,
 		socketPath: ipc?.socketPath,
-		close: async () => {
-			for (const end of sseEnders) {
-				end();
-			}
-			await closeTcpAndIpc(tcp?.server, ipc);
+		close: () => {
+			closePromise ??= Promise.resolve().then(() => closeServerResources(tcp?.server, ipc, sseEnders));
+			return closePromise;
 		},
 	};
+}
+
+async function closeServerResources(
+	tcp: Server | undefined,
+	ipc: IpcChordHandle | undefined,
+	sseEnders: Set<() => void>,
+): Promise<void> {
+	const errors: unknown[] = [];
+	endSseConnections(sseEnders, errors);
+	try {
+		await closeTcpAndIpc(tcp, ipc);
+	} catch (error) {
+		errors.push(error);
+	}
+	rethrowServerCloseErrors(errors);
+}
+
+function endSseConnections(sseEnders: Set<() => void>, errors: unknown[]): void {
+	for (const end of [...sseEnders]) {
+		try {
+			end();
+		} catch (error) {
+			errors.push(error);
+		}
+	}
+}
+
+function rethrowServerCloseErrors(errors: readonly unknown[]): void {
+	if (errors.length === 1) {
+		throw errors[0];
+	}
+	if (errors.length > 1) {
+		throw new AggregateError(errors, "server close failed");
+	}
 }
 
 async function listenIpcIfNeeded(

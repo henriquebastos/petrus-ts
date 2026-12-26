@@ -14,6 +14,8 @@ export type NodeCliEnvOptions = {
 	readonly pathEnv?: string;
 	readonly extraPluginDirs?: readonly string[];
 	readonly spawnExternal?: ExternalCommandRunner;
+	readonly openHost?: CliEnv["openHost"];
+	readonly openServer?: CliEnv["openServer"];
 };
 
 /** Creates a Promise that resolves on the first `SIGINT` or `SIGTERM` and cleans up its signal listeners. */
@@ -56,11 +58,21 @@ function defaultOnReady(output: string): void {
 
 function resolveNodeCliCallbacks(
 	options: NodeCliEnvOptions,
-): Pick<CliEnv, "onReady" | "waitForShutdown" | "spawnExternal"> {
+): Pick<CliEnv, "onReady" | "waitForShutdown" | "spawnExternal" | "openHost" | "openServer"> {
 	return {
 		onReady: options.onReady ?? defaultOnReady,
 		waitForShutdown: options.waitForShutdown ?? createSignalShutdown,
 		spawnExternal: options.spawnExternal ?? spawnExternalCommand,
+		...optionalNodeCliHostSeams(options),
+	};
+}
+
+function optionalNodeCliHostSeams(
+	options: Pick<NodeCliEnvOptions, "openHost" | "openServer">,
+): Pick<CliEnv, "openHost" | "openServer"> {
+	return {
+		...(options.openHost !== undefined ? { openHost: options.openHost } : {}),
+		...(options.openServer !== undefined ? { openServer: options.openServer } : {}),
 	};
 }
 
@@ -85,17 +97,20 @@ type BinIo = {
 	readonly writeStdout: (text: string) => void;
 	readonly writeStderr: (text: string) => void;
 	readonly waitForShutdown?: () => Promise<void>;
+	readonly openHost?: CliEnv["openHost"];
+	readonly openServer?: CliEnv["openServer"];
 };
 
 /** Runs the CLI entrypoint writing stdout/stderr to `io` and returning the process exit code. */
 export async function runBin(argv: readonly string[], cwd: string, io: BinIo): Promise<number> {
 	const readyState = { printed: false };
-	const envOptions = {
+	const envOptions: NodeCliEnvOptions = {
 		onReady: (output: string) => {
 			readyState.printed = true;
 			io.writeStdout(output);
 		},
 		...(io.waitForShutdown !== undefined ? { waitForShutdown: io.waitForShutdown } : {}),
+		...optionalNodeCliHostSeams(io),
 	};
 	const result = await runCli(argv, createNodeCliEnv(cwd, envOptions));
 	flushCliOutput(result, readyState.printed, io);

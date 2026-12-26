@@ -123,13 +123,37 @@ export function createLiveFrameManager(options: LiveFrameManagerOptions): LiveFr
 		activeCount: () => sessions.size,
 		stopAll: () => {
 			stopped = true;
-			for (const session of sessions.values()) {
-				session.cancelIdle?.();
-				session.follower.stop();
-			}
+			const snapshot = [...sessions.values()];
 			sessions.clear();
+			stopLiveSessions(snapshot);
 		},
 	};
+}
+
+function stopLiveSessions(snapshot: readonly ActiveSession[]): void {
+	const errors: unknown[] = [];
+	for (const session of snapshot) {
+		runStopStep(() => {
+			session.cancelIdle?.();
+		}, errors);
+		runStopStep(() => {
+			session.follower.stop();
+		}, errors);
+	}
+	if (errors.length === 1) {
+		throw errors[0];
+	}
+	if (errors.length > 1) {
+		throw new AggregateError(errors, "failed to stop live sessions");
+	}
+}
+
+function runStopStep(step: () => void, errors: unknown[]): void {
+	try {
+		step();
+	} catch (error) {
+		errors.push(error);
+	}
 }
 
 function createUnsubscribe(

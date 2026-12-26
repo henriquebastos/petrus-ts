@@ -4,7 +4,8 @@ import { MemoryStorage } from "@earendil-works/pi-durable";
 import { scriptedAgentPort } from "@petrus/drivers";
 import { placeId } from "@petrus/petri-net";
 import { describe, expect, test } from "vitest";
-import { openPetrusHost, workflowExtensionName } from "../src/index.ts";
+import { currentTestScope } from "../../../test/test-scope.ts";
+import { workflowExtensionName } from "../src/index.ts";
 import {
 	agentThenHumanPnet,
 	createNonceSource,
@@ -12,17 +13,19 @@ import {
 	ctx,
 	humanGatePnet,
 	makeTempDir,
+	openTestHost,
 	pureOrderPnet,
 } from "./helpers.ts";
 
 describe("PetrusHost engine: pre-resume rehydration, immutable versioning, tombstones, and inbox", () => {
 	test("rehydrates active workflow versions BEFORE harness.resume() across SQLite restart with zero missing_task", async () => {
+		const scope = currentTestScope();
 		const dir = makeTempDir();
 		const sqlitePath = join(dir, "rehydrate.sqlite");
 		const clock = createTestClock(10_000);
 		const nonce = createNonceSource("boot1");
 
-		const host1 = await openPetrusHost({ sqlitePath, clock, setTimer: clock.setTimer, nonce }, ctx);
+		const host1 = await openTestHost({ sqlitePath, clock, setTimer: clock.setTimer, nonce }, ctx, scope);
 		const deployed = await host1.deploy(
 			{
 				workflowId: "gate",
@@ -60,9 +63,10 @@ describe("PetrusHost engine: pre-resume rehydration, immutable versioning, tombs
 		// Simulate daemon restart on the exact same SQLite database.
 		await host1.close(ctx);
 
-		const host2 = await openPetrusHost(
+		const host2 = await openTestHost(
 			{ sqlitePath, clock, setTimer: clock.setTimer, nonce: createNonceSource("boot2") },
 			ctx,
+			scope,
 		);
 		try {
 			expect(host2.rehydratedVersions).toStrictEqual([deployed.versionId]);
@@ -97,7 +101,7 @@ describe("PetrusHost engine: pre-resume rehydration, immutable versioning, tombs
 	test("keeps workflow versions immutable on re-deploy so running v1 instances are untouched while new ones run v2", async () => {
 		const storage = new MemoryStorage();
 		const clock = createTestClock(20_000);
-		const host = await openPetrusHost(
+		const host = await openTestHost(
 			{ storage, clock, setTimer: clock.setTimer, nonce: createNonceSource("imm") },
 			ctx,
 		);
@@ -160,7 +164,7 @@ describe("PetrusHost engine: pre-resume rehydration, immutable versioning, tombs
 		const port = scriptedAgentPort({
 			steps: [{ result: { variant: "ok", summary: "reviewed" } }],
 		});
-		const host = await openPetrusHost(
+		const host = await openTestHost(
 			{
 				storage,
 				clock,

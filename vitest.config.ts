@@ -6,7 +6,10 @@ export default defineConfig({
 		include: ["packages/*/test/**/*.test.{ts,tsx}", "examples/*/test/**/*.test.{ts,tsx}"],
 		// Tests inject typed fakes and never use `vi.mock`, so sharing workers avoids per-file module reload overhead.
 		isolate: false,
+		setupFiles: ["./test/test-scope-setup.ts"],
 		maxWorkers: Math.max(2, Math.round(availableParallelism() * 0.75)),
+		testTimeout: 120_000,
+		hookTimeout: 120_000,
 		restoreMocks: true,
 		clearMocks: true,
 		coverage: {

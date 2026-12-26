@@ -6,7 +6,7 @@
  * Run from the repository root (the gate test runs it from a sandbox copy).
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Extractor, ExtractorConfig, ExtractorLogLevel } from "@microsoft/api-extractor";
@@ -86,17 +86,37 @@ function parseOptions(argv: readonly string[]): CliOptions {
 	return { update, packages: unique.length === 0 ? reportedPackages : unique };
 }
 
+function writeEmitTsconfig(outDir: string, packageFolder: string, tsconfig: string): string {
+	mkdirSync(outDir, { recursive: true });
+	const pkgNodeModules = join(packageFolder, "node_modules");
+	if (existsSync(pkgNodeModules)) {
+		symlinkSync(pkgNodeModules, join(outDir, "node_modules"));
+	}
+	const emitConfig = join(outDir, "tsconfig.api.json");
+	writeFileSync(
+		emitConfig,
+		JSON.stringify({
+			extends: tsconfig,
+			compilerOptions: { rootDir: packageFolder },
+			include: [join(packageFolder, "src", "**", "*")],
+		}),
+		"utf8",
+	);
+	return emitConfig;
+}
+
 function checkPackage(name: string, declarations: string, update: boolean): CheckOutcome {
 	const packageFolder = join(root, "packages", name);
 	const outDir = join(declarations, name);
 	const tsconfig = join(packageFolder, "tsconfig.json");
+	const emitConfig = writeEmitTsconfig(outDir, packageFolder, tsconfig);
 	const reportFolder = join(packageFolder, "api");
 	if (update) {
 		mkdirSync(reportFolder, { recursive: true });
 	}
 	const emit = spawnSync(
 		tsc,
-		["-p", tsconfig, "--noEmit", "false", "--declaration", "--emitDeclarationOnly", "--outDir", outDir],
+		["-p", emitConfig, "--noEmit", "false", "--declaration", "--emitDeclarationOnly", "--outDir", outDir],
 		{ stdio: "inherit" },
 	);
 	if (emit.error !== undefined || emit.status !== 0) {
@@ -145,6 +165,10 @@ function reportFailures(outcomes: readonly { readonly name: string; readonly out
 const options = parseOptions(process.argv.slice(2));
 const declarations = mkdtempSync(join(tmpdir(), "petrus-api-"));
 try {
+	const rootNodeModules = join(root, "node_modules");
+	if (existsSync(rootNodeModules)) {
+		symlinkSync(rootNodeModules, join(declarations, "node_modules"));
+	}
 	const outcomes = options.packages.map((name) => ({
 		name,
 		outcome: checkPackage(name, declarations, options.update),

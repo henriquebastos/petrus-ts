@@ -10,7 +10,7 @@ import {
 } from "node:fs";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
-import type { ConversationId, Wake } from "@earendil-works/pi-durable";
+import type { ConversationId, Storage, Wake } from "@earendil-works/pi-durable";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { compile, int, map, obj, str } from "@earendil-works/pi-schema";
@@ -35,6 +35,7 @@ import {
 	PendingOpsDoc,
 	scriptedAgentPort,
 } from "../src/index.ts";
+import { readRetentionEnv } from "./disk.ts";
 
 /** Absolute path to this worker script for spawning real child-process `SIGKILL` recovery runs. */
 export const SIGKILL_WORKER_PATH: string = import.meta.filename;
@@ -225,11 +226,13 @@ function buildWorkerShellRunner(mode: string, shellLogPath: string): ShellRunner
 	};
 }
 
-async function openWorkerHarness(
+export async function openWorkerHarness(
 	dbPath: string,
 	extension: ReturnType<typeof createRuntime>["extension"],
+	storageOverride?: Storage,
 ): Promise<WorkerSession> {
-	const storage = await openNodeSqliteStorage(dbPath);
+	const retentionMs = readRetentionEnv();
+	const storage = storageOverride ?? (await openNodeSqliteStorage(dbPath));
 	const registry = createRegistry();
 	registry.install(extension);
 	const reports: string[] = [];
@@ -252,6 +255,7 @@ async function openWorkerHarness(
 			onReport: (report) => {
 				reports.push(`${report.kind}:${String(report.error)}`);
 			},
+			...(retentionMs !== undefined ? { settings: { documentRetentionMs: retentionMs } } : {}),
 		},
 		BACKGROUND_CONTEXT,
 	);

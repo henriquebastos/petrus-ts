@@ -1,10 +1,20 @@
-import { execFile } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import { basename } from "node:path";
 import type { Schema } from "@earendil-works/pi-schema";
 import { bool, compile, int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
 import { placeId } from "@petrus/petri-net";
-import type { CommandRunner, IngressEmit, IngressEnv, IngressExtension, IngressHandle } from "../ingress.ts";
+import type {
+	CommandRunner,
+	CommandRunResult,
+	IngressEmit,
+	IngressEnv,
+	IngressExtension,
+	IngressHandle,
+} from "../ingress.ts";
 import { defineIngress } from "../ingress.ts";
+import { isIngressStopError } from "../instance-ingress.ts";
+import type { SetTimer } from "../seams.ts";
 
 /** In-flight commit emission reserved before `emit` so crashes never wedge on `RequestConflict`. */
 export type GitPendingCommit = {
@@ -51,33 +61,229 @@ export const gitLocalConfigSchema: Schema<GitLocalSensorConfig> = obj({
 });
 
 const DEFAULT_GIT_POLL_MS = 2_000;
+const ABORT_KILL_GRACE_MS = 500;
+const DEFAULT_MAX_BUFFER_BYTES = 1024 * 1024;
 
-/** Default local command runner backed by `node:child_process` `execFile`. */
-export const nodeCommandRunner: CommandRunner = (command, args, options) =>
-	new Promise((resolveRun) => {
-		execFile(
-			command,
-			[...args],
-			{ cwd: options.cwd, signal: options.signal, encoding: "utf8" },
-			(error, stdout, stderr) => {
-				const exitCode = resolveExitCode(error);
-				resolveRun({ exitCode, stdout, stderr });
-			},
-		);
-	});
-
-function resolveExitCode(error: unknown): number | null {
-	if (error === null || error === undefined) {
-		return 0;
-	}
-	return readNumericCode(error);
+function defaultProcessTimer(callback: () => void, delayMs: number): () => void {
+	// Default wall-clock timer seam for OS child-process SIGKILL escalation (independent of workflow simulation Clock).
+	const grace = AbortSignal.timeout(delayMs);
+	grace.addEventListener("abort", callback, { once: true });
+	return () => {
+		grace.removeEventListener("abort", callback);
+	};
 }
 
-function readNumericCode(error: unknown): number | null {
-	if (typeof error !== "object" || error === null || !("code" in error)) {
-		return null;
+/** Creates a `CommandRunner` over `node:child_process` `spawn` with an injectable process-termination timer seam. */
+export function createNodeCommandRunner(
+	setTerminationTimer: SetTimer = defaultProcessTimer,
+	killGraceMs: number = ABORT_KILL_GRACE_MS,
+): CommandRunner {
+	return (command, args, options) => {
+		if (options.signal?.aborted === true) {
+			return Promise.reject(signalAbortError(options.signal));
+		}
+		return runSpawnedCommand(command, args, options, setTerminationTimer, killGraceMs);
+	};
+}
+
+/** Default local command runner backed by `node:child_process` `spawn` with bounded abort termination. */
+export const nodeCommandRunner: CommandRunner = createNodeCommandRunner();
+
+function signalAbortError(signal: AbortSignal): Error {
+	const reason: unknown = signal.reason;
+	return reason instanceof Error ? reason : new DOMException("The operation was aborted", "AbortError");
+}
+
+function runSpawnedCommand(
+	command: string,
+	args: readonly string[],
+	options: { readonly cwd?: string; readonly signal?: AbortSignal },
+	setTerminationTimer: SetTimer,
+	killGraceMs: number,
+): Promise<CommandRunResult> {
+	return new Promise((resolveRun, rejectRun) => {
+		const child = spawn(command, [...args], {
+			...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		wireSpawnedChild(child, options.signal, setTerminationTimer, killGraceMs, resolveRun, rejectRun);
+	});
+}
+
+function captureStream(
+	stream: NodeJS.ReadableStream | null,
+	label: "stdout" | "stderr",
+	onOverflow: (message: string) => void,
+): Buffer[] {
+	const chunks: Buffer[] = [];
+	let totalBytes = 0;
+	stream?.on("data", (chunk: Buffer) => {
+		totalBytes += chunk.length;
+		if (totalBytes > DEFAULT_MAX_BUFFER_BYTES) {
+			onOverflow(`${label} maxBuffer length exceeded`);
+			return;
+		}
+		chunks.push(chunk);
+	});
+	return chunks;
+}
+
+function wireSpawnedChild(
+	child: ChildProcess,
+	signal: AbortSignal | undefined,
+	setTerminationTimer: SetTimer,
+	killGraceMs: number,
+	resolveRun: (result: CommandRunResult) => void,
+	rejectRun: (error: Error) => void,
+): void {
+	const state: SpawnedChildState = {
+		settled: false,
+		exited: false,
+		abortError: undefined,
+		overflowMessage: undefined,
+		cancelEscalation: undefined,
+	};
+	const onOverflow = (message: string): void => {
+		if (state.settled || state.overflowMessage !== undefined) {
+			return;
+		}
+		state.overflowMessage = message;
+		destroyChildPipes(child);
+		state.cancelEscalation ??= terminateChildWithFallback(
+			child,
+			() => state.exited,
+			setTerminationTimer,
+			killGraceMs,
+		);
+	};
+	const stdoutChunks = captureStream(child.stdout, "stdout", onOverflow);
+	const stderrChunks = captureStream(child.stderr, "stderr", onOverflow);
+	const onAbort = (): void => {
+		handleChildAbort(child, signal, state, setTerminationTimer, killGraceMs);
+	};
+	const cleanup = (): void => {
+		signal?.removeEventListener("abort", onAbort);
+		state.cancelEscalation?.();
+		state.cancelEscalation = undefined;
+	};
+	signal?.addEventListener("abort", onAbort, { once: true });
+	attachChildListeners(child, state, stdoutChunks, stderrChunks, cleanup, resolveRun, rejectRun);
+}
+
+type SpawnedChildState = {
+	settled: boolean;
+	exited: boolean;
+	abortError: Error | undefined;
+	overflowMessage: string | undefined;
+	cancelEscalation: (() => void) | undefined;
+};
+
+function handleChildAbort(
+	child: ChildProcess,
+	signal: AbortSignal | undefined,
+	state: SpawnedChildState,
+	setTerminationTimer: SetTimer,
+	killGraceMs: number,
+): void {
+	if (state.settled || signal === undefined) {
+		return;
 	}
-	return typeof error.code === "number" ? error.code : null;
+	if (state.exited) {
+		// Child already exited; sever pipes so descendants holding stdout/stderr open cannot stall close.
+		destroyChildPipes(child);
+		return;
+	}
+	state.abortError = signalAbortError(signal);
+	state.cancelEscalation ??= terminateChildWithFallback(child, () => state.exited, setTerminationTimer, killGraceMs);
+}
+
+function destroyChildPipes(child: ChildProcess): void {
+	child.stdout?.destroy();
+	child.stderr?.destroy();
+}
+
+function attachChildListeners(
+	child: ChildProcess,
+	state: SpawnedChildState,
+	stdoutChunks: readonly Buffer[],
+	stderrChunks: readonly Buffer[],
+	cleanup: () => void,
+	resolveRun: (result: CommandRunResult) => void,
+	rejectRun: (error: Error) => void,
+): void {
+	child.on("exit", () => {
+		state.exited = true;
+		state.cancelEscalation?.();
+		state.cancelEscalation = undefined;
+		if (state.abortError !== undefined || state.overflowMessage !== undefined) {
+			destroyChildPipes(child);
+		}
+	});
+	child.on("error", (error) => {
+		if (state.settled) {
+			return;
+		}
+		state.settled = true;
+		state.exited = true;
+		cleanup();
+		resolveRun({ exitCode: null, stdout: "", stderr: error.message });
+	});
+	child.on("close", (code) => {
+		if (state.settled) {
+			return;
+		}
+		state.settled = true;
+		cleanup();
+		settleChildClose(state, code, stdoutChunks, stderrChunks, resolveRun, rejectRun);
+	});
+}
+
+function settleChildClose(
+	state: SpawnedChildState,
+	code: number | null,
+	stdoutChunks: readonly Buffer[],
+	stderrChunks: readonly Buffer[],
+	resolveRun: (result: CommandRunResult) => void,
+	rejectRun: (err: Error) => void,
+): void {
+	if (state.overflowMessage !== undefined) {
+		resolveRun({ exitCode: null, stdout: "", stderr: state.overflowMessage });
+		return;
+	}
+	if (state.abortError !== undefined) {
+		rejectRun(state.abortError);
+		return;
+	}
+	resolveRun({
+		exitCode: code,
+		stdout: Buffer.concat(stdoutChunks).toString("utf8"),
+		stderr: Buffer.concat(stderrChunks).toString("utf8"),
+	});
+}
+
+function terminateChildWithFallback(
+	child: ChildProcess,
+	hasExited: () => boolean,
+	setTerminationTimer: SetTimer,
+	killGraceMs: number,
+): () => void {
+	if (hasExited()) {
+		return () => undefined;
+	}
+	safeKill(child, "SIGTERM");
+	return setTerminationTimer(() => {
+		if (!hasExited()) {
+			safeKill(child, "SIGKILL");
+		}
+	}, killGraceMs);
+}
+
+function safeKill(child: ChildProcess, signal: NodeJS.Signals): void {
+	try {
+		child.kill(signal);
+	} catch {
+		// Child already exited before the signal was delivered.
+	}
 }
 
 /**
@@ -174,9 +380,12 @@ async function processGitSha(
 	sha: string,
 	emit: IngressEmit,
 	env: IngressEnv,
+	signal: AbortSignal,
 ): Promise<void> {
 	await hydrateCursor(resolved, cursor, env);
-	await flushPendingCommit(resolved, cursor, emit, env);
+	throwIfPollAborted(signal);
+	await flushPendingCommit(resolved, cursor, emit, env, signal);
+	throwIfPollAborted(signal);
 	if (!cursor.initialized && !resolved.emitInitial) {
 		cursor.initialized = true;
 		cursor.lastSha = sha;
@@ -184,7 +393,7 @@ async function processGitSha(
 		return;
 	}
 	if (sha !== cursor.lastSha) {
-		await emitNextCommit(resolved, cursor, sha, emit, env);
+		await emitNextCommit(resolved, cursor, sha, emit, env, signal);
 	}
 }
 
@@ -193,12 +402,14 @@ async function flushPendingCommit(
 	cursor: GitCursor,
 	emit: IngressEmit,
 	env: IngressEnv,
+	signal: AbortSignal,
 ): Promise<void> {
 	const pending = cursor.pending;
 	if (pending === undefined) {
 		return;
 	}
-	await emitCommitToken(resolved, pending, emit, env);
+	await emitCommitToken(resolved, pending, emit, env, signal);
+	throwIfPollAborted(signal);
 	await commitCursor(resolved, cursor, pending.sha, pending.seq, env);
 }
 
@@ -208,6 +419,7 @@ async function emitNextCommit(
 	sha: string,
 	emit: IngressEmit,
 	env: IngressEnv,
+	signal: AbortSignal,
 ): Promise<void> {
 	const nextSeq = cursor.seq + 1;
 	const base = cursor.lastSha ?? "";
@@ -215,8 +427,10 @@ async function emitNextCommit(
 	// Reserve seq + pending payload durably BEFORE emit so a crash before commit replays idempotently without RequestConflict.
 	cursor.seq = nextSeq;
 	cursor.pending = pending;
+	throwIfPollAborted(signal);
 	await saveCursorIfPresent(env, resolved.cursorKey, { lastSha: base, seq: nextSeq, pending });
-	await emitCommitToken(resolved, pending, emit, env);
+	await emitCommitToken(resolved, pending, emit, env, signal);
+	throwIfPollAborted(signal);
 	await commitCursor(resolved, cursor, sha, nextSeq, env);
 }
 
@@ -225,10 +439,13 @@ async function emitCommitToken(
 	commit: GitPendingCommit,
 	emit: IngressEmit,
 	env: IngressEnv,
+	signal: AbortSignal,
 ): Promise<unknown> {
+	throwIfPollAborted(signal);
 	if (resolved.tokenMode === "seq") {
 		if (env.writeCursor !== undefined) {
 			await env.writeCursor(`commit-meta:${String(commit.seq)}`, commit);
+			throwIfPollAborted(signal);
 		}
 		return emit({
 			requestId: `commit:${resolved.requestScope}:${String(commit.seq)}`,
@@ -267,6 +484,7 @@ function startGitLocalSensor(config: GitLocalSensorConfig, emit: IngressEmit, en
 	let stopped = false;
 	let cancelTimer: (() => void) | undefined;
 	let running: Promise<void> | undefined;
+	let pollAbort: AbortController | undefined;
 
 	const scheduleNext = (): void => {
 		if (!stopped) {
@@ -274,20 +492,31 @@ function startGitLocalSensor(config: GitLocalSensorConfig, emit: IngressEmit, en
 		}
 	};
 
-	const pollOnce = async (): Promise<void> => {
-		const sha = await readGitRef(resolved.runner, resolved.repoPath, resolved.ref);
+	const pollOnce = async (signal: AbortSignal): Promise<void> => {
+		const sha = await readGitRef(resolved.runner, resolved.repoPath, resolved.ref, signal);
 		if (!stopped && sha !== undefined) {
-			await processGitSha(resolved, cursor, sha, emit, env);
+			await processGitSha(resolved, cursor, sha, emit, env, signal);
 		}
 	};
+
+	const stopAbortReason = new Error("git.local sensor stopped");
 
 	const triggerPoll = (): void => {
 		if (stopped || running !== undefined) {
 			return;
 		}
-		running = pollOnce()
-			.catch(env.onError)
+		const controller = new AbortController();
+		pollAbort = controller;
+		running = pollOnce(controller.signal)
+			.catch((error: unknown) => {
+				if (!isPollCancellationError(error, stopAbortReason)) {
+					env.onError(error);
+				}
+			})
 			.finally(() => {
+				if (pollAbort === controller) {
+					pollAbort = undefined;
+				}
 				running = undefined;
 				scheduleNext();
 			});
@@ -297,18 +526,39 @@ function startGitLocalSensor(config: GitLocalSensorConfig, emit: IngressEmit, en
 	return {
 		stop: async () => {
 			stopped = true;
-			cancelTimer?.();
+			const cancel = cancelTimer;
 			cancelTimer = undefined;
-			await running;
+			try {
+				cancel?.();
+			} finally {
+				pollAbort?.abort(stopAbortReason);
+				await running;
+			}
 		},
 	};
 }
 
-async function readGitRef(runner: CommandRunner, repoPath: string, ref: string): Promise<string | undefined> {
-	const result = await runner("git", ["rev-parse", ref], { cwd: repoPath });
+async function readGitRef(
+	runner: CommandRunner,
+	repoPath: string,
+	ref: string,
+	signal: AbortSignal,
+): Promise<string | undefined> {
+	const result = await runner("git", ["rev-parse", ref], { cwd: repoPath, signal });
 	if (result.exitCode !== 0) {
 		throw new Error(`git rev-parse ${ref} failed: ${result.stderr.trim() || String(result.exitCode)}`);
 	}
+	throwIfPollAborted(signal);
 	const sha = result.stdout.trim();
 	return sha === "" ? undefined : sha;
+}
+
+function throwIfPollAborted(signal: AbortSignal): void {
+	if (signal.aborted) {
+		throw signal.reason instanceof Error ? signal.reason : new Error("git.local sensor stopped");
+	}
+}
+
+function isPollCancellationError(error: unknown, stopAbortReason: Error): boolean {
+	return error === stopAbortReason || isIngressStopError(error);
 }

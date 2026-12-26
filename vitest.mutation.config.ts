@@ -32,6 +32,12 @@ export default mergeConfig(
 		},
 		// Stryker mutates only packages, so only package tests may kill a mutant; the examples are not the proof.
 		// Stryker's dry-run accumulates globalThis mutantCoverage per worker, so per-file isolation must stay on.
-		test: { isolate: true, setupFiles: ["test/mutation-seed.ts"], exclude: ["examples/**"] },
+		test: {
+			isolate: true,
+			testTimeout: 5_000,
+			hookTimeout: 10_000,
+			setupFiles: ["test/mutation-seed.ts"],
+			exclude: ["examples/**"],
+		},
 	}),
 );

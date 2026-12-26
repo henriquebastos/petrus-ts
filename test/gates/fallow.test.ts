@@ -42,6 +42,8 @@ function committedPackages(): string {
 		".gitignore": ".gitignore",
 		"tsconfig.base.json": "tsconfig.base.json",
 		"vitest.config.ts": "vitest.config.ts",
+		"test/test-scope.ts": "test/test-scope.ts",
+		"test/test-scope-setup.ts": "test/test-scope-setup.ts",
 		"packages/petri-net": "packages/petri-net",
 		"packages/runtime/src": "packages/runtime/src",
 	});

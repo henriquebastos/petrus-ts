@@ -1,6 +1,6 @@
-import type { JsonValue } from "@earendil-works/chord/json";
 import type { Context } from "@earendil-works/chord/context";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import { createModels } from "@earendil-works/pi-ai";
 import type {
 	CommitResult,
@@ -14,9 +14,20 @@ import type {
 	Wake,
 } from "@earendil-works/pi-durable";
 import { createRegistry, Harness, MemoryStorage, SessionFailed } from "@earendil-works/pi-durable";
+import type { ResourceLifecycle } from "../../../test/test-scope.ts";
+import {
+	createResourceLifecycle,
+	currentTestScope,
+	raceWithAbort,
+	readRetentionEnv,
+	retentionSettings,
+	throwIfAborted,
+} from "../../../test/test-scope.ts";
 import type { Batch, Clock, NetInstanceState, Runtime } from "../src/index.ts";
 import type { NetInstanceRecord } from "../src/net-instance-record.ts";
 import { netInstanceRecord, readNetInstance } from "../src/net-instance-record.ts";
+
+export { readRetentionEnv };
 
 /** More clock moves than any test needs: a settle that needs more never ends. */
 const clockMoveLimit = 1_000;
@@ -46,7 +57,7 @@ export function createClock(start = 0): TestClock {
 }
 
 /** One process: its Harness, and the calls that run its tasks. */
-export type Process = {
+export type Process = ResourceLifecycle & {
 	readonly harness: Harness;
 	/** Resumes scheduling and waits until no task can run now, without moving the clock. */
 	readonly runReady: () => Promise<void>;
@@ -76,6 +87,7 @@ export function createDisk(
 	clock: TestClock = createClock(),
 	memory: MemoryStorage = new MemoryStorage(),
 ): Disk {
+	const scope = currentTestScope();
 	const history: NetInstanceState[] = [];
 	const reports: unknown[] = [];
 	const instances = new Set<DocumentId>();
@@ -90,47 +102,55 @@ export function createDisk(
 		}
 	}
 
-	async function open(faults: Faults = {}): Promise<Process> {
-		const registry = createRegistry();
-		for (const extension of extensions) {
-			registry.install(extension);
-		}
-		const wakes = createWakes();
-		const harness = await Harness.open(
-			dyingStorage(memory, faults, recordInstances),
-			{
-				models: createModels(),
-				registry,
-				now: clock.now,
-				onWake: wakes.changed,
-				onReport: (report) => reports.push(report.error),
-			},
-			context,
-		);
-		const died = harness.closed.then((end) => {
-			throw causeOf(end);
-		});
-		died.catch(() => undefined);
-		const runReady = async (): Promise<void> => {
-			harness.resume();
-			await Promise.race([wakes.inactive(harness), died]);
-			// Durable reports a fault once the fault's commit resolves, which can be after the wake turned inactive.
-			await new Promise((resolve) => {
-				setImmediate(resolve);
-			});
-		};
-		const settle = async (): Promise<void> => {
-			for (let moves = 0; moves < clockMoveLimit; moves += 1) {
-				await runReady();
-				const { at } = harness.wake();
-				if (at === undefined) {
-					return;
-				}
-				clock.moveTo(at);
+	function open(faults: Faults = {}): Promise<Process> {
+		const retentionMs = readRetentionEnv();
+		return scope.trackOpen(async () => {
+			const registry = createRegistry();
+			for (const extension of extensions) {
+				registry.install(extension);
 			}
-			throw new Error(`the tasks still sleep after ${String(clockMoveLimit)} clock moves`);
-		};
-		return { harness, runReady, settle };
+			const wakes = createWakes();
+			const harness = await Harness.open(
+				dyingStorage(memory, faults, recordInstances),
+				{
+					models: createModels(),
+					registry,
+					now: clock.now,
+					onWake: wakes.changed,
+					onReport: (report) => reports.push(report.error),
+					...retentionSettings(retentionMs),
+				},
+				withAbortSignal(scope.signal, context),
+			);
+			const lifecycle = createResourceLifecycle(scope, () => harness.close(context));
+			const died = harness.closed.then((end) => {
+				throw causeOf(end);
+			});
+			died.catch(() => undefined);
+			const runReady = (): Promise<void> =>
+				scope.trackWait("runtime.runReady", async (signal) => {
+					harness.resume();
+					await raceWithAbort(Promise.race([wakes.inactive(harness), died]), signal);
+					// Durable reports a fault once the fault's commit resolves, which can be after the wake turned inactive.
+					await new Promise((resolve) => {
+						setImmediate(resolve);
+					});
+				});
+			const settle = (): Promise<void> =>
+				scope.trackWait("runtime.settle", async (signal) => {
+					for (let moves = 0; moves < clockMoveLimit; moves += 1) {
+						throwIfAborted(signal);
+						await runReady();
+						const { at } = harness.wake();
+						if (at === undefined) {
+							return;
+						}
+						clock.moveTo(at);
+					}
+					throw new Error(`the tasks still sleep after ${String(clockMoveLimit)} clock moves`);
+				});
+			return { ...lifecycle, harness, runReady, settle };
+		});
 	}
 
 	return { clock, open, history: () => history, reports: () => reports };
@@ -146,6 +166,7 @@ export async function inProcess(
 	faults: Faults,
 	body: (process: Process) => Promise<void>,
 ): Promise<"done" | "crashed"> {
+	const scope = currentTestScope();
 	const process = await disk.open(faults);
 	try {
 		await body(process);
@@ -154,9 +175,14 @@ export async function inProcess(
 		if (isPlantedCrash(error)) {
 			return "crashed";
 		}
+		scope.recordFailureWaits();
 		throw error;
 	} finally {
-		await process.harness.close(context);
+		if (scope.isTearingDown()) {
+			await scope.teardownPromise();
+		} else {
+			await process.close();
+		}
 	}
 }
 

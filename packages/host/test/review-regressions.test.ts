@@ -11,6 +11,7 @@ import { applyLive } from "@petrus/net-view-model";
 import { placeId, transitionId } from "@petrus/petri-net";
 import type { Committed } from "@petrus/runtime";
 import { describe, expect, test } from "vitest";
+import { currentTestScope } from "../../../test/test-scope.ts";
 import { runBin } from "../bin/petrus.ts";
 import type { CliEnv, CommandRunner, IngressEmit, WatchDirectory } from "../src/index.ts";
 import {
@@ -24,14 +25,22 @@ import {
 	fsWatchIngress,
 	hostLockNameForPath,
 	openHostStorage,
-	openPetrusHost,
-	openPetrusServer,
 	PiAgentBindingsDoc,
 	piSubmissionRequestId,
 	runCli,
 	signWebhookPayload,
 } from "../src/index.ts";
-import { createNonceSource, createTestClock, ctx, humanGatePnet, makeTempDir, parseWith } from "./helpers.ts";
+import {
+	createNonceSource,
+	createTestClock,
+	ctx,
+	humanGatePnet,
+	makeTempDir,
+	openTestHost,
+	openTestServer,
+	parseWith,
+	registerTestChild,
+} from "./helpers.ts";
 import { SIGKILL_LOCK_HOLDER_PATH } from "./sigkill-lock-holder.ts";
 
 const delayPnet = `
@@ -99,7 +108,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 		const clock = createTestClock(10_000);
 		// No provider configured on models -> Pi submission settles unanswered!
 		const piPort = createPiAgentPort();
-		const host = await openPetrusHost(
+		const host = await openTestHost(
 			{
 				storage,
 				clock,
@@ -135,7 +144,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 	test("1b: durable sleep deadlines wake automatically via wake.at timer without manual resume()", async () => {
 		const storage = new MemoryStorage();
 		const clock = createTestClock(20_000);
-		const host = await openPetrusHost(
+		const host = await openTestHost(
 			{ storage, clock, setTimer: clock.setTimer, nonce: createNonceSource("1b") },
 			ctx,
 		);
@@ -175,7 +184,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 		faux.setResponses([step]);
 
 		const piPort = createPiAgentPort({ defaultAgent: { model: { provider: model.provider, modelId: model.id } } });
-		const host = await openPetrusHost(
+		const host = await openTestHost(
 			{
 				storage,
 				models,
@@ -258,6 +267,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 
 		// Spawn real child process holding the processLock and kill it with SIGKILL.
 		const child = spawn(process.execPath, [SIGKILL_LOCK_HOLDER_PATH, realDb], { stdio: ["ignore", "pipe", "pipe"] });
+		registerTestChild(child);
 		await new Promise<void>((resolveReady, rejectReady) => {
 			let out = "";
 			child.stdout.on("data", (chunk: Buffer) => {
@@ -285,7 +295,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 	test("1h, 2a, 2b, 2h: guards failed deploy, mismatched versionId, invalid initial tokens, and archiving active instances", async () => {
 		const storage = new MemoryStorage();
 		const clock = createTestClock(40_000);
-		const host = await openPetrusHost(
+		const host = await openTestHost(
 			{ storage, clock, setTimer: clock.setTimer, nonce: createNonceSource("guards") },
 			ctx,
 		);
@@ -346,6 +356,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 	});
 
 	test("1i & 2d: activates manifest webhook.http and git.local sensors on start and rehydration with durable git seq cursor", async () => {
+		const scope = currentTestScope();
 		const dir = makeTempDir("petrus-ingress-rehydrate-");
 		const sqlitePath = join(dir, "ingress.sqlite");
 		const clock = createTestClock(50_000);
@@ -354,7 +365,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 		const ingressErrors: unknown[] = [];
 		const runCommand: CommandRunner = () => Promise.resolve({ exitCode: 0, stdout: `${currentSha}\n`, stderr: "" });
 
-		const host1 = await openPetrusHost(
+		const host1 = await openTestHost(
 			{
 				sqlitePath,
 				clock,
@@ -364,6 +375,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 				onIngressError: (err) => ingressErrors.push(err),
 			},
 			ctx,
+			scope,
 		);
 		await host1.deploy({
 			workflowId: "git-wf",
@@ -393,7 +405,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 		// Restart host on same SQLite DB: git.local re-activates AND resumes from durable seq=1!
 		await host1.close(ctx);
 		currentSha = "sha-2";
-		const host2 = await openPetrusHost(
+		const host2 = await openTestHost(
 			{
 				sqlitePath,
 				clock,
@@ -403,6 +415,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 				onIngressError: (err) => ingressErrors.push(err),
 			},
 			ctx,
+			scope,
 		);
 		try {
 			await waitForCondition(async () => {
@@ -418,7 +431,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 				{ seq: 2, sha: "sha-2", base: "sha-1" },
 			]);
 
-			// Also verify webhook.http declared in manifest works automatically on openPetrusServer({ host })!
+			// Also verify webhook.http declared in manifest works automatically on openTestServer({ host })!
 			await host2.deploy({
 				workflowId: "wh-wf",
 				pnetSource: webhookPnet,
@@ -428,7 +441,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 				],
 			});
 			const whInst = await host2.start({ workflowId: "wh-wf" });
-			const srv = await openPetrusServer({ host: host2, port: 0 });
+			const srv = await openTestServer({ host: host2, port: 0 });
 			try {
 				const bodyText = JSON.stringify({ status: "ok" });
 				const body = Buffer.from(bodyText, "utf8");
@@ -549,7 +562,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 		const clock = createTestClock(70_000);
 
 		// 1k: NodeShellRunner executes real command in shell handler transition
-		const host = await openPetrusHost(
+		const host = await openTestHost(
 			{
 				storage: new MemoryStorage(),
 				clock,
@@ -660,6 +673,8 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 			setTimer: clock.setTimer,
 			nonce: createNonceSource("cli-reg"),
 			runCommand: fakeRunner,
+			openHost: openTestHost,
+			openServer: openTestServer,
 		};
 		const composedRun = await runCli(["run", "main.pnet", "--once", "--adapter", "cmd"], cliEnv);
 		expect(composedRun.exitCode).toBe(0);
@@ -696,7 +711,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 		const failingServerEnv: CliEnv = {
 			...cliEnv,
 			openHost: async (opts) => {
-				const h = await openPetrusHost(opts, ctx);
+				const h = await openTestHost(opts, ctx);
 				return {
 					...h,
 					close: async (c) => {
@@ -720,6 +735,8 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 				releaseShutdown?.();
 			},
 			writeStderr: () => undefined,
+			openHost: openTestHost,
+			openServer: openTestServer,
 			waitForShutdown: () =>
 				new Promise<void>((resolveStop) => {
 					if (readyLines.length > 0) {

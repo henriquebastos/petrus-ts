@@ -15,8 +15,6 @@ import {
 	createPetrusFacet,
 	createWebhookRouter,
 	jsonValueSchema,
-	openPetrusHost,
-	openPetrusServer,
 	PetrusHostContract,
 	PetrusHostKind,
 	PetrusLiveContract,
@@ -28,6 +26,8 @@ import {
 	ctx,
 	humanGatePnet,
 	makeTempDir,
+	openTestHost,
+	openTestServer,
 	parseWith,
 	pureOrderPnet,
 } from "./helpers.ts";
@@ -47,7 +47,7 @@ describe("On-demand followLog 30s idle teardown", () => {
 	test("starts followLog on first subscriber, cancels teardown on reconnect, and stops 30s after last disconnect", async () => {
 		const storage = new MemoryStorage();
 		const clock = createTestClock(5_000);
-		const host = await openPetrusHost(
+		const host = await openTestHost(
 			{ storage, clock, setTimer: clock.setTimer, nonce: createNonceSource("live"), liveIdleMs: 30_000 },
 			ctx,
 		);
@@ -138,7 +138,7 @@ describe("Chord v2 Facet (PetrusHostContract + PetrusLiveContract)", () => {
 	test("mounts cleanly on a Chord host and serves commands, reactive inbox, and live frames over a Chord link", async () => {
 		const storage = new MemoryStorage();
 		const clock = createTestClock(10_000);
-		const engine = await openPetrusHost(
+		const engine = await openTestHost(
 			{ storage, clock, setTimer: clock.setTimer, nonce: createNonceSource("chord") },
 			ctx,
 		);
@@ -244,7 +244,7 @@ async function exerciseChordWatches(
 
 async function exerciseRemainingChordMethods(
 	ref: Reference<typeof PetrusHostContract>,
-	engine: Awaited<ReturnType<typeof openPetrusHost>>,
+	engine: Awaited<ReturnType<typeof openTestHost>>,
 	instanceId: number,
 ): Promise<void> {
 	expect(
@@ -274,7 +274,7 @@ async function exerciseRemainingChordMethods(
 
 async function exerciseChordAgentSettle(clock: ReturnType<typeof createTestClock>): Promise<void> {
 	const port = scriptedAgentPort();
-	const agentEngine = await openPetrusHost(
+	const agentEngine = await openTestHost(
 		{
 			storage: new MemoryStorage(),
 			clock,
@@ -339,12 +339,12 @@ describe("Loopback HTTP + Unix IPC PetrusServer and PetrusClient", () => {
 		const dir = makeTempDir();
 		const socketPath = join(dir, "petrus.sock");
 		const clock = createTestClock(50_000);
-		const engine = await openPetrusHost(
+		const engine = await openTestHost(
 			{ storage: new MemoryStorage(), clock, setTimer: clock.setTimer, nonce: createNonceSource("srv") },
 			ctx,
 		);
 		const webhooks = createWebhookRouter();
-		const server = await openPetrusServer({ host: engine, port: 0, socketPath, webhooks });
+		const server = await openTestServer({ host: engine, port: 0, socketPath, webhooks });
 		try {
 			const baseUrl = requireServerUrl(server.url);
 			const ipcClient = createPetrusClient({ socketPath });
@@ -401,7 +401,7 @@ async function assertServerHttpAndSse(
 	port: number,
 	instanceId: number,
 	httpClient: ReturnType<typeof createPetrusClient>,
-	engine: Awaited<ReturnType<typeof openPetrusHost>>,
+	engine: Awaited<ReturnType<typeof openTestHost>>,
 ): Promise<void> {
 	expect(await (await fetch(`${baseUrl}/`)).text()).toContain("Petrus Control Panel");
 	await assertSseFirstChunk(`${baseUrl}/events/${String(instanceId)}`, "data: ");
@@ -439,7 +439,7 @@ function sendForgedHostRequest(port: number): Promise<number> {
 
 async function assertExtraRpcAndUi(
 	httpClient: ReturnType<typeof createPetrusClient>,
-	engine: Awaited<ReturnType<typeof openPetrusHost>>,
+	engine: Awaited<ReturnType<typeof openTestHost>>,
 	instanceId: number,
 ): Promise<void> {
 	await expect(httpClient.call("noSuchMethod", {})).rejects.toThrow("unknown RPC method");
@@ -460,12 +460,12 @@ async function assertExtraRpcAndUi(
 			result: { variant: "ok", value: null, summary: "none" },
 		}),
 	).toMatchObject({ accepted: false });
-	await expect(openPetrusServer({ host: engine })).rejects.toThrow("requires port, socketPath");
+	await expect(openTestServer({ host: engine })).rejects.toThrow("requires port, socketPath");
 	const customUi = new Map([["/index.html", { type: "text/html", body: Buffer.from("<h1>Custom UI</h1>", "utf8") }]]);
 	const srvErrors: unknown[] = [];
 	const failingWebhooks = createWebhookRouter();
 	failingWebhooks.register("/boom", () => Promise.reject(new Error("boom handler")));
-	const uiSrv = await openPetrusServer({
+	const uiSrv = await openTestServer({
 		host: engine,
 		port: 0,
 		uiFiles: customUi,

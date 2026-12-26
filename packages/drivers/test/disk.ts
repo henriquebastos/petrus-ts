@@ -1,5 +1,6 @@
+import type { ChildProcess } from "node:child_process";
 import type { Context } from "@earendil-works/chord/context";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
 import type {
 	CommitResult,
@@ -16,6 +17,27 @@ import type {
 } from "@earendil-works/pi-durable";
 import { createRegistry, Harness, MemoryStorage, SessionFailed } from "@earendil-works/pi-durable";
 import type { Clock, Runtime } from "@petrus/runtime";
+import type { ResourceLifecycle, TestScope } from "../../../test/test-scope.ts";
+import {
+	createResourceLifecycle,
+	currentTestScope,
+	raceWithAbort,
+	readRetentionEnv,
+	retentionSettings,
+	throwIfAborted,
+} from "../../../test/test-scope.ts";
+
+export { readRetentionEnv };
+
+/** Creates a temp dir owned by the active test teardown scope (deleted after resources and children close). */
+export function makeTempDir(prefix = "petrus-drivers-"): string {
+	return currentTestScope().makeTempDir(prefix);
+}
+
+/** Registers a spawned child process with the active test teardown scope so it exits before temp dirs are removed. */
+export function registerTestChild(child: ChildProcess, options?: { readonly detached?: boolean }): void {
+	currentTestScope().registerChild(child, options);
+}
 
 /** Shared context for durable driver tests. */
 export const context: Context = BACKGROUND_CONTEXT;
@@ -30,7 +52,7 @@ export type TestClock = Clock & {
 };
 
 /** One simulated process opened against shared memory storage. */
-export type Process = {
+export type Process = ResourceLifecycle & {
 	readonly harness: Harness;
 	readonly runReady: () => Promise<void>;
 	readonly settle: () => Promise<void>;
@@ -93,17 +115,19 @@ export function createDisk(
 	clock: TestClock = createClock(),
 	backing: Storage = new MemoryStorage(),
 ): Disk {
+	const scope = currentTestScope();
 	const capturedReports: unknown[] = [];
 	let openCount = 0;
 
 	return {
 		clock,
 		reports: () => capturedReports,
-		open: (faults = {}) => {
-			openCount += 1;
-			const resolved = typeof extensions === "function" ? extensions(openCount) : extensions;
-			return openProcess(backing, resolved, clock, faults, capturedReports);
-		},
+		open: (faults = {}) =>
+			scope.trackOpen(() => {
+				openCount += 1;
+				const resolved = typeof extensions === "function" ? extensions(openCount) : extensions;
+				return openProcess(backing, resolved, clock, faults, capturedReports, scope);
+			}),
 	};
 }
 
@@ -139,6 +163,7 @@ export async function inProcess(
 	faults: Faults,
 	body: (proc: Process) => Promise<void>,
 ): Promise<"done" | "crashed"> {
+	const scope = currentTestScope();
 	const proc = await disk.open(faults);
 	try {
 		await body(proc);
@@ -147,9 +172,14 @@ export async function inProcess(
 		if (matchesSimulatedCrash(error)) {
 			return "crashed";
 		}
+		scope.recordFailureWaits();
 		throw error;
 	} finally {
-		await proc.harness.close(context);
+		if (scope.isTearingDown()) {
+			await scope.teardownPromise();
+		} else {
+			await proc.close();
+		}
 	}
 }
 
@@ -159,7 +189,9 @@ async function openProcess(
 	clock: TestClock,
 	faults: Faults,
 	capturedReports: unknown[],
+	scope: TestScope,
 ): Promise<Process> {
+	const retentionMs = readRetentionEnv();
 	const registry = createRegistry();
 	extensions.forEach((ext) => {
 		registry.install(ext);
@@ -184,13 +216,17 @@ async function openProcess(
 			onReport: ({ error }) => {
 				capturedReports.push(error);
 			},
+			...retentionSettings(retentionMs),
 		},
-		context,
+		withAbortSignal(scope.signal, context),
 	);
+	const lifecycle = createResourceLifecycle(scope, () => harness.close(context));
 	const closedFailure = trackUnexpectedClose(harness);
-	const runReady = (): Promise<void> => drainActiveWork(harness, idleWaiters, closedFailure);
-	const settle = (): Promise<void> => advanceUntilQuiescent(harness, clock, runReady);
-	return { harness, runReady, settle };
+	const runReady = (): Promise<void> =>
+		scope.trackWait("drivers.runReady", (signal) => drainActiveWork(harness, idleWaiters, closedFailure, signal));
+	const settle = (): Promise<void> =>
+		scope.trackWait("drivers.settle", (signal) => advanceUntilQuiescent(harness, clock, runReady, signal));
+	return { ...lifecycle, harness, runReady, settle };
 }
 
 function trackUnexpectedClose(harness: Harness): Promise<never> {
@@ -208,21 +244,28 @@ async function drainActiveWork(
 	harness: Harness,
 	idleWaiters: Set<() => void>,
 	closedFailure: Promise<never>,
+	signal: AbortSignal,
 ): Promise<void> {
 	harness.resume();
 	if (harness.wake().active) {
 		const waitForIdle = new Promise<void>((resolve) => {
 			idleWaiters.add(resolve);
 		});
-		await Promise.race([waitForIdle, closedFailure]);
+		await raceWithAbort(Promise.race([waitForIdle, closedFailure]), signal);
 	}
 	await new Promise((resolve) => {
 		setImmediate(resolve);
 	});
 }
 
-async function advanceUntilQuiescent(harness: Harness, clock: TestClock, runReady: () => Promise<void>): Promise<void> {
+async function advanceUntilQuiescent(
+	harness: Harness,
+	clock: TestClock,
+	runReady: () => Promise<void>,
+	signal: AbortSignal,
+): Promise<void> {
 	for (let step = 0; step < 500; step += 1) {
+		throwIfAborted(signal);
 		await runReady();
 		const nextWakeAt = harness.wake().at;
 		if (nextWakeAt === undefined) {

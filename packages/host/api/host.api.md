@@ -708,6 +708,7 @@ export type OpenPetrusHostOptions = {
     readonly autoResume?: boolean;
     readonly onReport?: (report: Report) => void;
     readonly onIngressError?: (error: unknown) => void;
+    readonly documentRetentionMs?: number;
 };
 
 // @public

@@ -235,7 +235,13 @@ final `pnpm verify`.
 - **Cache eviction pass**: `pnpm test:evicting` runs `runtime`, `drivers`, and `host` test suites with
   `PI_DURABLE_DOCUMENT_RETENTION_MS=0` and no `--coverage` (standalone locally; explicit step in CI).
   `OpenPetrusHostOptions` accepts optional nonnegative safe integer `documentRetentionMs` (reflected in
-  `packages/host/api/host.api.md`).
+  `packages/host/api/host.api.md`). Tests: `test/gates/evicting.test.ts` "package.json defines standalone
+  test:evicting without coverage and trailing /test/ paths", "readRetentionEnv parses nonnegative safe integers
+  strictly and rejects malformed values", "planted unwired eviction fixture fails under
+  PI_DURABLE_DOCUMENT_RETENTION_MS=0", and "wiring PI_DURABLE_DOCUMENT_RETENTION_MS=0 forces Storage.findDocument
+  reloads across runtime, drivers, sigkill-worker, host, and cli"; `test/gates/scripts.test.ts` "package.json has
+  exactly the agreed script names and shadows no pnpm built-in"; `packages/host/test/teardown-scope.test.ts`
+  "openPetrusHost rejects invalid documentRetentionMs (including -0) before acquiring storage locks".
 - **Timeouts, stuck-wait diagnostics, and teardown**: Main `vitest.config.ts` sets `testTimeout: 120_000` and
   `hookTimeout: 120_000` (keeping `isolate: false` and `maxWorkers`); `vitest.mutation.config.ts` explicitly sets
   `testTimeout: 5_000` and `hookTimeout: 10_000` with `isolate: true` (both asserted in `test/gates/check.test.ts`).
@@ -247,7 +253,20 @@ final `pnpm verify`.
   and propagating abort into host opens/locks), closing servers -> hosts/harnesses (with memoized `close` promises
   and `withoutAbortSignal(context)` on rollback cleanup in `packages/host/src/`), and removing temp dirs last.
   `waitQuiescent` wraps both direct host waits and CLI-opened hosts, and `cli-dispatch.test.ts` cleans up its
-  detached CLI and plugin processes before temp-dir removal.
+  detached CLI and plugin processes before temp-dir removal. Tests: `test/gates/check.test.ts` "vitest.config.ts and
+  vitest.mutation.config.ts enforce their explicit timeouts and isolation settings"; `test/gates/evicting.test.ts`
+  "Vitest timeout inside inProcess dumps active wait labels, runs deterministic teardown order, and leaks zero wait
+  labels to the next test"; `packages/runtime/test/teardown-scope.test.ts` "releases gated handler via
+  proc.onBeforeClose before inProcess finally close on assertion failure", "rejects late opens and temp-dir
+  creation once teardown starts, isolates per-scope diagnostics, and orders cleanup deterministically", "shares the
+  in-flight async beforeClose barrier and preserves server-before-harness ordering across concurrent close and
+  teardown", and "reports teardown cleanup errors, diagnostic failures, and failing beforeClose hooks while still
+  closing every resource and temp dir"; `packages/host/test/teardown-scope.test.ts` "aborts a real locked SQLite
+  open promptly without hanging and allows reopen after holder closes", "rolls back mid-open abort after SQLite open
+  and during sensor rehydration so locks and sensors are released", "stops all sensors, closes harness and storage,
+  handles reentrant close, and cancels in-flight sensors and git polls on close", "memoizes concurrent close
+  promises on PetrusHost and PetrusServer, rejects delayed host restart, and preserves server-before-host teardown
+  order", and "cancels CLI run blocked in waitUntilQuiescent on scope teardown and dumps active wait label".
 - **Isolated shell runner**: `scripts/run-isolated.sh` runs the wrapped command in its own process group (`set -m`
   only around launch so normal exits emit no job notices), traps `EXIT` once to delete `/tmp/p-XXXXXX`, and on
   `INT`/`TERM` signals the wrapped command's process group (`TERM`, bounded ~1 s grace poll, `KILL` fallback, then
@@ -257,7 +276,12 @@ final `pnpm verify`.
   `PI_DURABLE_DOCUMENT_RETENTION_MS`, `PETRUS_COVERAGE_FILE`, `NODE_COMPILE_CACHE`, `PNPM_HOME`,
   `npm_config_store_dir`); and strips caller `GIT_*`, `NODE_OPTIONS`, and secrets. Never wraps `verify:e2e`'s
   Chromium step. `childEnv` in `test/gates/tools.ts` restores `GIT_CONFIG_NOSYSTEM=1` and
-  `GIT_CONFIG_GLOBAL=/dev/null` after stripping `GIT_*`.
+  `GIT_CONFIG_GLOBAL=/dev/null` after stripping `GIT_*`. Tests: `test/gates/isolation.test.ts` "strips secrets,
+  GIT_*, and NODE_OPTIONS, forwards only set allowlisted vars, and cleans up /tmp/p-XXXXXX", "isolates grandchild
+  git config from host GIT_CONFIG_GLOBAL and childEnv restores git isolation vars", "supports a live Unix domain
+  socket inside isolated TMPDIR and deletes the socket dir on exit", "propagates non-zero exit codes, emits no
+  job-control noise, and rejects empty invocation", and "terminates wrapped process group (including active
+  grandchild, TERM-ignoring child, and repeated signals) and cleans up on INT and TERM".
 - **Browser portability**: All 11 portable roots bundle cleanly via `scripts/check-browser-smoke.ts` in
   `scripts/check.ts` with `metafile: true`, rejecting build failures and emitted external Node builtins via
   `isBuiltin()` with per-entry attribution.

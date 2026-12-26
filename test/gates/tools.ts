@@ -32,7 +32,11 @@ export function childEnv(cwd: string): NodeJS.ProcessEnv {
 	const filtered = Object.entries(process.env).filter(
 		([key]) => key !== "FALLOW_AUDIT_BASE" && !key.startsWith("GIT_"),
 	);
-	return Object.fromEntries(filtered);
+	return {
+		...Object.fromEntries(filtered),
+		GIT_CONFIG_NOSYSTEM: "1",
+		GIT_CONFIG_GLOBAL: "/dev/null",
+	};
 }
 
 function mergeEnv(base: NodeJS.ProcessEnv, extraEnv?: Readonly<Record<string, string | undefined>>): NodeJS.ProcessEnv {

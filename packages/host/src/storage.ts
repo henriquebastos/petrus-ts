@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import type { Store } from "@earendil-works/chord";
 import { openStore, sqliteBackend } from "@earendil-works/chord";
 import type { Context } from "@earendil-works/chord/context";
+import { withoutAbortSignal } from "@earendil-works/chord/context";
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import { StoreStorage } from "@earendil-works/pi-durable/storage/store";
 import type { AcquireLock, HostLock } from "./seams.ts";
@@ -72,20 +73,41 @@ async function openLockedStorage(
 	options: OpenHostStorageOptions,
 	context: Context,
 ): Promise<OpenedHostStorage> {
+	let db: Awaited<ReturnType<typeof openNodeSqliteDatabase>> | undefined;
 	let store: Store | undefined;
 	let storage: StoreStorage | undefined;
 	try {
-		const db = await openNodeSqliteDatabase(sqlitePath, {
+		throwIfAborted(context);
+		db = await openNodeSqliteDatabase(sqlitePath, {
 			mode: "read-write",
 			busyTimeoutMs: options.busyTimeoutMs ?? DEFAULT_SQLITE_BUSY_TIMEOUT_MS,
 		});
+		throwIfAborted(context);
 		store = await openStore(sqliteBackend(db), context);
+		throwIfAborted(context);
 		storage = await StoreStorage.open(store, options.owner ?? DEFAULT_STORE_OWNER, context);
+		throwIfAborted(context);
 		return createOpenedHandle(storage, store, lock, sqlitePath, lockName);
 	} catch (error) {
-		await cleanupPartial(storage, store, lock, context);
+		try {
+			await cleanupPartial(storage, store, db, lock, withoutAbortSignal(context));
+		} catch (rollbackError) {
+			throw new AggregateError([error, rollbackError], "host storage open and rollback failed", {
+				cause: rollbackError,
+			});
+		}
 		throw error;
 	}
+}
+
+function throwIfAborted(context: Context): void {
+	if (context.abortSignal?.aborted === true) {
+		throw abortReasonError(context.abortSignal.reason);
+	}
+}
+
+function abortReasonError(reason: unknown): Error {
+	return reason instanceof Error ? reason : new Error("aborted");
 }
 
 function createOpenedHandle(
@@ -95,18 +117,15 @@ function createOpenedHandle(
 	sqlitePath: string,
 	lockName: string,
 ): OpenedHostStorage {
-	let closed = false;
+	let closePromise: Promise<void> | undefined;
 	return {
 		storage,
 		store,
 		sqlitePath,
 		lockName,
-		close: async (closeContext) => {
-			if (closed) {
-				return;
-			}
-			closed = true;
-			await cleanupPartial(storage, store, lock, closeContext);
+		close: (closeContext) => {
+			closePromise ??= cleanupPartial(storage, store, undefined, lock, withoutAbortSignal(closeContext));
+			return closePromise;
 		},
 	};
 }
@@ -114,6 +133,7 @@ function createOpenedHandle(
 async function cleanupPartial(
 	storage: StoreStorage | undefined,
 	store: Store | undefined,
+	db: Awaited<ReturnType<typeof openNodeSqliteDatabase>> | undefined,
 	lock: HostLock,
 	context: Context,
 ): Promise<void> {
@@ -122,14 +142,21 @@ async function cleanupPartial(
 			await storage.close(context);
 		}
 	} finally {
-		await closeStoreAndLock(store, lock, context);
+		await closeStoreAndLock(store, db, lock, context);
 	}
 }
 
-async function closeStoreAndLock(store: Store | undefined, lock: HostLock, context: Context): Promise<void> {
+async function closeStoreAndLock(
+	store: Store | undefined,
+	db: Awaited<ReturnType<typeof openNodeSqliteDatabase>> | undefined,
+	lock: HostLock,
+	context: Context,
+): Promise<void> {
 	try {
 		if (store !== undefined) {
 			await store.close(context);
+		} else if (db !== undefined) {
+			await db.close();
 		}
 	} finally {
 		await lock.release();

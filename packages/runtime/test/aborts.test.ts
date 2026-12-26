@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { defineTask } from "@earendil-works/pi-durable";
 import fc from "fast-check";
 import { tokenKey, tokensAt } from "@petrus/petri-net";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import type { Execution, ExecutionInput, HandlerResult, NetInstance } from "../src/index.ts";
 import { busyPlaceId, createRuntime, execution } from "../src/index.ts";
 import { createCoordination } from "../src/coordination.ts";
@@ -49,7 +49,6 @@ async function workingAt5(handler: Execution): Promise<Opened> {
 	const runtime = createRuntime(workOptions(handler, clock));
 	const disk = createDisk([runtime.extension], clock);
 	const process = await disk.open();
-	onTestFinished(() => process.harness.close(context));
 	const instance = runtime.instance(process.harness, (await process.harness.root(context)).id);
 	await instance.enqueue(jobsBatch(["j1", "j2"], 2), context);
 	return { disk, process, instance };
@@ -283,7 +282,6 @@ describe("aborts", () => {
 		const runtime = createRuntime(workOptions(handler, clock));
 		const disk = createDisk([runtime.extension], clock);
 		const process = await disk.open();
-		onTestFinished(() => process.harness.close(context));
 		const conversationId = (await process.harness.root(context)).id;
 		const instance = runtime.instance(process.harness, conversationId);
 		await instance.enqueue(jobsBatch(jobs, 101), context);
@@ -330,9 +328,8 @@ test.each([
 		const runtime = createRuntime(workOptions(family.registered, clock));
 		const disk = createDisk([runtime.extension], clock);
 		const process = await disk.open();
-		onTestFinished(async () => {
+		process.onBeforeClose(() => {
 			family.releaseChild();
-			await process.harness.close(context);
 		});
 		const instance = runtime.instance(process.harness, (await process.harness.root(context)).id);
 		await instance.enqueue(jobsBatch(["j1"], 1), context);

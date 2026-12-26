@@ -15,6 +15,7 @@ const scriptNames = [
 	"scale",
 	"scale:state",
 	"test",
+	"test:evicting",
 	"test:gates",
 	"verify",
 	"verify:e2e",

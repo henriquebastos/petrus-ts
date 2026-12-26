@@ -1,7 +1,7 @@
 import fc from "fast-check";
 import type { Token } from "@petrus/petri-net";
 import { tokensAt } from "@petrus/petri-net";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import type { Execution, NetInstance } from "../src/index.ts";
 import { createRuntime } from "../src/index.ts";
 import { BrokenNetInstance } from "../src/net-instance.ts";
@@ -28,7 +28,6 @@ async function remindedAt5(handler: Execution): Promise<Opened> {
 	const runtime = createRuntime(remindersOptions(handler, clock));
 	const disk = createDisk([runtime.extension], clock);
 	const process = await disk.open();
-	onTestFinished(() => process.harness.close(context));
 	const instance = runtime.instance(process.harness, (await process.harness.root(context)).id);
 	await instance.enqueue({ requestId: "first", tokens: { [requested.id]: ["r1"] } }, context);
 	return { disk, process, instance };

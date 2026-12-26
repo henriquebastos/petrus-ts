@@ -12,7 +12,7 @@ import type { ColourSet, Place, Token } from "@petrus/petri-net";
 import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
 import type { HandlerTransition } from "@petrus/runtime";
 import { createRuntime } from "@petrus/runtime";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import {
 	AgentSettled,
 	attachDriverValidators,
@@ -120,7 +120,6 @@ describe("human driver", () => {
 
 		// Reopen process while waiting for human input.
 		const proc2 = await disk.open();
-		onTestFinished(() => proc2.harness.close(context));
 		expect(await listPendingOps(proc2.harness, convId, context)).toHaveLength(1);
 
 		// Wrong value for UNIT variant is rejected as invalid before signalling (1a).
@@ -235,7 +234,6 @@ describe("human driver", () => {
 		});
 		const disk = createDisk([runtime.extension], clock);
 		const { harness, runReady, settle } = await disk.open();
-		onTestFinished(() => harness.close(context));
 		const convId = (await harness.root(context)).id;
 		const instance = runtime.instance(harness, convId);
 
@@ -323,7 +321,6 @@ handler [decide]
 		});
 		const autoDisk = createDisk([autoRt.extension], autoClock);
 		const autoProc = await autoDisk.open();
-		onTestFinished(() => autoProc.harness.close(context));
 		const autoConv = (await autoProc.harness.root(context)).id;
 		await autoRt
 			.instance(autoProc.harness, autoConv)
@@ -352,7 +349,6 @@ handler [decide]
 		});
 		const failDisk = createDisk([failRt.extension], failClock);
 		const failProc = await failDisk.open();
-		onTestFinished(() => failProc.harness.close(context));
 		const failConv = (await failProc.harness.root(context)).id;
 		await failRt
 			.instance(failProc.harness, failConv)
@@ -392,7 +388,6 @@ handler [decide]
 		});
 		const disk = createDisk([runtime.extension], clock);
 		const { harness, runReady } = await disk.open();
-		onTestFinished(() => harness.close(context));
 		const convId = (await harness.root(context)).id;
 		const instance = runtime.instance(harness, convId);
 
@@ -506,7 +501,6 @@ async function verifyPersistedHumanAllowedVariantsOnReopen(lowered: LoweredNet):
 	});
 	const wideDisk = createDisk([wideRuntime.extension], clock, sharedStorage);
 	const proc2 = await wideDisk.open();
-	onTestFinished(() => proc2.harness.close(context));
 	expect(
 		await proc2.harness.signal(
 			op.taskId,
@@ -580,7 +574,6 @@ async function verifyPersistedHumanTimeoutAcrossReopen(lowered: LoweredNet): Pro
 	});
 	const secondDisk = createDisk([secondRuntime.extension], clock, sharedStorage);
 	const proc2 = await secondDisk.open();
-	onTestFinished(() => proc2.harness.close(context));
 	clock.moveTo(1_000);
 	await proc2.runReady();
 	expect(await listPendingOps(proc2.harness, convId, context)).toStrictEqual([]);
@@ -609,7 +602,6 @@ async function verifySignalVersionMismatchClearsPendingOp(lowered: LoweredNet): 
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime
 		.instance(harness, convId)
@@ -660,7 +652,6 @@ async function verifyExplicitTransitionOverridesUnitHeuristic(): Promise<void> {
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime.instance(harness, convId).enqueue({ requestId: "t1", tokens: { [inPlace.id]: [null] } }, context);
 	await runReady();
@@ -713,7 +704,6 @@ async function verifyConcurrentHumanAbortDeliverRace(): Promise<void> {
 		clock,
 	);
 	const proc1 = await disk.open();
-	onTestFinished(() => proc1.harness.close(context));
 	const convId = (await proc1.harness.root(context)).id;
 	const instance = runtime().instance(proc1.harness, convId);
 	await instance.enqueue({ requestId: "r1", tokens: { [placeId("pending")]: ["ord-1"] } }, context);
@@ -761,7 +751,6 @@ async function verifyPausedHumanDeliverThenAbort(
 	}
 	await proc1.harness.close(context);
 	const paused = await disk.open();
-	onTestFinished(() => paused.harness.close(context));
 	const pausedHost = {
 		commit: paused.harness.commit.bind(paused.harness),
 		snapshot: paused.harness.snapshot.bind(paused.harness),
@@ -809,7 +798,6 @@ async function verifyCoordinatorAbortClosesHumanDelivery(lowered: LoweredNet): P
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime
 		.instance(harness, convId)
@@ -883,8 +871,6 @@ async function verifyMultiRuntimeAndFailClosedHumanValidation(): Promise<void> {
 	const disk2 = createDisk([runtime2.extension], clock);
 	const proc1 = await disk1.open();
 	const proc2 = await disk2.open();
-	onTestFinished(() => proc1.harness.close(context));
-	onTestFinished(() => proc2.harness.close(context));
 	const conv1 = (await proc1.harness.root(context)).id;
 	const conv2 = (await proc2.harness.root(context)).id;
 	await runtime1
@@ -1008,7 +994,6 @@ async function verifyColdProcessPersistedVariantSchemaValidation(): Promise<void
 	const ext = defineExtension({ name: "test.cold-human-ext", tasks: [coldTask] });
 	const disk = createDisk([ext], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await harness.commit(async (tx) => {
 		await tx.createTask(
@@ -1184,7 +1169,6 @@ async function verifyCompletingNonAbortingParentAllowsHumanChildDelivery(): Prom
 	const ext = defineExtension({ name: "test.completing-parent-ext", tasks: [parentTask, childTask] });
 	const disk = createDisk([ext], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	const parentId = await harness.commit(
 		(tx) => tx.createTask(parentTask, null, { ownership: { kind: "conversation" }, conversationId: convId }),
@@ -1283,8 +1267,8 @@ async function verifyCompletingNonSuccessParentRejectsHumanChildDelivery(mode: "
 	});
 	const ext = defineExtension({ name: `test.completing-${mode}-ext`, tasks: [parentTask, childTask] });
 	const disk = createDisk([ext], clock);
-	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
+	const { harness, runReady, onBeforeClose } = await disk.open();
+	onBeforeClose(releaseAbort);
 	const convId = (await harness.root(context)).id;
 	const parentId = await harness.commit(
 		(tx) => tx.createTask(parentTask, null, { ownership: { kind: "conversation" }, conversationId: convId }),
@@ -1395,7 +1379,6 @@ async function verifySameIdSameColourNameDifferentPredicateHumanRejected(): Prom
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
 	attachDriverValidators(harness, [exec]);
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime.instance(harness, convId).enqueue({ requestId: "gh1", tokens: { [inPlace.id]: [null] } }, context);
 	await runReady();
@@ -1467,7 +1450,6 @@ async function verifyTaskOwnedConversationAndBackgroundBoundaries(kind: "human" 
 	const ext = defineExtension({ name: `test.task-conv-ext.${kind}`, tasks: [ownerTask, workerTask] });
 	const disk = createDisk([ext], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const rootId = (await harness.root(context)).id;
 	const { ownerId, childConvId, fgTaskId } = await harness.commit(async (tx) => {
 		const oId = await tx.createTask(ownerTask, null, { ownership: { kind: "conversation" }, conversationId: rootId });
@@ -1597,7 +1579,6 @@ async function verifyCompletedConversationOwnerAllowsDelivery(kind: "human" | "a
 	const ext = defineExtension({ name: `test.completed-conv-ext.${kind}`, tasks: [completedOwner, worker] });
 	const disk = createDisk([ext], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const rootId = (await harness.root(context)).id;
 	const { ownerId, childConvId } = await harness.commit(async (tx) => {
 		const oId = await tx.createTask(completedOwner, null, {
@@ -1668,7 +1649,6 @@ async function verifySameNamespaceCollidingHumanPredicatesFailClosedWithoutNonce
 	});
 	const disk = createDisk([rt.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await rt.instance(harness, convId).enqueue({ requestId: "hc-1", tokens: { [inPlace.id]: [null] } }, context);
 	await runReady();
@@ -1721,8 +1701,6 @@ async function verifySameNamespaceCollidingHumanPredicatesFailClosedWithoutNonce
 	const diskZ = createDisk([rtAttZ.extension], clock);
 	const procA = await diskA.open();
 	const procZ = await diskZ.open();
-	onTestFinished(() => procA.harness.close(context));
-	onTestFinished(() => procZ.harness.close(context));
 	const convA = (await procA.harness.root(context)).id;
 	const convZ = (await procZ.harness.root(context)).id;
 	await rtAttA
@@ -1836,7 +1814,6 @@ async function verifyPersistedHumanAbortVariantAcrossReopen(lowered: LoweredNet)
 	});
 	const disk2 = createDisk([rt2.extension], clock, sharedStorage);
 	const proc2 = await disk2.open();
-	onTestFinished(() => proc2.harness.close(context));
 	await proc2.harness.abortTask(op.taskId, context);
 	await proc2.runReady();
 	expect(await listPendingOps(proc2.harness, convId, context)).toStrictEqual([]);
@@ -1872,7 +1849,6 @@ async function verifyHumanDeliveryRejectsNonEnumerableAccessorAndSymbolProps(low
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime
 		.instance(harness, convId)
@@ -1946,7 +1922,6 @@ async function verifyHumanThrowingColourPredicateFaultsTask(): Promise<void> {
 	});
 	const disk = createDisk([runtime.extension], clock);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const convId = (await harness.root(context)).id;
 	await runtime.instance(harness, convId).enqueue({ requestId: "hbp-1", tokens: { [inPlace.id]: [null] } }, context);
 	await runReady();
@@ -2046,7 +2021,6 @@ async function verifyHumanSingleStorageRequestErrorInTurn(lowered: LoweredNet): 
 	);
 	const disk = createDisk([rt.extension], clock, fault.storage);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	await runReady();
 	expect(fault.injected()).toBe(1);
 	expect((await rt.instance(harness, prep.convId).state(context)).marking).toStrictEqual({
@@ -2068,7 +2042,6 @@ async function verifyHumanBackoffStorageRequestErrorRecovery(lowered: LoweredNet
 	);
 	const disk = createDisk([rt.extension], clock, fault.storage);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	await runReady();
 	expect(fault.injected()).toBe(3);
 	clock.moveTo(10);
@@ -2094,7 +2067,6 @@ async function verifyHumanExhaustedStorageRequestErrorFailsCleanly(lowered: Lowe
 	);
 	const disk = createDisk([rt.extension], clock, fault.storage);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	await runReady();
 	for (const nextMs of [10, 30, 70, 150, 310]) {
 		clock.moveTo(nextMs);
@@ -2132,7 +2104,6 @@ async function runHumanExhaustedCase(
 	);
 	const disk = createDisk([rt.extension], clock, fault.storage);
 	const { harness, runReady } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	await runReady();
 	for (const nextMs of [10, 30, 70, 150, 310]) {
 		clock.moveTo(nextMs);
@@ -2199,7 +2170,6 @@ async function verifyHumanAbortSurvivesPersistentStorageRequestErrors(lowered: L
 	);
 	const disk2 = createDisk([rt2.extension], clock2, fault.storage);
 	const proc2 = await disk2.open();
-	onTestFinished(() => proc2.harness.close(context));
 	await proc2.harness.abortTask(op.taskId, context);
 	await proc2.runReady();
 	expect(fault.injected()).toBe(4);
@@ -2264,7 +2234,6 @@ async function verifyHumanAbortPreservesDeliveredDecisionAcrossStorageErrors(low
 	);
 	const disk2 = createDisk([rt2.extension], clock2, fault.storage);
 	const proc2 = await disk2.open();
-	onTestFinished(() => proc2.harness.close(context));
 	await proc2.harness.abortTask(op.taskId, context);
 	await proc2.runReady();
 	expect(fault.injected()).toBe(4);
@@ -2297,7 +2266,6 @@ async function verifyHumanSessionFailedPreservesPendingOpForReopen(lowered: Lowe
 	const rt3 = prep.makeRuntime("open-3", clock3);
 	const disk3 = createDisk([rt3.extension], clock3, prep.storage);
 	const proc3 = await disk3.open();
-	onTestFinished(() => proc3.harness.close(context));
 	expect((await proc3.harness.snapshot(PendingOpsDoc, prep.convId, context))?.ops[prep.opId]).toBeDefined();
 	await proc3.runReady();
 	expect((await rt3.instance(proc3.harness, prep.convId).state(context)).marking).toStrictEqual({

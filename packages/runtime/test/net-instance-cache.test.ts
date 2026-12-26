@@ -2,7 +2,7 @@ import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import fc from "fast-check";
 import type { Marking } from "@petrus/petri-net";
 import { addTokens, definitionOrder, fireStep, indexMarking, placeId } from "@petrus/petri-net";
-import { expect, onTestFinished, test } from "vitest";
+import { expect, test } from "vitest";
 import { admit } from "../src/admit.ts";
 import { createNetInstanceCache } from "../src/net-instance-cache.ts";
 import type { NetInstanceParts } from "../src/net-instance-commit.ts";
@@ -81,7 +81,6 @@ test("a transaction aborted after the journal write cannot reuse the uncommitted
 	const runtime = createRuntime(contestedOptions(definitionOrder, clock));
 	const disk = createDisk([runtime.extension], clock);
 	const { harness } = await disk.open();
-	onTestFinished(() => harness.close(context));
 	const root = await harness.root(context);
 	let abort = true;
 	const host: NetInstanceHost = {
@@ -169,7 +168,6 @@ test("an empty stamp never reuses another instance's cached marking", () => {
 test("the cache evicts the least recently used instance and transfers ownership on take", async () => {
 	const cache = createNetInstanceCache("one", 2);
 	const { harness } = await createDisk([]).open();
-	onTestFinished(() => harness.close(context));
 	const a = (await harness.root(context)).id;
 	const b = (await harness.createConversation({ ownership: { kind: "ownerless" } }, context)).id;
 	const c = (await harness.createConversation({ ownership: { kind: "ownerless" } }, context)).id;
@@ -198,7 +196,6 @@ test("stamps keep a fixed-width hexadecimal counter across digit boundaries", ()
 test("the default cache retains eight instances and putting an existing entry refreshes its recency", async () => {
 	const cache = createNetInstanceCache("default");
 	const { harness } = await createDisk([]).open();
-	onTestFinished(() => harness.close(context));
 	const first = await harness.root(context);
 	const middle = await Promise.all(
 		Array.from({ length: 7 }, () => harness.createConversation({ ownership: { kind: "ownerless" } }, context)),

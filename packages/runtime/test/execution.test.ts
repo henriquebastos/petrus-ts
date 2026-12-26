@@ -1,7 +1,7 @@
 import type { ConversationRecord, TaskId } from "@earendil-works/pi-durable";
 import { defineExtension, defineTask } from "@earendil-works/pi-durable";
 import { transitionId } from "@petrus/petri-net";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import type { Execution, ExecutionInput } from "../src/execution.ts";
 import { execution } from "../src/execution.ts";
 import type { HandlerResult, HandlerTransition } from "../src/handlers.ts";
@@ -110,7 +110,6 @@ async function opened(): Promise<
 	]);
 	const process = await disk.open();
 	const { harness } = process;
-	onTestFinished(() => harness.close(context));
 	const conversation = await harness.root(context);
 	const owner = await harness.commit(
 		(tx) => tx.createTask(ownerTask, null, { ownership: { kind: "conversation" }, conversationId: conversation.id }),

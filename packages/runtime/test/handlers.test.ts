@@ -13,7 +13,7 @@ import {
 	tokenKey,
 	transitionId,
 } from "@petrus/petri-net";
-import { describe, expect, onTestFinished, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import type {
 	Execution,
 	HandlerTransition,
@@ -89,7 +89,6 @@ async function opened(
 	const runtime = createRuntime({ ...jobsOptions(service, clock), ...overrides(service) });
 	const disk: Disk = createDisk([runtime.extension], clock);
 	const process = await disk.open();
-	onTestFinished(() => process.harness.close(context));
 	const instance = runtime.instance(process.harness, (await process.harness.root(context)).id);
 	return { disk, process, instance, service };
 }
@@ -446,7 +445,6 @@ describe("createRuntime with handlers, examples", () => {
 			clock,
 		);
 		const process = await disk.open();
-		onTestFinished(() => process.harness.close(context));
 		const root = await process.harness.root(context);
 		const other = await process.harness.createConversation({ ownership: { kind: "ownerless" } }, context);
 		const instances = [
@@ -505,7 +503,6 @@ describe("createRuntime with handlers, examples", () => {
 		const withoutHandler = createRuntime({ ...jobsOptions(service, clock), executions: [] });
 		const disk = createDisk([withoutHandler.extension], clock);
 		const process = await disk.open();
-		onTestFinished(() => process.harness.close(context));
 		const root = await process.harness.root(context);
 		await withHandler.instance(process.harness, root.id).enqueue(firstBatch(["j1"]), context);
 		await process.runReady();
@@ -585,6 +582,9 @@ describe("createRuntime with handlers, examples", () => {
 				}),
 		);
 		const { disk, process, instance } = await opened(() => ({ executions: [slow] }));
+		process.onBeforeClose(() => {
+			finish();
+		});
 		await instance.enqueue(firstBatch(["j1"]), context);
 		process.harness.resume();
 		await running;
