@@ -185,8 +185,8 @@ handoff. Ready for go-ahead to start Package 1.
 | --- | --- | --- | --- |
 | 1. Doc checker, prompts, constitution | Done | Signed off | None |
 | 2. Eviction, timeouts, stuck waits, `env -i` | Done | Signed off | None |
-| 3. Browser smoke gate (`esbuild`) | In progress | — | None |
-| 4. Diff-scoped Stryker mutation | Pending | — | None |
+| 3. Browser smoke gate (`esbuild`) | Done | Signed off | None |
+| 4. Diff-scoped Stryker mutation | In progress | — | None |
 | 5. Release age and CI expansion | Pending | — | None |
 
 ## Review summary

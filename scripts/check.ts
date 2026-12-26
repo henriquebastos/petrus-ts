@@ -20,6 +20,8 @@ const maxEslintChanged = 200;
 const biomeConfigTrigger = /^(biome\.json|\.gitignore)$/;
 const eslintConfigTrigger = /(?:^|\/)(?:eslint\.config\.js|tsconfig[^/]*\.json|package\.json|pnpm-lock\.yaml)$/;
 const docsTsTrigger = /(?:\.md$|(?:^|\/)tsconfig[^/]*\.json$)/;
+const browserSmokeTrigger =
+	/^(?:(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig[^/]*\.json|scripts\/check-browser-smoke\.ts)$|packages\/(?:petri-net|net-analysis|net-text|net-play|net-check|runtime|drivers|net-view-model|net-layout|runtime-replay|net-viewer-react)\/(?:src\/|package\.json$|tsconfig[^/]*\.json$))/;
 const eslintTarget = /\.(ts|tsx|js|cjs|mjs)$/;
 
 type Step = { readonly name: string; readonly command: string; readonly args: readonly string[] };
@@ -41,31 +43,49 @@ export function discoverTsconfigs(repoRoot: string): readonly string[] {
 	return [...workspaces, "tsconfig.json"];
 }
 
+function defaultFileExists(path: string): boolean {
+	return existsSync(join(root, path));
+}
+
 function needsFullBiome(changed: readonly string[] | undefined): boolean {
 	return changed === undefined || changed.some((path) => biomeConfigTrigger.test(path));
 }
 
-/** Arguments for Biome format checking, or `undefined` when nothing changed. */
-export function biomeArgs(changed: readonly string[] | undefined): readonly string[] | undefined {
+/** Arguments for Biome format checking, or `undefined` when no existing file changed. */
+export function biomeArgs(
+	changed: readonly string[] | undefined,
+	fileExists: (path: string) => boolean = defaultFileExists,
+): readonly string[] | undefined {
 	if (needsFullBiome(changed)) {
 		return ["format", "."];
 	}
-	if (changed === undefined || changed.length === 0) {
+	const existing = (changed ?? []).filter(fileExists);
+	if (existing.length === 0) {
 		return undefined;
 	}
-	return ["format", "--no-errors-on-unmatched", "--files-ignore-unknown=true", "--", ...changed];
+	return ["format", "--no-errors-on-unmatched", "--files-ignore-unknown=true", "--", ...existing];
 }
 
 function needsFullEslint(changed: readonly string[] | undefined): boolean {
 	return changed === undefined || changed.some((path) => eslintConfigTrigger.test(path));
 }
 
-/** Arguments for ESLint, or `undefined` when no lintable file changed. */
-export function eslintArgs(changed: readonly string[] | undefined): readonly string[] | undefined {
+function existingEslintTargets(
+	changed: readonly string[] | undefined,
+	fileExists: (path: string) => boolean,
+): readonly string[] {
+	return (changed ?? []).filter((path) => eslintTarget.test(path) && fileExists(path));
+}
+
+/** Arguments for ESLint, or `undefined` when no existing lintable file changed. */
+export function eslintArgs(
+	changed: readonly string[] | undefined,
+	fileExists: (path: string) => boolean = defaultFileExists,
+): readonly string[] | undefined {
 	if (needsFullEslint(changed)) {
 		return ["."];
 	}
-	const targets = (changed ?? []).filter((path) => eslintTarget.test(path));
+	const targets = existingEslintTargets(changed, fileExists);
 	if (targets.length === 0) {
 		return undefined;
 	}
@@ -83,27 +103,46 @@ export function docsArgs(changed: readonly string[] | undefined): readonly strin
 	return ["scripts/check-docs.ts", "--skip-ts"];
 }
 
+/** Arguments for `scripts/check-browser-smoke.ts`, or `undefined` when no browser-portable input changed. */
+export function browserSmokeArgs(changed: readonly string[] | undefined): readonly string[] | undefined {
+	if (changed === undefined || changed.some((path) => browserSmokeTrigger.test(path))) {
+		return ["scripts/check-browser-smoke.ts"];
+	}
+	return undefined;
+}
+
 function bin(name: string): string {
 	return join(binDir, name);
 }
 
-function gitLines(args: readonly string[]): readonly string[] | undefined {
+function gitOutput(args: readonly string[]): string | undefined {
 	const result = spawnSync("git", ["-c", "core.quotepath=false", ...args], { cwd: root, encoding: "utf8" });
-	return result.status === 0 ? result.stdout.split("\n").filter((line) => line !== "") : undefined;
+	return result.status === 0 ? result.stdout : undefined;
+}
+
+function gitZPaths(args: readonly string[]): readonly string[] | undefined {
+	const out = gitOutput(args);
+	return out === undefined ? undefined : out.split("\0").filter((entry) => entry !== "");
 }
 
 function diffAgainstBase(base: string): readonly string[] | undefined {
-	const diff = gitLines(["diff", "--name-only", "--diff-filter=d", base]);
-	const untracked = gitLines(["ls-files", "--others", "--exclude-standard"]);
+	const diff = gitZPaths(["diff", "--name-only", "--no-renames", "-z", base]);
+	const untracked = gitZPaths(["ls-files", "--others", "--exclude-standard", "-z"]);
 	if (diff === undefined || untracked === undefined) {
 		return undefined;
 	}
 	return [...new Set([...diff, ...untracked])];
 }
 
-/** Files changed against `origin/main` (working tree and untracked included), or undefined to check everything. */
+function mergeBase(): string | undefined {
+	const raw = gitOutput(["merge-base", "origin/main", "HEAD"]);
+	const sha = raw?.trim();
+	return sha !== undefined && sha !== "" ? sha : undefined;
+}
+
+/** Files changed against `origin/main` (including deletions, renames, and untracked), or undefined for full scope. */
 function changedFiles(): readonly string[] | undefined {
-	const base = gitLines(["merge-base", "origin/main", "HEAD"])?.[0];
+	const base = mergeBase();
 	if (base === undefined) {
 		return undefined;
 	}
@@ -222,6 +261,7 @@ export const staticCheckNames: readonly string[] = [
 	"biome",
 	"eslint",
 	...fixedSteps.map((step) => step.name),
+	"browser-smoke",
 	"docs",
 ];
 
@@ -236,6 +276,7 @@ if (import.meta.main) {
 		optionalStep("biome", bin("biome"), biomeArgs(changed)),
 		optionalStep("eslint", bin("eslint"), eslintArgs(changed)),
 		...fixedSteps.map(runCommand),
+		optionalStep("browser-smoke", process.execPath, browserSmokeArgs(changed)),
 		runCommand({ name: "docs", command: process.execPath, args: docsArgs(changed) }),
 	].map(async (task) => {
 		const result = await task;

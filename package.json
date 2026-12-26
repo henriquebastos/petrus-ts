@@ -36,6 +36,7 @@
 		"@typescript/native": "npm:typescript@7.0.2",
 		"@vitest/coverage-istanbul": "4.1.12",
 		"dependency-cruiser": "18.7.0",
+		"esbuild": "0.28.2",
 		"eslint": "10.13.0",
 		"fallow": "3.35.0",
 		"fast-check": "4.10.2",

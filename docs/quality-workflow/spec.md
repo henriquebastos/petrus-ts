@@ -284,7 +284,16 @@ final `pnpm verify`.
   grandchild, TERM-ignoring child, and repeated signals) and cleans up on INT and TERM".
 - **Browser portability**: All 11 portable roots bundle cleanly via `scripts/check-browser-smoke.ts` in
   `scripts/check.ts` with `metafile: true`, rejecting build failures and emitted external Node builtins via
-  `isBuiltin()` with per-entry attribution.
+  `isBuiltin()` with per-entry attribution. Tests: `test/gates/browser-smoke.test.ts` "bundles all 11
+  browser-portable package roots cleanly with zero external Node builtins", "catches an unguarded transitive
+  node:fs import that check-entry-graphs misses and attributes entry, vendor file, and builtin", "catches a
+  guarded try { require('node:fs') } catch {} transitive import via metafile and attributes entry, vendor file,
+  and builtin", "attributes only emitted external builtins (bare and node:-prefixed) and ignores tree-shaken
+  exports in shared dependencies", "preserves multi-entry build errors that individual entry builds cannot
+  reproduce (even alongside an entry builtin leak)", and "rejects unknown CLI flags"; `test/gates/check.test.ts` "browserSmokeArgs runs only on undefined
+  or browser-portable package, lockfile, tsconfig, or script changes", "handles deletion-only, staged rename-out,
+  tracked/untracked newline filenames, and --all/CI browser-smoke propagation", and "scripts/check.ts runs the
+  agreed static gates and keeps knip ignored binaries wired".
 - **Diff-scoped mutation**: `scripts/mutate-changed.ts` uses Stryker's JS API with `incremental: false` and
   `vitest.related: false`, expands test diffs across lower core dependencies, warns and skips on root-config or
   higher-layer test-only diffs, validates fresh complete `reports/mutation/changed.{html,json}`, fails closed on

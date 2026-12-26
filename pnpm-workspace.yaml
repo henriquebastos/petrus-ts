@@ -3,6 +3,7 @@ packages:
    - examples/*
 allowBuilds:
    "@google/genai": false
+   esbuild: false
    protobufjs: false
 minimumReleaseAgeExclude:
    - "@fallow-cli/darwin-arm64@3.35.0"
