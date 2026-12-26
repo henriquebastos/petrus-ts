@@ -66,8 +66,8 @@ Read `README.md` first. Then read the doc for the topic you change, in full:
   [deslop](.agents/prompts/deslop.md) -> `pnpm verify` ->
   [adversarial-reviewer](.agents/prompts/adversarial-reviewer.md) (`oracle` Neon High and Codex `gpt-6.3-astra`
   `xhigh`) -> fixes and quoted gate-test citations in the spec -> `pnpm verify` -> human sign-off before commit.
-- Run `pnpm periodic` (mutation testing, break score 100) after changing core `packages/*/src` listed in
-  `stryker.config.json`, and read surviving mutants.
+- Run `pnpm mutate:changed` on changed core packages (or `pnpm periodic` for a full run, break score 100) after
+  changing core `packages/*/src` listed in `stryker.config.json`, and read surviving mutants.
 
 ## Docs
 

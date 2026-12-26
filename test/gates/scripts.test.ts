@@ -9,6 +9,7 @@ const scriptNames = [
 	"check:all",
 	"format",
 	"lint:api",
+	"mutate:changed",
 	"net-check",
 	"net-play",
 	"periodic",

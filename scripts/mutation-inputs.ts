@@ -3,9 +3,10 @@
 // Callers (such as `.agents/setup`) skip `pnpm periodic` only when this prints "skip", so an error still runs it.
 import { execFileSync } from "node:child_process";
 
-// Stryker mutates packages/petri-net and packages/runtime, and runs only package tests (vitest.mutation.config.ts),
+// Stryker mutates packages/petri-net, packages/net-analysis, packages/net-text, packages/net-play, packages/net-check,
+// and packages/runtime, and runs only package tests (vitest.mutation.config.ts),
 // so a test of any package may kill a mutant. The root files configure Stryker, Vitest, TypeScript or dependencies.
-const rootInputs =
+export const rootInputs =
 	/^(stryker\.config\.json|package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|\.node-version|vitest[^/]*\.config\.ts|tsconfig[^/]*\.json|test\/mutation-seed\.ts|test\/test-scope\.ts|test\/test-scope-setup\.ts)$/;
 
 /** True when one of `paths` can change the mutation score. */

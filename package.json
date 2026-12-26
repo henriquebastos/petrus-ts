@@ -11,6 +11,7 @@
 		"check:all": "node scripts/check.ts --all",
 		"format": "biome format --write . && markdownlint-cli2 --fix",
 		"lint:api": "node scripts/check-api.ts",
+		"mutate:changed": "node scripts/mutate-changed.ts",
 		"net-check": "node scripts/net-check.ts",
 		"net-play": "node scripts/net-play.ts",
 		"periodic": "stryker run",

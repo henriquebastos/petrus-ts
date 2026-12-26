@@ -60,7 +60,8 @@ pnpm check:all     # parallel static checks across the whole repository
 pnpm verify        # full CI suite run locally and in .github/workflows/ci.yml
 pnpm test          # unit and property tests with coverage
 pnpm test:gates    # planted defects: each gate must still fail on its fixture
-pnpm periodic      # Stryker mutation testing, report in reports/mutation/
+pnpm mutate:changed # diff-scoped Stryker mutation testing, report in reports/mutation/changed.{html,json}
+pnpm periodic      # full Stryker mutation testing, report in reports/mutation/
 pnpm scale         # time two classical nets at larger sizes (examples/classics/docs/scale.md); not in verify
 pnpm format        # format code with Biome and fix Markdown with markdownlint
 ```
@@ -76,6 +77,12 @@ file, and `test:gates` reusing the same coverage file. Fallow fails when a chang
 `packages/*/src`, `examples/*/src`, or `examples/*/viewer` to CRAP 10 or more, and when duplication exceeds 0.1% of
 the code. knip and dependency-cruiser cover dead code and architecture, so the audit skips those parts. There are no
 git hooks; run `pnpm check` while iterating and `pnpm verify` before pushing.
+
+`pnpm mutate:changed` (`scripts/mutate-changed.ts`) runs diff-scoped Stryker via its JS API with `incremental: false`
+and isolated `reports/mutation/changed.{html,json}` outputs. With no arguments it compares the working tree against
+`merge-base(origin/main, HEAD)` (falling back to `main`); pass `<base>` for working-tree diffs against
+`merge-base(<base>, HEAD)`, `<base> <head>` for clean commit ranges, or `--validate-report <htmlPath> <jsonPath>`
+to validate any Stryker HTML and JSON report pair.
 
 `pnpm periodic` runs StrykerJS on the `src` of `packages/petri-net`, `packages/net-analysis`, `packages/net-text`,
 `packages/net-play`, `packages/net-check` and `packages/runtime`. It fails below a mutation score of 100: each surviving mutant needs a test, or a reasoned Stryker disable comment when it is equivalent.

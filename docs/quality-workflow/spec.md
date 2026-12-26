@@ -298,7 +298,19 @@ final `pnpm verify`.
   `vitest.related: false`, expands test diffs across lower core dependencies, warns and skips on root-config or
   higher-layer test-only diffs, validates fresh complete `reports/mutation/changed.{html,json}`, fails closed on
   statuses outside `Killed`/`Timeout`/`CompileError`/`Ignored` or uncovered non-static `Timeout`, and leaves
-  `stryker-incremental.json` and `mutation.{html,json}` untouched.
+  `stryker-incremental.json` and `mutation.{html,json}` untouched. Tests: `test/gates/mutation.test.ts`
+  "coreLowerDependencies matches stryker.config.json core packages and their transitive @petrus workspace
+  dependencies", "selectMutationTargets escapes glob metacharacters, widens brace/bang and config diffs, expands
+  test diffs across lower core deps, and handles warn-and-skip cases", "selectMutationTargets rejects unsafe
+  checkout paths, normalized-backslash and ignored core sources (even alongside rootInputs), and on-disk case
+  mismatches while allowing valid case-only renames", "parseCliArgs validates modes and rejects unknown flags or
+  wrong arity", "collectChangedPaths enforces worktree root, safe ref resolution, working-tree diffs, and strict
+  commit-range cleanliness guards", "validateMutationReports enforces HTML completion, pi-schema structure, status
+  allowlist, covered non-static Timeouts, and separates Timeout from timeout-killed counts", "executeMutationRun
+  isolates per-run reports from concurrent overwrites and fails on in-memory RuntimeError or non-zero exitCode",
+  and "scripts/mutate-changed.ts runs Stryker on queue[1].ts and a type-only file without mutating untouched
+  queue1.ts or touching pre-existing incremental/full reports"; `test/gates/scripts.test.ts` "package.json has
+  exactly the agreed script names and shadows no pnpm built-in".
 - **Release-age floor**: `pnpm-workspace.yaml` commits `minimumReleaseAge: 2880`, preserving `allowBuilds` and
   `minimumReleaseAgeExclude`.
 - **Reproducible CI**: `.github/workflows/ci.yml` runs on `ubuntu-latest` only with `.node-version` (`26.15.1`),
