@@ -67,10 +67,11 @@ pnpm scale         # time two classical nets at larger sizes (examples/classics/
 pnpm format        # format code with Biome and fix Markdown with markdownlint
 ```
 
-`pnpm check` runs, in parallel (`scripts/check.ts`): Biome format check, incremental `tsc` 7 on each package and on
-the tests, ESLint, dependency-cruiser with the entry-graph budgets in one pass, the api-extractor reports, knip,
-markdownlint, and the docs check. Locally, Biome and ESLint check only files changed against `origin/main`;
-`pnpm check:all` (and `CI`) checks every file.
+`pnpm check` runs, in parallel (`scripts/check.ts`): Biome format check, browser portability smoke check
+(`esbuild`), incremental `tsc` 7 on each package and on the tests, ESLint, dependency-cruiser with the entry-graph
+budgets in one pass, the api-extractor reports, knip, markdownlint, and the docs check. Locally, Biome, ESLint,
+browser-smoke, and docs TypeScript compilation scope to files changed against `origin/main`; `pnpm check:all`
+(and `CI`) checks every file.
 
 `pnpm verify` (`scripts/verify.ts`) runs `check:all`, `vitest run --coverage`, `fallow audit` (config in
 `.fallowrc.json`) reusing that coverage file, and `test:gates` reusing the same coverage file.

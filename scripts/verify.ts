@@ -1,5 +1,6 @@
 /**
- * The full verification suite run by GitHub Actions (`.github/workflows/ci.yml`) and locally via `pnpm verify`:
+ * The verification suite run locally via `pnpm verify` and under `scripts/run-isolated.sh` in
+ * `.github/workflows/ci.yml`:
  * 1. Full parallel static checks (`scripts/check.ts --all`)
  * 2. Full unit and property tests with coverage (`vitest run --coverage`)
  * 3. Fallow CRAP and duplication audit reusing the coverage file written in step 2

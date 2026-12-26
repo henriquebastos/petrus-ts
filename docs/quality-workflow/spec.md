@@ -1,6 +1,6 @@
 # Quality workflow specification
 
-Status: Accepted for implementation (owner rulings folded). Normative.
+Status: Implemented. Normative.
 
 ## Problem
 
@@ -8,33 +8,33 @@ Core packages (`petri-net` through `runtime`) landed in small, reviewed slices w
 testing. Commit `d32a4b4` ("Wave 3") landed 254 files (+61,047 lines) across `drivers`, `host`, `antigravity`, and
 `pr-readiness` in one commit.
 
-Recent CI work (`0c7dbbc` through `ed3935c`) removed Husky git hooks, replaced serial scripts with parallel
+Prior CI work (`0c7dbbc` through `ed3935c`) removed Husky git hooks, replaced serial scripts with parallel
 `pnpm check` / `pnpm check:all` (`scripts/check.ts`) and unified `pnpm verify` (`scripts/verify.ts`), trimmed
 `package.json` to 13 scripts, added `.github/workflows/ci.yml` running `pnpm verify` on `ubuntu-latest` with Node
 `26.15.1` and SHA-pinned Actions, and stripped `FALLOW_AUDIT_BASE` and `GIT_*` in sandboxed gate runs
 (`test/gates/tools.ts`).
 
-Six gaps remain:
+Six gaps motivated this workflow:
 
-- `pnpm test` inherits the developer shell environment, uses Vitest's 5-second default timeout, and never runs
+- `pnpm test` inherited the developer shell environment, used Vitest's 5-second default timeout, and never ran
   Pi Durable with `documentRetentionMs: 0`.
-- `scripts/check-entry-graphs.ts` uses `dependency-cruiser` with `doNotFollow: { path: "node_modules" }`, so a
-  transitive npm dependency can statically import a Node builtin inside a browser-portable package undetected.
-- Full `pnpm periodic` takes 30 to 50 minutes cold; no diff-scoped mutation command exists for local branches or
+- `scripts/check-entry-graphs.ts` used `dependency-cruiser` with `doNotFollow: { path: "node_modules" }`, so a
+  transitive npm dependency could statically import a Node builtin inside a browser-portable package undetected.
+- Full `pnpm periodic` took 30 to 50 minutes cold; no diff-scoped mutation command existed for local branches or
   pull requests.
-- `.github/workflows/ci.yml` runs only `pnpm verify` without the isolated shell runner, cache eviction pass, or
+- `.github/workflows/ci.yml` ran only `pnpm verify` without the isolated shell runner, cache eviction pass, or
   pull-request diff-scoped mutation check.
-- `pnpm-workspace.yaml` commits `minimumReleaseAgeExclude` without committing `minimumReleaseAge`.
-- Multi-model adversarial review, fresh-context simplification, and serial package sign-off are not codified.
+- `pnpm-workspace.yaml` committed `minimumReleaseAgeExclude` without committing `minimumReleaseAge`.
+- Multi-model adversarial review, fresh-context simplification, and serial package sign-off were not codified.
 
 ## Terms
 
 - **Normative spec (`spec.md`)**: Living architectural contract, invariants, footguns, and non-goals for one scope.
   Holds no temporary review records or build plans. Larger scopes split into narrower feature specs (`docs/spec.md`
   and `docs/<feature>/spec.md`), not arbitrary section splits. Each invariant names the test that proves it as
-  `` `path` "test title" `` once implemented.
-- **Ephemeral handoff (`handoff.md`)**: Temporary build order and review summary for one milestone (revises the
-  current `AGENTS.md` rule prohibiting in-repo plans). Deleted after final sign-off.
+  `` `path` "test title" ``.
+- **Ephemeral handoff (`handoff.md`)**: Temporary build order and review summary for one milestone. Deleted after
+  final sign-off.
 - **Quality gate**: Mechanical check enforced by `pnpm check`, `pnpm verify`, `pnpm periodic`, or CI.
 - **Planted defect and gate test**: A deliberately broken file in `fixtures/` paired with a test in `test/gates/`
   asserting exact findings, or a behavioral gate test in `test/gates/` asserting live failure behavior when a check
@@ -144,7 +144,7 @@ Scenario: A developer edits `packages/runtime/test/handlers.test.ts` and adds an
 | Step | Invocation | Files mutated | Effect on `reports/mutation/` |
 | --- | --- | --- | --- |
 | 1 (broken CLI) | `stryker run --mutate ... --incremental=false` | None (exits 1) | Fails before running |
-| 2 (safe JS API) | `new Stryker({ configFile: "stryker.config.json", mutate, incremental: false, vitest: { configFile: "vitest.mutation.config.ts", related: false }, htmlReporter: { fileName: "reports/mutation/changed.html" }, jsonReporter: { fileName: "reports/mutation/changed.json" } }).runMutationTest()` | `packages/runtime/src/**/*.ts` and `packages/petri-net/src/**/*.ts` | Writes verified `changed.{html,json}`; leaves `stryker-incremental.json` and `mutation.{html,json}` untouched |
+| 2 (safe JS API) | `new Stryker({ configFile: "stryker.config.json", mutate, incremental: false, vitest: { configFile: "vitest.mutation.config.ts", related: false }, htmlReporter: { fileName: runHtmlPath }, jsonReporter: { fileName: runJsonPath } }).runMutationTest()` | `packages/runtime/src/**/*.ts` and `packages/petri-net/src/**/*.ts` | Validates exclusive per-run reports and in-memory results before publishing `changed.{html,json}`; leaves `stryker-incremental.json` and `mutation.{html,json}` untouched |
 
 **Solution**: `scripts/mutate-changed.ts` (`pnpm mutate:changed`) invokes Stryker's JS API with `incremental: false`,
 `vitest.related: false` (without `allowEmpty: true`), and isolated `reports/mutation/changed.{html,json}` outputs:
@@ -209,8 +209,7 @@ checks are necessary for accurate snippet checking and dead-citation prevention.
 
 ## Invariants
 
-Each implementation package adds its exact `` `test/gates/<file>.test.ts` "test title" `` citations here before
-final `pnpm verify`.
+Each invariant cites the gate tests that prove it.
 
 - **Gate verification**: Static-rule gates ship a planted defect in `fixtures/` and a gate test in `test/gates/`
   asserting exact findings. Orchestration and environment gates ship behavioral gate tests in `test/gates/`
@@ -342,11 +341,10 @@ final `pnpm verify`.
 
 ## Assumptions
 
-- Package 1 adds exact-pinned `mdast-util-from-markdown` (`2.1.0`, built on `micromark` already in `pnpm-lock.yaml`)
-  to root `devDependencies` for CommonMark AST parsing in `scripts/check-docs.ts`; Package 3 adds exact-pinned
-  `esbuild` (`^0.28.2`, > 48 hours old) to root `devDependencies`; Package 5 adds exact-pinned `yaml` (`2.9.1`,
-  already in `pnpm-lock.yaml`) to root `devDependencies` for parsing `pnpm-workspace.yaml` and
-  `.github/workflows/ci.yml` into `@earendil-works/pi-schema` schemas.
+- Root `devDependencies` exact-pin `mdast-util-from-markdown` (`2.1.0`, built on `micromark` in `pnpm-lock.yaml`)
+  for CommonMark AST parsing in `scripts/check-docs.ts`, `esbuild` (`0.28.2`, > 48 hours old) for
+  `scripts/check-browser-smoke.ts`, and `yaml` (`2.9.1`, already in `pnpm-lock.yaml`) for parsing
+  `pnpm-workspace.yaml` and `.github/workflows/ci.yml` into `@earendil-works/pi-schema` schemas.
 - `scripts/mutate-changed.ts` mutates whole changed files rather than line hunks and updates the stale 2-package
   comment in `scripts/mutation-inputs.ts`.
 - Non-standalone snippets in `docs/style-guide.md`, `packages/runtime/README.md`, and `packages/drivers/README.md`
@@ -383,7 +381,3 @@ final `pnpm verify`.
 - Lockfile commit guard, daily `pnpm audit` CI workflow, or authoring the `.pnet` workflow (follow-up).
 - `CHANGELOG.md`, `tsconfig.build.json`, runtime-dep, or consumer install smoke checks (until leaving `"private"`).
 - Numbered `test/examples/` ladder, Wave-3 (`d32a4b4`) specs/`deslop`/conformance harness, or permanent ADRs/worklogs.
-
-## Open questions
-
-None left.
