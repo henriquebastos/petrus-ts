@@ -7,7 +7,7 @@ adds nothing, and the same id with other tokens throws. Time comes from an injec
 The host installs `@earendil-works/pi-durable` and `@earendil-works/chord` at 1.11.0, the peer dependencies of this
 package, so the host and the runtime share one copy of Durable: its Harness, its registry and its error classes.
 
-```ts
+```ts excerpt
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";

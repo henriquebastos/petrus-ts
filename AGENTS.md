@@ -34,7 +34,10 @@ Read `README.md` first. Then read the doc for the topic you change, in full:
 - Open every trace with a one-sentence scenario, avoid invented abbreviations (`P1`, `r1`), and show only the relevant data fields and concrete side effects using either:
   - a **state table** (steps, who/event, relevant fields, side effects/return), or
   - a **book-style annotated code trace** (one continuous snippet with boundary type annotations and inline `// ->` comments for outputs and side effects).
-- Never use bare sequential acronyms (`D1`, `QW-1`, `OQ3`) as shorthand in docs, handoffs, or chat; state what each rule or topic is about in plain words.
+- Never use bare sequential acronyms as shorthand in docs, handoffs, or chat; state what each rule or topic is
+  about in plain words.
+- When a requirement, contract, or edge case is ambiguous, stop and ask instead of choosing an interpretation
+  silently.
 - When the user asks a question, answer it first before making edits or running implementation commands.
 - When responding to user feedback or an analysis, explicitly say whether you agree or disagree before saying what you changed.
 - When reviewers report while others are still reviewing, do not relay findings piecemeal. Wait until every report is in, then give one combined report.
@@ -57,19 +60,29 @@ Read `README.md` first. Then read the doc for the topic you change, in full:
 - A behaviour change comes with a test that fails without it. Prefer a fast-check property when a rule holds for all inputs.
 - Run `pnpm format` to format. Do not format by hand.
 - A change to a package's public API fails `lint:api`. If the change is intended, run `pnpm lint:api --update` and commit the report diff in `packages/*/api/`.
-- Run `pnpm periodic` (mutation testing, break score 100) yourself after a change to the core `packages/*/src` listed in `stryker.config.json`, and read the surviving mutants.
+- Follow the serial package loop using the prompts in `.agents/prompts/`:
+  [architect](.agents/prompts/architect.md) ->
+  [package-builder](.agents/prompts/package-builder.md) -> `pnpm check` ->
+  [deslop](.agents/prompts/deslop.md) -> `pnpm verify` ->
+  [adversarial-reviewer](.agents/prompts/adversarial-reviewer.md) (`oracle` Neon High and Codex `gpt-6.3-astra`
+  `xhigh`) -> fixes and quoted gate-test citations in the spec -> `pnpm verify` -> human sign-off before commit.
+- Run `pnpm periodic` (mutation testing, break score 100) after changing core `packages/*/src` listed in
+  `stryker.config.json`, and read surviving mutants.
 
 ## Docs
 
-- Docs describe the code as it is now. Change a doc in the same commit as the code it describes.
-  Delete text that is no longer true; git keeps the history. There are no decision records, plans or worklogs here.
-  The open work and design proposals are GitHub issues of this repository (`gh issue list`). Read the issue
-  before you start. Close it from the commit that does it, and put what stays true into the docs.
-- Put a reason as close to the code as possible: a test that fails is best, then the tool's error message,
-  then a comment at the setting. Write a doc only for what spans many files.
-- A spec names the test that proves each invariant, as a path and the test title in quotes.
-- Docs name only files in this repository, and each Markdown file has at most 1,500 words.
-  `scripts/check-docs.ts` (run by `pnpm check` and `pnpm verify`) checks the paths, the cited test titles, the word limit and references to places outside the repository.
+- Docs describe the code as it is now. Change a doc in the same commit as the code it describes; delete text that
+  is no longer true. Open work lives in GitHub issues (`gh issue list`); read the issue first and close it from
+  the commit that does it.
+- Keep normative specs (docs/spec.md, `docs/<feature>/spec.md`, `packages/*/docs/spec.md`) free of build plans and
+  review logs. Active handoff.md files hold the temporary serial build order and review summary;
+  [docs-auditor](.agents/prompts/docs-auditor.md) deletes handoff.md after final package sign-off.
+- Put a reason close to the code: a failing test first, then a tool error, then a comment at the setting.
+- A spec names the test that proves each invariant as a path and quoted test title.
+- Checked Markdown stays at or below 1,500 words (except active handoff.md). `scripts/check-docs.ts` (run by
+  `pnpm check` and `pnpm verify`) checks words, outside-repo text, repo containment, paths (skipped on
+  handoff.md and `.agents/prompts/`), strict citations, and fenced `ts` blocks. It ignores docs/spec.md and
+  `docs/<feature>/spec.md`, while `packages/*/docs/spec.md` stay checked.
 
 ## Rules that are easy to break
 

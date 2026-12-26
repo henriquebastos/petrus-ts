@@ -7,7 +7,7 @@ user-defined drivers validate configuration with `@earendil-works/pi-schema`, co
 The host installs `@earendil-works/pi-durable` and `@earendil-works/chord` at `1.11.0`, the peer dependencies of this
 package, so the host, `@petrus/runtime`, and `@petrus/drivers` share one copy of Durable.
 
-```ts
+```ts excerpt
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { readNet } from "@petrus/net-text";
 import { definitionOrder } from "@petrus/petri-net";

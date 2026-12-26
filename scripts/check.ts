@@ -1,8 +1,9 @@
 /**
  * Runs the repository's static quality checks in parallel, printing each step's elapsed time and buffered output
  * when it finishes. Locally, Biome and ESLint check only files changed against `origin/main` (including uncommitted
- * and untracked files); `--all` or `CI` runs them across the whole repository. Type-aware ESLint rules across
- * untouched callers of a changed signature are checked by `pnpm check:all` and `pnpm verify`.
+ * and untracked files), and `docs` passes `--skip-ts` unless `.md` or `tsconfig*.json` files changed; `--all` or
+ * `CI` runs everything across the whole repository. Type-aware ESLint rules across untouched callers of a changed
+ * signature are checked by `pnpm check:all` and `pnpm verify`.
  * Usage: node scripts/check.ts [--all]
  */
 import { spawn, spawnSync } from "node:child_process";
@@ -18,6 +19,7 @@ const maxEslintChanged = 200;
 
 const biomeConfigTrigger = /^(biome\.json|\.gitignore)$/;
 const eslintConfigTrigger = /(?:^|\/)(?:eslint\.config\.js|tsconfig[^/]*\.json|package\.json|pnpm-lock\.yaml)$/;
+const docsTsTrigger = /(?:\.md$|(?:^|\/)tsconfig[^/]*\.json$)/;
 const eslintTarget = /\.(ts|tsx|js|cjs|mjs)$/;
 
 type Step = { readonly name: string; readonly command: string; readonly args: readonly string[] };
@@ -71,6 +73,14 @@ export function eslintArgs(changed: readonly string[] | undefined): readonly str
 		return ["."];
 	}
 	return ["--no-warn-ignored", "--no-error-on-unmatched-pattern", "--", ...targets];
+}
+
+/** Arguments for `scripts/check-docs.ts`; compiles fenced TypeScript only when docs or tsconfigs change. */
+export function docsArgs(changed: readonly string[] | undefined): readonly string[] {
+	if (changed === undefined || changed.some((path) => docsTsTrigger.test(path))) {
+		return ["scripts/check-docs.ts"];
+	}
+	return ["scripts/check-docs.ts", "--skip-ts"];
 }
 
 function bin(name: string): string {
@@ -204,7 +214,6 @@ const fixedSteps: readonly Step[] = [
 	{ name: "api", command: process.execPath, args: ["scripts/check-api.ts"] },
 	{ name: "knip", command: bin("knip"), args: [] },
 	{ name: "markdownlint", command: bin("markdownlint-cli2"), args: [] },
-	{ name: "docs", command: process.execPath, args: ["scripts/check-docs.ts"] },
 ];
 
 /** The static check names executed by `scripts/check.ts`. */
@@ -213,6 +222,7 @@ export const staticCheckNames: readonly string[] = [
 	"biome",
 	"eslint",
 	...fixedSteps.map((step) => step.name),
+	"docs",
 ];
 
 if (import.meta.main) {
@@ -226,6 +236,7 @@ if (import.meta.main) {
 		optionalStep("biome", bin("biome"), biomeArgs(changed)),
 		optionalStep("eslint", bin("eslint"), eslintArgs(changed)),
 		...fixedSteps.map(runCommand),
+		runCommand({ name: "docs", command: process.execPath, args: docsArgs(changed) }),
 	].map(async (task) => {
 		const result = await task;
 		printResult(result);

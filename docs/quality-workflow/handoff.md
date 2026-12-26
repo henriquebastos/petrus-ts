@@ -183,8 +183,8 @@ handoff. Ready for go-ahead to start Package 1.
 
 | Package | Status | Sign-off | Blocking open questions |
 | --- | --- | --- | --- |
-| 1. Doc checker, prompts, constitution | Ready | — | None |
-| 2. Eviction, timeouts, stuck waits, `env -i` | Pending | — | None |
+| 1. Doc checker, prompts, constitution | Done | Signed off | None |
+| 2. Eviction, timeouts, stuck waits, `env -i` | In progress | — | None |
 | 3. Browser smoke gate (`esbuild`) | Pending | — | None |
 | 4. Diff-scoped Stryker mutation | Pending | — | None |
 | 5. Release age and CI expansion | Pending | — | None |

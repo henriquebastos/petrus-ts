@@ -15,12 +15,17 @@ export function runTool(tool: string, args: readonly string[], cwd: string): Pro
 }
 
 /** Runs a repository script (`scripts/x.ts`) with Node from `cwd`. It never throws on exit code. */
-export function runScript(script: string, args: readonly string[], cwd: string): Promise<ToolRun> {
-	return runFile(process.execPath, [join(repoRoot, script), ...args], cwd);
+export function runScript(
+	script: string,
+	args: readonly string[],
+	cwd: string,
+	extraEnv?: Readonly<Record<string, string | undefined>>,
+): Promise<ToolRun> {
+	return runFile(process.execPath, [join(repoRoot, script), ...args], cwd, extraEnv);
 }
 
 /** Env for a child process; strips repo-scoped git and Fallow base variables when running in a sandbox. */
-function childEnv(cwd: string): NodeJS.ProcessEnv {
+export function childEnv(cwd: string): NodeJS.ProcessEnv {
 	if (cwd === repoRoot) {
 		return process.env;
 	}
@@ -30,12 +35,31 @@ function childEnv(cwd: string): NodeJS.ProcessEnv {
 	return Object.fromEntries(filtered);
 }
 
-function runFile(file: string, args: readonly string[], cwd: string): Promise<ToolRun> {
+function mergeEnv(base: NodeJS.ProcessEnv, extraEnv?: Readonly<Record<string, string | undefined>>): NodeJS.ProcessEnv {
+	if (extraEnv === undefined) {
+		return base;
+	}
+	const kept = Object.entries(base).filter(([key]) => !Object.hasOwn(extraEnv, key));
+	const added = Object.entries(extraEnv).filter((entry): entry is [string, string] => entry[1] !== undefined);
+	return Object.fromEntries([...kept, ...added]);
+}
+
+function runFile(
+	file: string,
+	args: readonly string[],
+	cwd: string,
+	extraEnv?: Readonly<Record<string, string | undefined>>,
+): Promise<ToolRun> {
 	return new Promise((resolve) => {
-		execFile(file, args, { cwd, env: childEnv(cwd), maxBuffer: 32 * 1024 * 1024 }, (error, stdout, stderr) => {
-			const exitCode = error === null ? 0 : typeof error.code === "number" ? error.code : 1;
-			resolve({ exitCode, stdout, stderr });
-		});
+		execFile(
+			file,
+			args,
+			{ cwd, env: mergeEnv(childEnv(cwd), extraEnv), maxBuffer: 32 * 1024 * 1024 },
+			(error, stdout, stderr) => {
+				const exitCode = error === null ? 0 : typeof error.code === "number" ? error.code : 1;
+				resolve({ exitCode, stdout, stderr });
+			},
+		);
 	});
 }
 
@@ -71,7 +95,7 @@ export function plant(root: string, files: Readonly<Record<string, string>>): vo
  */
 export function commitBaseline(root: string): void {
 	const git = (...args: readonly string[]): void => {
-		execFileSync("git", args, { cwd: root, stdio: "ignore" });
+		execFileSync("git", args, { cwd: root, env: childEnv(root), stdio: "ignore" });
 	};
 	git("init", "--quiet", "--initial-branch=main");
 	git("add", "--all");

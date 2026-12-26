@@ -15,7 +15,7 @@ typescript-eslint `strict-type-checked`.
 Each state carries only the fields that are true in that state. In a `default` branch that must never run,
 write `value satisfies never`.
 
-```ts
+```ts excerpt
 // packages/petri-net/src/fire.ts
 export function whyNot(
  transition: Transition,
@@ -30,7 +30,7 @@ Pattern: Vanderkam Item 29 "Prefer Types That Always Represent Valid States"; Po
 
 A caller must handle a `Result`. It cannot forget a failure that the type shows.
 
-```ts
+```ts excerpt
 // packages/petri-net/src/fire.ts
 export function fire(
  transition: Transition,
@@ -49,7 +49,7 @@ Pattern: Pocock rule `throwing`; Vanderkam Item 29.
 A `PlaceId` and a `TransitionId` are both strings. The brand stops one from being used as the other.
 The brand constructor is the only place with an `as` cast, and it carries a reasoned suppression.
 
-```ts
+```ts excerpt
 // packages/petri-net/src/ids.ts
 export type PlaceId = string & { readonly __brand: "PlaceId" };
 ```
@@ -60,7 +60,7 @@ Pattern: Vanderkam Item 64 "Consider Brands for Nominal Typing".
 
 Functions return new values. Nobody changes a marking behind another function's back. Write new types `readonly`.
 
-```ts
+```ts excerpt
 // packages/petri-net/src/marking.ts
 export type Marking = Readonly<Record<PlaceId, readonly Token[]>>;
 ```
@@ -73,6 +73,29 @@ Use `field: T | undefined` when absence matters, so every caller must decide. Us
 is truly harmless. Seams such as the clock are required, never optional with a hidden default.
 
 Pattern: Vanderkam Item 37 "Limit the Use of Optional Properties"; Pocock rule `optional-properties`.
+
+### No speculative internal guards
+
+Validate untrusted input at trust boundaries (wire, disk, CLI, user schemas) with `@earendil-works/pi-schema`.
+Do not repeat defensive checks inside typed internal helpers where the type system or upstream boundary already
+guarantees the invariant. Let internal bugs fail loudly instead of hiding behind fallbacks.
+
+Pattern: repository rule (Petrus).
+
+### Avoid unnecessary `JSON.stringify` memo or equality keys
+
+Do not serialize whole objects with `JSON.stringify` just to build memo keys or compare values when direct
+identity, explicit field comparisons, or structured keys are simpler and provably equivalent. Keep canonical JSON
+encodings where storage, wire formats, hashing, or serialized-output tests require them.
+
+Pattern: repository rule (Petrus).
+
+### No silent ambiguity
+
+When a specification, requirement, or edge case admits more than one valid behavior, stop and ask instead of
+picking an interpretation silently.
+
+Pattern: repository rule (Petrus).
 
 ## Modules
 

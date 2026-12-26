@@ -1,10 +1,12 @@
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { arr, bool, compile, obj, str } from "@earendil-works/pi-schema";
-import { biomeArgs, discoverTsconfigs, eslintArgs, staticCheckNames } from "../../scripts/check.ts";
+import { biomeArgs, discoverTsconfigs, docsArgs, eslintArgs, staticCheckNames } from "../../scripts/check.ts";
 import mutationConfig from "../../vitest.mutation.config.ts";
-import { readJson, repoRoot, runScript } from "./tools.ts";
+import { childEnv, commitBaseline, readJson, repoRoot, runScript } from "./tools.ts";
 
 describe("scripts/check.ts scoping and workspace discovery", () => {
 	test("discovers every workspace tsconfig plus the root tsconfig", () => {
@@ -43,6 +45,68 @@ describe("scripts/check.ts scoping and workspace discovery", () => {
 			"--",
 			"packages/runtime/src/runtime.ts",
 		]);
+	});
+
+	test("docsArgs compiles fenced TypeScript only on undefined, markdown, or tsconfig changes", () => {
+		expect(docsArgs(undefined)).toStrictEqual(["scripts/check-docs.ts"]);
+		expect(docsArgs(["README.md"])).toStrictEqual(["scripts/check-docs.ts"]);
+		expect(docsArgs(["tsconfig.base.json"])).toStrictEqual(["scripts/check-docs.ts"]);
+		expect(docsArgs(["packages/petri-net/tsconfig.json"])).toStrictEqual(["scripts/check-docs.ts"]);
+		expect(docsArgs(["packages/runtime/src/runtime.ts"])).toStrictEqual(["scripts/check-docs.ts", "--skip-ts"]);
+	});
+
+	test("runs docs with fenced TypeScript compilation when a markdown file changed and skips it for non-doc changes", async () => {
+		const root = mkdtempSync(join(tmpdir(), "petrus-check-docs-"));
+		try {
+			symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"));
+			mkdirSync(join(root, "scripts"), { recursive: true });
+			writeFileSync(
+				join(root, "scripts", "check-docs.ts"),
+				readFileSync(join(repoRoot, "scripts", "check-docs.ts")),
+			);
+			writeFileSync(join(root, "tsconfig.base.json"), readFileSync(join(repoRoot, "tsconfig.base.json")));
+			writeFileSync(join(root, "docs.md"), "# Clean\n\n```ts\nconst ok: number = 1;\n```\n", "utf8");
+			writeFileSync(join(root, "app.ts"), "export const ok = 1;\n", "utf8");
+			commitBaseline(root);
+			const env = childEnv(root);
+			execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: root, env });
+
+			writeFileSync(join(root, "docs.md"), '# Broken\n\n```ts\nconst bad: number = "x";\n```\n', "utf8");
+			const withMd = await runScript("scripts/check.ts", [], root, { CI: undefined });
+			expect(withMd.stdout).toContain("docs.md:4 TS2322:");
+
+			execFileSync("git", ["checkout", "--", "docs.md"], { cwd: root, env });
+			writeFileSync(join(root, "docs.md"), '# Broken baseline\n\n```ts\nconst bad: number = "x";\n```\n', "utf8");
+			execFileSync("git", ["add", "docs.md"], { cwd: root, env });
+			execFileSync(
+				"git",
+				[
+					"-c",
+					"user.name=gate",
+					"-c",
+					"user.email=gate@example.invalid",
+					"-c",
+					"commit.gpgsign=false",
+					"-c",
+					"core.hooksPath=/dev/null",
+					"commit",
+					"--quiet",
+					"--no-verify",
+					"--message=broken baseline",
+				],
+				{ cwd: root, env },
+			);
+			execFileSync("git", ["update-ref", "refs/remotes/origin/main", "HEAD"], { cwd: root, env });
+			writeFileSync(join(root, "app.ts"), "export const ok = 2;\n", "utf8");
+			const withoutMd = await runScript("scripts/check.ts", [], root, { CI: undefined });
+			expect(withoutMd.stdout).not.toContain("docs.md:4 TS2322:");
+			expect(withoutMd.stdout).toMatch(/-- docs \(\d+\.\ds\)\n/);
+
+			const withCi = await runScript("scripts/check.ts", [], root, { CI: "true" });
+			expect(withCi.stdout).toContain("docs.md:4 TS2322:");
+		} finally {
+			rmSync(root, { recursive: true, force: true });
+		}
 	});
 
 	test("rejects unknown CLI flags", async () => {

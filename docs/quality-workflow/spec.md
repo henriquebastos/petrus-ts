@@ -219,6 +219,11 @@ final `pnpm verify`.
   references and path escapes, passes `markdownlint-cli2`, enforces strict test citations, and passes fenced `ts`
   compilation. `docs/spec.md` and `docs/*/spec.md` are ignored; `packages/*/docs/spec.md` remain checked;
   `handoff.md` skips missing-path and word-limit checks; `.agents/prompts/` skips missing-path checks only.
+  Tests: `test/gates/docs.test.ts` "the docs of the real repository pass the docs check" and "the docs check reports
+  each planted docs defect, in root docs and in package docs"; `test/gates/check.test.ts` "docsArgs compiles fenced
+  TypeScript only on undefined, markdown, or tsconfig changes", "runs docs with fenced TypeScript compilation when a
+  markdown file changed and skips it for non-doc changes", and "scripts/check.ts runs the agreed static gates and
+  keeps knip ignored binaries wired".
 - **Five-prompt kit**: `.agents/prompts/` holds `architect.md`, `adversarial-reviewer.md`, `package-builder.md`,
   `deslop.md`, and `docs-auditor.md`. `deslop.md` preserves `complexity <= 5`, `maxCrap: 10`, canonical encodings,
   serialized-output tests, public `Result` checks, and storage/schema validations, and requires human approval
@@ -288,9 +293,11 @@ final `pnpm verify`.
 
 ## Assumptions
 
-- Package 3 adds exact-pinned `esbuild` (`^0.28.2`, > 48 hours old) to root `devDependencies`; Package 5 adds
-  exact-pinned `yaml` (`2.9.1`, already in `pnpm-lock.yaml`) to root `devDependencies` for parsing
-  `pnpm-workspace.yaml` and `.github/workflows/ci.yml` into `@earendil-works/pi-schema` schemas.
+- Package 1 adds exact-pinned `mdast-util-from-markdown` (`2.1.0`, built on `micromark` already in `pnpm-lock.yaml`)
+  to root `devDependencies` for CommonMark AST parsing in `scripts/check-docs.ts`; Package 3 adds exact-pinned
+  `esbuild` (`^0.28.2`, > 48 hours old) to root `devDependencies`; Package 5 adds exact-pinned `yaml` (`2.9.1`,
+  already in `pnpm-lock.yaml`) to root `devDependencies` for parsing `pnpm-workspace.yaml` and
+  `.github/workflows/ci.yml` into `@earendil-works/pi-schema` schemas.
 - `scripts/mutate-changed.ts` mutates whole changed files rather than line hunks and updates the stale 2-package
   comment in `scripts/mutation-inputs.ts`.
 - Non-standalone snippets in `docs/style-guide.md`, `packages/runtime/README.md`, and `packages/drivers/README.md`
