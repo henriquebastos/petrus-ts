@@ -1,9 +1,6 @@
 import type { Recording } from "@petrus/net-view-model";
-import { projectNet } from "@petrus/net-view-model";
-import { replay } from "@petrus/runtime-replay";
-import { equal } from "@earendil-works/pi-schema";
-import { context, openDemo } from "./run.ts";
-import type { Demo, Reviewer } from "./run.ts";
+import { openDemo } from "./run.ts";
+import type { Reviewer } from "./run.ts";
 import { scriptedReview, snapshots } from "./snapshots.ts";
 
 export const scenarios = {
@@ -38,23 +35,8 @@ export async function recordReview(
 			demo.moveTo(time);
 			await demo.runReady();
 		}
-		return await recordingOf(demo, scenarios[scenario], reviewer.source);
+		return await demo.recording(scenarios[scenario], reviewer.source);
 	} finally {
 		await demo.close();
 	}
-}
-
-async function recordingOf(demo: Demo, title: string, source: string): Promise<Recording> {
-	const state = await demo.instance.state(context);
-	const frames = replay(demo.runtime.net, state.log);
-	if (!equal(frames.at(-1)?.marking, state.marking)) throw new Error("Replay differs from committed state");
-	if ((await demo.instance.inFlight(context)).length !== 0) throw new Error("The recording has unfinished reviews");
-	return {
-		format: "petrus-recording-1",
-		title,
-		source,
-		...projectNet(demo.runtime.net),
-		frames,
-		committedMarking: state.marking,
-	};
 }

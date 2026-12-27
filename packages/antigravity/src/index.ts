@@ -65,6 +65,8 @@ export type {
 	FetchLike,
 	RaiseStartLimitArgs,
 	ResolveArgs,
+	RetrySchedulingArgs,
+	RevisionChoices,
 } from "./ui/api.ts";
 export { createControlApi } from "./ui/api.ts";
 export type { AuxPaneRequest, Bridge, OpenEvents } from "./ui/seams.ts";

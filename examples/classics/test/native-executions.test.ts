@@ -5,7 +5,7 @@ import { createRegistry, defineExtension, defineTask, Harness, MemoryStorage } f
 import type { Binding } from "@petrus/petri-net";
 import type { Execution, HandlerResult } from "@petrus/runtime";
 import { expect, onTestFinished, test } from "vitest";
-import { diningPhilosophersHandlers } from "../src/dining-philosophers.ts";
+import { diningPhilosophers } from "../src/dining-philosophers.ts";
 import { mutualExclusionHandlers } from "../src/mutual-exclusion.ts";
 import { orderProcessHandlers } from "../src/order-process.ts";
 import { producerConsumerHandlers } from "../src/producer-consumer.ts";
@@ -57,7 +57,7 @@ function executions(calls: string[]): readonly Execution[] {
 			},
 			use,
 		}),
-		...diningPhilosophersHandlers(3, { eat: use }),
+		...diningPhilosophers(3, { eat: use }).executions,
 		...mutualExclusionHandlers({ use }),
 		...simpleProtocolHandlers({ transmit: succeed }, 10),
 		...orderProcessHandlers({ reserve: succeed, charge: succeed, undo: use }),

@@ -1,9 +1,10 @@
 import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
 import { basename } from "node:path";
+import type { JsonValue } from "@earendil-works/chord/json";
 import type { Schema } from "@earendil-works/pi-schema";
 import { bool, compile, int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
-import { placeId } from "@petrus/petri-net";
+import { transitionId } from "@petrus/petri-net";
 import type {
 	CommandRunner,
 	CommandRunResult,
@@ -38,12 +39,33 @@ const validateGitCursor = compile(
 	}),
 );
 
+/** Unambiguous scope encoding for a Git sensor's `(repoId, ref, sensorId)` tuple. */
+export function gitSensorScopeKey(repoId: string, ref = "HEAD", sensorId?: string): string {
+	return JSON.stringify([repoId, ref, sensorId ?? ""]);
+}
+
+/** Unambiguous cursor key for a Git sensor's `(repoId, ref, sensorId)` tuple. */
+export function gitCursorKey(repoId: string, ref = "HEAD", sensorId?: string): string {
+	return JSON.stringify(["git.local", repoId, ref, sensorId ?? ""]);
+}
+
+/** Scoped delivery request ID for a Git commit observation. */
+export function gitCommitRequestId(scopeKey: string, seq: number): string {
+	return JSON.stringify(["commit", scopeKey, seq]);
+}
+
+/** Scoped metadata key storing a Git commit observation. */
+export function gitCommitMetadataKey(scopeKey: string, seq: number): string {
+	return JSON.stringify(["commit-meta", scopeKey, seq]);
+}
+
 /** Configuration for the built-in `git.local` ref/commit watcher ingress sensor. */
 export type GitLocalSensorConfig = {
 	readonly repoPath: string;
 	readonly repoId?: string;
 	readonly ref?: string;
-	readonly place?: string;
+	readonly source?: string;
+	readonly variant?: string;
 	readonly pollIntervalMs?: number;
 	readonly emitInitial?: boolean;
 	readonly tokenMode?: "commit" | "seq";
@@ -54,7 +76,8 @@ export const gitLocalConfigSchema: Schema<GitLocalSensorConfig> = obj({
 	repoPath: str({ minLength: 1 }),
 	repoId: opt(str({ minLength: 1 })),
 	ref: opt(str({ minLength: 1 })),
-	place: opt(str({ minLength: 1 })),
+	source: opt(str({ minLength: 1 })),
+	variant: opt(str({ minLength: 1 })),
 	pollIntervalMs: opt(int({ minimum: 1 })),
 	emitInitial: opt(bool()),
 	tokenMode: opt(union([lit("commit"), lit("seq")])),
@@ -290,8 +313,7 @@ function safeKill(child: ChildProcess, signal: NodeJS.Signals): void {
  * Local git ref/commit watcher ingress sensor (`git.local`).
  * Polls `git rev-parse <ref>` on an injected timer seam, persists `{ lastSha, seq }` when a cursor store is
  * provided in `IngressEnv`, and emits `Commits({ seq, sha, base })` (or finite `seq` when `tokenMode: "seq"`) under
- * `requestId = commit:<scope>:<seq>`, where `<scope>` is `<repo>:<sensorId>` when `sensorId` is set, `<repo>:<ref>`
- * for non-`HEAD` refs, or `<repo>` for `HEAD`.
+ * a request ID scoped to repository, ref, sensor ID and sequence.
  */
 export const gitLocalIngress: IngressExtension = defineIngress({
 	kind: "git.local",
@@ -304,8 +326,9 @@ type ResolvedGitConfig = {
 	readonly repoPath: string;
 	readonly repoId: string;
 	readonly ref: string;
-	readonly requestScope: string;
-	readonly place: ReturnType<typeof placeId>;
+	readonly scopeKey: string;
+	readonly source: ReturnType<typeof transitionId>;
+	readonly variant: string;
 	readonly pollIntervalMs: number;
 	readonly emitInitial: boolean;
 	readonly tokenMode: "commit" | "seq";
@@ -315,33 +338,33 @@ type ResolvedGitConfig = {
 function resolveGitConfig(config: GitLocalSensorConfig, env: IngressEnv): ResolvedGitConfig {
 	const repoId = config.repoId ?? basename(config.repoPath);
 	const ref = config.ref ?? "HEAD";
-	const requestScope = resolveGitRequestScope(repoId, ref, env.sensorId);
+	const scopeKey = gitSensorScopeKey(repoId, ref, env.sensorId);
 	return {
 		runner: env.runCommand ?? nodeCommandRunner,
 		repoPath: config.repoPath,
 		repoId,
 		ref,
-		requestScope,
-		cursorKey: `git.local:${repoId}:${ref}`,
+		scopeKey,
+		cursorKey: gitCursorKey(repoId, ref, env.sensorId),
 		...resolveGitPolling(config),
 	};
 }
 
-function resolveGitRequestScope(repoId: string, ref: string, sensorId: string | undefined): string {
-	if (sensorId !== undefined) {
-		return `${repoId}:${sensorId}`;
-	}
-	return ref !== "HEAD" ? `${repoId}:${ref}` : repoId;
-}
-
 function resolveGitPolling(
 	config: GitLocalSensorConfig,
-): Pick<ResolvedGitConfig, "place" | "pollIntervalMs" | "emitInitial" | "tokenMode"> {
+): Pick<ResolvedGitConfig, "source" | "variant" | "pollIntervalMs" | "emitInitial" | "tokenMode"> {
 	return {
-		place: placeId(config.place ?? "Commits"),
+		...resolveGitTarget(config),
 		pollIntervalMs: config.pollIntervalMs ?? DEFAULT_GIT_POLL_MS,
 		emitInitial: config.emitInitial ?? true,
 		tokenMode: config.tokenMode ?? "commit",
+	};
+}
+
+function resolveGitTarget(config: GitLocalSensorConfig): Pick<ResolvedGitConfig, "source" | "variant"> {
+	return {
+		source: transitionId(config.source ?? "git_commit"),
+		variant: config.variant ?? "ok",
 	};
 }
 
@@ -351,27 +374,121 @@ type GitCursor = {
 	lastSha: string | undefined;
 	seq: number;
 	pending: GitPendingCommit | undefined;
+	pendingWriteNeeded: boolean;
+	baselineSha: string | undefined;
+	baselineWriteNeeded: boolean;
 };
+
+function parseValidatedGitCursor(saved: JsonValue, cursorKey: string): GitCursorState {
+	const checked = validateGitCursor.validate(saved);
+	if (!checked.ok || !isConsistentGitCursor(checked.value)) {
+		throw new Error(`malformed persisted git cursor for ${cursorKey}`);
+	}
+	return checked.value;
+}
+
+function isConsistentGitCursor(state: GitCursorState): boolean {
+	if (!Number.isSafeInteger(state.seq) || state.seq < 0) {
+		return false;
+	}
+	return state.pending === undefined || isConsistentPendingCommit(state.pending, state.seq, state.lastSha);
+}
+
+function isConsistentPendingCommit(pending: GitPendingCommit, acceptedSeq: number, lastSha: string): boolean {
+	return (
+		Number.isSafeInteger(pending.seq) &&
+		pending.seq === acceptedSeq + 1 &&
+		pending.base === lastSha &&
+		pending.sha.length > 0
+	);
+}
+
+function applyStoredCursor(cursor: GitCursor, state: GitCursorState): void {
+	cursor.initialized = true;
+	cursor.lastSha = state.lastSha;
+	cursor.seq = state.seq;
+	cursor.pending = state.pending;
+	cursor.pendingWriteNeeded = false;
+	cursor.baselineSha = undefined;
+	cursor.baselineWriteNeeded = false;
+}
 
 async function hydrateCursor(resolved: ResolvedGitConfig, cursor: GitCursor, env: IngressEnv): Promise<void> {
 	if (cursor.loaded) {
 		return;
 	}
-	cursor.loaded = true;
 	if (env.readCursor === undefined) {
+		cursor.loaded = true;
 		return;
 	}
 	const saved = await env.readCursor(resolved.cursorKey);
+	if (saved !== undefined) {
+		applyStoredCursor(cursor, parseValidatedGitCursor(saved, resolved.cursorKey));
+	}
+	cursor.loaded = true;
+}
+
+async function reconcileUncertainPendingWrite(
+	resolved: ResolvedGitConfig,
+	cursor: GitCursor,
+	env: IngressEnv,
+): Promise<boolean> {
+	if (env.readCursor === undefined) {
+		return false;
+	}
+	const saved = await env.readCursor(resolved.cursorKey);
 	if (saved === undefined) {
+		return false;
+	}
+	const parsed = parseValidatedGitCursor(saved, resolved.cursorKey);
+	if (parsed.pending !== undefined || parsed.seq > cursor.seq) {
+		applyStoredCursor(cursor, parsed);
+		return true;
+	}
+	return false;
+}
+
+async function ensurePendingPersisted(
+	resolved: ResolvedGitConfig,
+	cursor: GitCursor,
+	env: IngressEnv,
+	signal: AbortSignal,
+): Promise<void> {
+	if (!cursor.pendingWriteNeeded || cursor.pending === undefined) {
 		return;
 	}
-	const checked = validateGitCursor.validate(saved);
-	if (checked.ok) {
-		cursor.initialized = true;
-		cursor.lastSha = checked.value.lastSha;
-		cursor.seq = checked.value.seq;
-		cursor.pending = checked.value.pending;
+	if (await reconcileUncertainPendingWrite(resolved, cursor, env)) {
+		return;
 	}
+	throwIfPollAborted(signal);
+	const base = cursor.lastSha ?? "";
+	await saveCursorIfPresent(env, resolved.cursorKey, { lastSha: base, seq: cursor.seq, pending: cursor.pending });
+	cursor.pendingWriteNeeded = false;
+}
+
+async function flushPendingBaseline(
+	resolved: ResolvedGitConfig,
+	cursor: GitCursor,
+	env: IngressEnv,
+	signal: AbortSignal,
+): Promise<void> {
+	if (!cursor.baselineWriteNeeded || cursor.baselineSha === undefined) {
+		return;
+	}
+	if (env.readCursor !== undefined) {
+		const saved = await env.readCursor(resolved.cursorKey);
+		if (saved !== undefined) {
+			applyStoredCursor(cursor, parseValidatedGitCursor(saved, resolved.cursorKey));
+			return;
+		}
+	}
+	throwIfPollAborted(signal);
+	const baseline = cursor.baselineSha;
+	await saveCursorIfPresent(env, resolved.cursorKey, { lastSha: baseline, seq: cursor.seq });
+	cursor.initialized = true;
+	cursor.lastSha = baseline;
+	cursor.baselineSha = undefined;
+	cursor.baselineWriteNeeded = false;
 }
 
 async function processGitSha(
@@ -382,14 +499,11 @@ async function processGitSha(
 	env: IngressEnv,
 	signal: AbortSignal,
 ): Promise<void> {
-	await hydrateCursor(resolved, cursor, env);
-	throwIfPollAborted(signal);
-	await flushPendingCommit(resolved, cursor, emit, env, signal);
 	throwIfPollAborted(signal);
 	if (!cursor.initialized && !resolved.emitInitial) {
-		cursor.initialized = true;
-		cursor.lastSha = sha;
-		await saveCursorIfPresent(env, resolved.cursorKey, { lastSha: sha, seq: cursor.seq });
+		cursor.baselineSha = sha;
+		cursor.baselineWriteNeeded = true;
+		await flushPendingBaseline(resolved, cursor, env, signal);
 		return;
 	}
 	if (sha !== cursor.lastSha) {
@@ -404,13 +518,17 @@ async function flushPendingCommit(
 	env: IngressEnv,
 	signal: AbortSignal,
 ): Promise<void> {
+	await ensurePendingPersisted(resolved, cursor, env, signal);
 	const pending = cursor.pending;
 	if (pending === undefined) {
 		return;
 	}
-	await emitCommitToken(resolved, pending, emit, env, signal);
-	throwIfPollAborted(signal);
-	await commitCursor(resolved, cursor, pending.sha, pending.seq, env);
+	await emitCommitToken(resolved, pending, emit, signal);
+	cursor.initialized = true;
+	cursor.seq = pending.seq;
+	cursor.lastSha = pending.sha;
+	cursor.pending = undefined;
+	cursor.pendingWriteNeeded = false;
 }
 
 async function emitNextCommit(
@@ -421,55 +539,37 @@ async function emitNextCommit(
 	env: IngressEnv,
 	signal: AbortSignal,
 ): Promise<void> {
+	if (!Number.isSafeInteger(cursor.seq) || cursor.seq >= Number.MAX_SAFE_INTEGER) {
+		throw new RangeError(`git commit sequence exhausted for ${resolved.cursorKey}`);
+	}
 	const nextSeq = cursor.seq + 1;
 	const base = cursor.lastSha ?? "";
-	const pending: GitPendingCommit = { seq: nextSeq, sha, base };
-	// Reserve seq + pending payload durably BEFORE emit so a crash before commit replays idempotently without RequestConflict.
-	cursor.seq = nextSeq;
-	cursor.pending = pending;
-	throwIfPollAborted(signal);
-	await saveCursorIfPresent(env, resolved.cursorKey, { lastSha: base, seq: nextSeq, pending });
-	await emitCommitToken(resolved, pending, emit, env, signal);
-	throwIfPollAborted(signal);
-	await commitCursor(resolved, cursor, sha, nextSeq, env);
+	cursor.pending = { seq: nextSeq, sha, base };
+	cursor.pendingWriteNeeded = true;
+	await flushPendingCommit(resolved, cursor, emit, env, signal);
 }
 
 async function emitCommitToken(
 	resolved: ResolvedGitConfig,
 	commit: GitPendingCommit,
 	emit: IngressEmit,
-	env: IngressEnv,
 	signal: AbortSignal,
 ): Promise<unknown> {
 	throwIfPollAborted(signal);
-	if (resolved.tokenMode === "seq") {
-		if (env.writeCursor !== undefined) {
-			await env.writeCursor(`commit-meta:${String(commit.seq)}`, commit);
-			throwIfPollAborted(signal);
-		}
-		return emit({
-			requestId: `commit:${resolved.requestScope}:${String(commit.seq)}`,
-			tokens: { [resolved.place]: [commit.seq] },
-		});
-	}
+	const value = resolved.tokenMode === "seq" ? commit.seq : { seq: commit.seq, sha: commit.sha, base: commit.base };
+	const metadata =
+		resolved.tokenMode === "seq" ? { [gitCommitMetadataKey(resolved.scopeKey, commit.seq)]: commit } : undefined;
 	return emit({
-		requestId: `commit:${resolved.requestScope}:${String(commit.seq)}`,
-		tokens: { [resolved.place]: [{ seq: commit.seq, sha: commit.sha, base: commit.base }] },
+		requestId: gitCommitRequestId(resolved.scopeKey, commit.seq),
+		events: [{ transition: resolved.source, result: { variant: resolved.variant, value } }],
+		contentKey: commit,
+		cursor: {
+			key: resolved.cursorKey,
+			value: { lastSha: commit.sha, seq: commit.seq },
+			clearPendingMatching: { lastSha: commit.base, seq: commit.seq - 1, pending: commit },
+		},
+		...(metadata !== undefined ? { metadata } : {}),
 	});
-}
-
-async function commitCursor(
-	resolved: ResolvedGitConfig,
-	cursor: GitCursor,
-	sha: string,
-	seq: number,
-	env: IngressEnv,
-): Promise<void> {
-	cursor.initialized = true;
-	cursor.seq = seq;
-	cursor.lastSha = sha;
-	cursor.pending = undefined;
-	await saveCursorIfPresent(env, resolved.cursorKey, { lastSha: sha, seq });
 }
 
 async function saveCursorIfPresent(env: IngressEnv, key: string, state: GitCursorState): Promise<void> {
@@ -480,7 +580,16 @@ async function saveCursorIfPresent(env: IngressEnv, key: string, state: GitCurso
 
 function startGitLocalSensor(config: GitLocalSensorConfig, emit: IngressEmit, env: IngressEnv): IngressHandle {
 	const resolved = resolveGitConfig(config, env);
-	const cursor: GitCursor = { loaded: false, initialized: false, lastSha: undefined, seq: 0, pending: undefined };
+	const cursor: GitCursor = {
+		loaded: false,
+		initialized: false,
+		lastSha: undefined,
+		seq: 0,
+		pending: undefined,
+		pendingWriteNeeded: false,
+		baselineSha: undefined,
+		baselineWriteNeeded: false,
+	};
 	let stopped = false;
 	let cancelTimer: (() => void) | undefined;
 	let running: Promise<void> | undefined;
@@ -493,6 +602,12 @@ function startGitLocalSensor(config: GitLocalSensorConfig, emit: IngressEmit, en
 	};
 
 	const pollOnce = async (signal: AbortSignal): Promise<void> => {
+		await hydrateCursor(resolved, cursor, env);
+		throwIfPollAborted(signal);
+		await flushPendingBaseline(resolved, cursor, env, signal);
+		throwIfPollAborted(signal);
+		await flushPendingCommit(resolved, cursor, emit, env, signal);
+		throwIfPollAborted(signal);
 		const sha = await readGitRef(resolved.runner, resolved.repoPath, resolved.ref, signal);
 		if (!stopped && sha !== undefined) {
 			await processGitSha(resolved, cursor, sha, emit, env, signal);

@@ -27,10 +27,11 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import type { Static } from "@earendil-works/pi-schema";
 import { arr, bool, compile, int, lit, map, obj, opt, str, unknown } from "@earendil-works/pi-schema";
-import { readSqliteConversationDocs } from "../examples/pr-readiness/src/commit-lookup.ts";
+import { gitCursorKey, scopedCursorKey, sensorIntegrationScope } from "../packages/host/src/index.ts";
+import { readCommitShaFromSqlite, readSqliteConversationDocs } from "../examples/pr-readiness/src/commit-lookup.ts";
 import type { BrowserSession, ManagedProcess, McpSpawnTarget, McpStdioClient } from "./e2e-helpers.ts";
 import {
 	buildSanitizedBrowserEnv,
@@ -106,6 +107,9 @@ place (pending): Item
 place (published): Item
 place (held): Item
 
+handler [arrive]
+  variant ok(x: Item): -x-> (pending)
+
 (pending) -x-> [approve]
 handler [approve]
   variant publish: -x-> (published)
@@ -121,12 +125,15 @@ driver = "human"
 prompt = "Approve {{x}}?"
 `;
 
-const ENQUEUE_PNET = `net e2e_enqueue
+const DELIVER_PNET = `net e2e_deliver
 
 colour Item = "tok-1"
 
 place (inp): Item
 place (out): Item
+
+handler [arrive]
+  variant ok(x: Item): -x-> (inp)
 
 (inp) -x-> [finish] -x-> (out)
 `;
@@ -148,12 +155,11 @@ const pendingOpSchema = obj(
 	{ operationId: str(), instanceId: int(), transition: str(), kind: str(), conversationId: opt(str()) },
 	{ open: true },
 );
-const logEntrySchema = obj({ kind: str(), transition: opt(str()) }, { open: true });
 const snapshotSchema = obj(
 	{
 		instanceId: int(),
 		pendingOps: arr(pendingOpSchema),
-		state: obj({ marking: map(arr(unknown())), log: arr(logEntrySchema) }, { open: true }),
+		state: obj({ marking: map(arr(unknown())) }, { open: true }),
 	},
 	{ open: true },
 );
@@ -209,13 +215,15 @@ const browserConsoleSchema = obj(
 const browserEvalCountSchema = obj(
 	{
 		success: lit(true),
-		data: obj({ result: obj({ nodes: int(), edges: int(), badges: int() }, { open: true }) }, { open: true }),
+		data: obj(
+			{ result: obj({ nodes: int(), edges: int(), badges: int(), leaked: int() }, { open: true }) },
+			{ open: true },
+		),
 	},
 	{ open: true },
 );
 const sensorCursorsValidator = compile(obj({ cursors: map(unknown()) }, { open: true }));
 const gitCursorValidator = compile(obj({ lastSha: str(), seq: int() }, { open: true }));
-const commitMetaValidator = compile(obj({ seq: int(), sha: str() }, { open: true }));
 const shellArtifactValidator = compile(
 	obj(
 		{
@@ -389,9 +397,9 @@ async function exerciseEp2Commands(
 			PETRUS_BIN,
 			"emit",
 			instanceId,
-			"--place",
-			"pending",
-			"--token",
+			"--source",
+			"arrive",
+			"--value",
 			'"ord-1"',
 			"--request-id",
 			"e2e-cli-1",
@@ -570,19 +578,11 @@ function readSensorCursors(dbPath: string, instanceId: number): Readonly<Record<
 	return checked.ok ? checked.value.cursors : undefined;
 }
 
-function hasBaselineCursor(cursors: Readonly<Record<string, unknown>> | undefined, baselineSha: string): boolean {
-	if (cursors === undefined) {
-		return false;
-	}
-	return Object.entries(cursors).some(([key, value]) => {
-		const parsed = gitCursorValidator.validate(value);
-		return key.startsWith("git.local:") && parsed.ok && parsed.value.lastSha === baselineSha;
-	});
-}
-
-function readCommitMetaSha(cursors: Readonly<Record<string, unknown>> | undefined, seq: number): string | undefined {
-	const parsed = commitMetaValidator.validate(cursors?.[`commit-meta:${String(seq)}`]);
-	return parsed.ok ? parsed.value.sha : undefined;
+function hasBaselineCursor(rt: SidecarRuntime, instanceId: number): boolean {
+	const scope = sensorIntegrationScope("git.local", "local-git");
+	const key = scopedCursorKey(scope, gitCursorKey(basename(rt.repoDir), "HEAD", "local-git"));
+	const parsed = gitCursorValidator.validate(readSensorCursors(rt.dbPath, instanceId)?.[key]);
+	return parsed.ok && parsed.value.seq === 0 && parsed.value.lastSha === rt.baselineSha;
 }
 
 type ShellArtifact = { readonly id: string; readonly content: string; readonly exitCode: number | undefined };
@@ -630,7 +630,7 @@ function pendingOpIdentities(ops: readonly Static<typeof pendingOpSchema>[]): re
 		.sort((left, right) => left.operationId.localeCompare(right.operationId));
 }
 
-/** Verify MCP initialize, notifications/initialized, tools/list, all 6 tools (including enqueue & error path), and deploy. */
+/** Verify MCP initialize, notifications/initialized, tools/list, all 6 tools (including deliver & error path), and deploy. */
 async function verifyMcpAllToolsAndDeploy(rt: SidecarRuntime): Promise<number> {
 	const mcp = await openInitializedMcp(rt);
 	try {
@@ -641,7 +641,7 @@ async function verifyMcpAllToolsAndDeploy(rt: SidecarRuntime): Promise<number> {
 			"petrus_check",
 			"petrus_play",
 			"petrus_deploy",
-			"petrus_enqueue",
+			"petrus_deliver",
 			"petrus_settle",
 			"petrus_status",
 		]) {
@@ -664,8 +664,8 @@ async function verifyMcpAllToolsAndDeploy(rt: SidecarRuntime): Promise<number> {
 		);
 		assert.equal(playRes.passed, true);
 
-		// Exercise petrus_enqueue + error path on an isolated helper workflow, then archive it so EP6 sees 1 live instance.
-		await verifyMcpEnqueueAndErrorPath(rt, mcp);
+		// Exercise petrus_deliver + error path on an isolated helper workflow, then archive it so EP6 sees 1 live instance.
+		await verifyMcpDeliverAndErrorPath(rt, mcp);
 
 		const deployed = await mcp.callTool(
 			"petrus_deploy",
@@ -677,7 +677,7 @@ async function verifyMcpAllToolsAndDeploy(rt: SidecarRuntime): Promise<number> {
 		assert.ok(status.instances.length >= 1);
 		logStep(
 			"EP4",
-			`MCP initialize/tools/list/check/play/enqueue/error/deploy/status PASS (instanceId=${String(deployed.started.instanceId)})`,
+			`MCP initialize/tools/list/check/play/deliver/error/deploy/status PASS (instanceId=${String(deployed.started.instanceId)})`,
 		);
 		return deployed.started.instanceId;
 	} finally {
@@ -685,23 +685,27 @@ async function verifyMcpAllToolsAndDeploy(rt: SidecarRuntime): Promise<number> {
 	}
 }
 
-async function verifyMcpEnqueueAndErrorPath(rt: SidecarRuntime, mcp: McpStdioClient): Promise<void> {
+async function verifyMcpDeliverAndErrorPath(rt: SidecarRuntime, mcp: McpStdioClient): Promise<void> {
 	const helper = await mcp.callTool(
 		"petrus_deploy",
-		{ workflowId: "e2e-enqueue-probe", pnetSource: ENQUEUE_PNET, start: true },
+		{ workflowId: "e2e-deliver-probe", pnetSource: DELIVER_PNET, start: true },
 		deployStartSchema,
 	);
 	const helperId = helper.started.instanceId;
 	await mcp.callTool(
-		"petrus_enqueue",
-		{ instanceId: helperId, requestId: "e2e-mcp-enq-1", tokens: { inp: ["tok-1"] } },
+		"petrus_deliver",
+		{
+			instanceId: helperId,
+			deliveryKey: "e2e-mcp-1",
+			events: [{ transition: "arrive", result: { variant: "ok", value: "tok-1" } }],
+		},
 		unknown(),
 	);
-	await pollUntil("MCP enqueue marking transition", async () => {
+	await pollUntil("MCP deliver marking transition", async () => {
 		const snap = await mcp.callTool("petrus_status", { instanceId: helperId }, snapshotSchema);
 		return snap.state.marking.out?.includes("tok-1") === true ? snap : undefined;
 	});
-	const invalidCall = await mcp.callToolRaw("petrus_enqueue", { instanceId: helperId, requestId: "", tokens: {} });
+	const invalidCall = await mcp.callToolRaw("petrus_deliver", { instanceId: helperId, deliveryKey: "", events: [] });
 	assert.equal(invalidCall.isError, true, "expected MCP tool error (isError: true) on invalid arguments");
 
 	const archiveRes = await fetch(`${rt.panelUrl}api/rpc/archive`, {
@@ -710,7 +714,7 @@ async function verifyMcpEnqueueAndErrorPath(rt: SidecarRuntime, mcp: McpStdioCli
 		body: JSON.stringify({ instanceId: String(helperId) }),
 		signal: AbortSignal.timeout(10_000),
 	});
-	assert.equal(archiveRes.status, 200, "failed to archive helper enqueue probe instance");
+	assert.equal(archiveRes.status, 200, "failed to archive helper deliver probe instance");
 }
 
 /** Commit 1 failing CI -> SIGKILL recovery -> Commit 2 green CI -> settle fix & review#1 -> return review#2 for live SSE EP6. */
@@ -720,7 +724,7 @@ async function runGitCiCrashRecoveryToReview2(
 ): Promise<{ readonly sha1: string; readonly sha2: string; readonly review2OpId: string }> {
 	// Wait for git.local to persist baseline SHA before Commit 1 so Commit 1 is never absorbed as baseline seq 0.
 	await pollUntil("git.local baseline cursor persisted", () =>
-		Promise.resolve(hasBaselineCursor(readSensorCursors(rt.dbPath, instanceId), rt.baselineSha) ? true : undefined),
+		Promise.resolve(hasBaselineCursor(rt, instanceId) ? true : undefined),
 	);
 
 	const sha1 = commitTempFiles(
@@ -746,7 +750,7 @@ async function runGitCiCrashRecoveryToReview2(
 			? { review, fix, snap, inbox, failArtifact }
 			: undefined;
 	});
-	assert.equal(readCommitMetaSha(readSensorCursors(rt.dbPath, instanceId), 1), sha1);
+	assert.equal(readCommitShaFromSqlite(rt.dbPath, instanceId, 1), sha1);
 	assert.deepEqual(beforeCrash.snap.state.marking["review.current"], [1]);
 	logStep(
 		"EP3",
@@ -791,7 +795,7 @@ async function runGitCiCrashRecoveryToReview2(
 			? passArtifact
 			: undefined;
 	});
-	assert.equal(readCommitMetaSha(readSensorCursors(rt.dbPath, instanceId), 2), sha2);
+	assert.equal(readCommitShaFromSqlite(rt.dbPath, instanceId, 2), sha2);
 
 	const review2 = await settleFixAndReview1ViaMcp(
 		rt,
@@ -943,13 +947,69 @@ function captureLiveCanvas(
 		browser.run(
 			"eval",
 			"--json",
-			"({ nodes: document.querySelectorAll('.react-flow__node').length, edges: document.querySelectorAll('.react-flow__edge').length, badges: document.querySelectorAll('.pending-badge').length })",
+			"({ nodes: document.querySelectorAll('.react-flow__node').length, edges: document.querySelectorAll('.react-flow__edge').length, badges: document.querySelectorAll('.pending-badge').length, leaked: [...document.querySelectorAll('.node-name')].filter((el) => (el.textContent ?? '').includes(':')).length })",
 		),
 		browserEvalCountSchema,
 	).data.result;
 	assert.ok(stats.nodes >= 10 && stats.edges >= 10 && stats.badges >= 1);
+	assert.equal(stats.leaked, 0, "expected zero synthetic :busy/:result/:<variant> nodes on Live Canvas");
 	browser.run("screenshot", screenshotPath);
 	return stats;
+}
+
+const revisionPage = obj({
+	ok: lit(true),
+	value: obj({ entries: arr(obj({ seq: int({ minimum: 1 }) }, { open: true })), nextAfterSeq: opt(int()) }),
+});
+const completedFiring = obj({ id: str(), transition: str(), variant: str() }, { open: true });
+const change = obj({ completed: arr(completedFiring) }, { open: true });
+const exactRevision = obj({
+	ok: lit(true),
+	value: obj({ seq: int(), snapshot: obj({ lastChange: change }, { open: true }) }),
+});
+
+async function revisionRpc(
+	rt: SidecarRuntime,
+	method: string,
+	instanceId: number,
+	args: Readonly<Record<string, number>>,
+): Promise<string> {
+	const response = await fetch(rt.panelUrl + "api/rpc/" + method, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ instanceId: String(instanceId), ...args }),
+		signal: AbortSignal.timeout(10000),
+	});
+	const body = await response.text();
+	assert.equal(response.status, 200, method + ": " + body);
+	return body;
+}
+
+async function publishAt(rt: SidecarRuntime, instanceId: number, seq: number): Promise<string | undefined> {
+	const { value } = parseJson(await revisionRpc(rt, "readRevision", instanceId, { seq }), exactRevision);
+	assert.equal(value.seq, seq);
+	const published = value.snapshot.lastChange.completed.find((firing) => firing.transition === "gate.publish");
+	if (published === undefined) return undefined;
+	assert.equal(published.variant, "published");
+	return published.id;
+}
+
+/** Read each exact revision once. A later scheduler commit must not hide publication. */
+async function waitForPublishRevision(rt: SidecarRuntime, instanceId: number): Promise<string> {
+	let afterSeq = 0;
+	let published: string | undefined;
+	return pollUntil("gate.publish completion and report", async () => {
+		const { value } = parseJson(
+			await revisionRpc(rt, "listRevisions", instanceId, { afterSeq, limit: 8 }),
+			revisionPage,
+		);
+		for (const { seq } of value.entries) {
+			assert.ok(seq > afterSeq);
+			published = (await publishAt(rt, instanceId, seq)) ?? published;
+			afterSeq = seq;
+		}
+		return value.nextAfterSeq === undefined && existsSync(rt.reportPath) ? published : undefined;
+	});
 }
 
 async function waitForVerifiedPublish(
@@ -958,22 +1018,14 @@ async function waitForVerifiedPublish(
 	sha2: string,
 	decisionNote: string,
 ): Promise<string> {
-	const snap = await pollUntil("gate.publish:published occurrence in log", async () => {
-		const current = await fetchSnapshot(rt.panelUrl, instanceId);
-		const published = current.state.log.some((entry) => entry.transition === "gate.publish:published");
-		return published && existsSync(rt.reportPath) ? current : undefined;
-	});
-	assert.equal(
-		snap.state.log.some((entry) => entry.transition === "gate.publish:failed"),
-		false,
-		"gate.publish failed in instance log",
-	);
+	const publishedId = await waitForPublishRevision(rt, instanceId);
 	const publishArtifact = readShellArtifacts(rt.dbPath, instanceId).find(
 		(a) => a.id.startsWith("shell:gate.publish/") && a.exitCode === 0,
 	);
 	assert.ok(publishArtifact !== undefined, "missing successful shell:gate.publish/* artifact in SQLite");
 	const publishOpId = publishArtifact.id.slice("shell:".length, -":output".length);
 	const reportContent = readFileSync(rt.reportPath, "utf8");
+	assert.equal(publishOpId, publishedId);
 	const expectedMarker = `<!-- petrus-op=${String(instanceId)}:${publishOpId}:${sha2} -->`;
 	assert.ok(
 		reportContent.includes(expectedMarker),

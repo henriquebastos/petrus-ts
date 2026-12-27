@@ -14,6 +14,7 @@ export type IndexState = {
 	readonly watchers: Map<PlaceId, Map<string, Set<Candidate>>>;
 	readonly bindings: WeakMap<Binding, Candidate>;
 	journal: MarkingJournalOp[];
+	refreshFailed?: boolean;
 };
 
 export function indexState(net: Net): IndexState {

@@ -21,14 +21,14 @@ const notCel = /^node_modules\/(?!\.pnpm\/@marcbachmann\+cel-js@[^/]+\/node_modu
 /** Budgets are the current graph sizes. Raise one on purpose, in the same change that grows the graph. */
 const budgets: Readonly<Record<string, Budget>> = {
 	"packages/petri-net/src/index.ts": {
-		// The indexed engine adds six value modules beside the unchanged pure oracle.
-		maxFiles: 15,
+		// The indexed engine adds six value modules beside the unchanged pure oracle; handlers.ts adds one.
+		maxFiles: 16,
 		forbid: [/^node:/, /node_modules\//, /^packages\/(?!petri-net\/)/],
 	},
 	// The petri-net root, the state space and one module for each of the four checks.
-	// The structural invariant and Farkas' semiflows add two; the composable analysis pipeline adds one.
+	// The structural invariant and Farkas' semiflows add two; the composable analysis pipeline adds one; boundary.ts adds one.
 	"packages/net-analysis/src/index.ts": {
-		maxFiles: 24,
+		maxFiles: 26,
 		forbid: [/^node:/, /node_modules\//, /^packages\/(?!(petri-net|net-analysis)\/)/],
 	},
 	// The petri-net root, and the lexer, parser, document, lowering, printer, reader and diagnostics.
@@ -36,25 +36,25 @@ const budgets: Readonly<Record<string, Budget>> = {
 	// The line reader, which net-play shares, adds one. The colour sets, with records, add one.
 	// Declarative handlers (`handlers.ts`) and port fusion (`fusion.ts`) add two.
 	"packages/net-text/src/index.ts": {
-		maxFiles: 29,
+		maxFiles: 30,
 		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-text)\/)/],
 	},
 	// The net-text root, and the parser, resolver, runner, printer and command of plays.
 	"packages/net-play/src/index.ts": {
-		maxFiles: 35,
+		maxFiles: 36,
 		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-text|net-play)\/)/],
 	},
 	// The roots of petri-net, net-analysis, net-text and net-play, the check, rules, command and counterexample lines.
 	"packages/net-check/src/index.ts": {
-		maxFiles: 49,
+		maxFiles: 51,
 		forbid: [/^node:/, notCel, /^packages\/(?!(petri-net|net-analysis|net-text|net-play|net-check)\/)/],
 	},
-	// Native coordination replaces operation-run; execution and the pure adapter add two value modules.
-	"packages/runtime/src/index.ts": { maxFiles: 30, forbid: [/^node:/] },
+	// The scheduled runtime reaches petri-net and ten runtime modules. Selection and consistent reads replace the log and admission path.
+	"packages/runtime/src/index.ts": { maxFiles: 26, forbid: [/^node:/] },
 	// Extensible drivers on Pi Durable (contract, pending-ops, artifacts, signals, template, variants, 4 built-ins).
 	// @petrus/net-text is type-only (never value-imported at runtime).
 	"packages/drivers/src/index.ts": {
-		maxFiles: 42,
+		maxFiles: 38,
 		forbid: [
 			/^node:/,
 			/^packages\/net-text\//,
@@ -63,15 +63,15 @@ const budgets: Readonly<Record<string, Budget>> = {
 	},
 	// Display roots reach the six indexed-engine modules through the public petri-net root.
 	// The live messages and the marking change add two value modules to the view model, and so to the roots above it.
-	"packages/net-view-model/src/index.ts": { maxFiles: 21, forbid: [/^node:/, /^packages\/runtime\//] },
+	"packages/net-view-model/src/index.ts": { maxFiles: 22, forbid: [/^node:/, /^packages\/runtime\//] },
 	"packages/net-layout/src/index.ts": { maxFiles: 2, forbid: [/^node:/, /^packages\/runtime\//] },
 	// The follower of a running instance adds one value module.
-	"packages/runtime-replay/src/index.ts": { maxFiles: 24, forbid: [/^node:/, /^packages\/runtime\//] },
+	"packages/runtime-replay/src/index.ts": { maxFiles: 25, forbid: [/^node:/, /^packages\/runtime\//] },
 	"packages/net-viewer-react/src/index.ts": {
 		// The rail (history, step inspector, log), the transport, navigation, keys and the theme are one module each.
 		// The clock text has its own module too, so that the log and the step inspector do not import the history.
 		// Interactive action slots and pending-operation badges (`actions.tsx`) add one module.
-		maxFiles: 35,
+		maxFiles: 36,
 		forbid: [/^node:/, /^packages\/(runtime|runtime-replay|net-layout)\//],
 	},
 	// Portable host over Chord v2 + Pi Durable StoreStorage, ingress sensors, Pi adapter, and petrus CLI.

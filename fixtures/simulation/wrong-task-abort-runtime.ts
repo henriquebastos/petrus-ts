@@ -1,10 +1,10 @@
-// Planted defect: an abort takes the first live task of the net's operations, not the task of the operation it
-// names, so with two operations in flight the other one ends as aborted.
+// Planted defect: abort targets the first live coordinator instead of the named firing's coordinator.
 import type { Runtime, RuntimeOptions } from "../../packages/runtime/src/index.ts";
 import { createRuntime } from "../../packages/runtime/src/index.ts";
 
 export function createWrongTaskAbortRuntime(options: RuntimeOptions): Runtime {
 	const runtime = createRuntime(options);
+	const coordinatorKind = `petrus.coordinator.scheduled-v1:${options.name}`;
 	return {
 		net: runtime.net,
 		extension: runtime.extension,
@@ -12,17 +12,15 @@ export function createWrongTaskAbortRuntime(options: RuntimeOptions): Runtime {
 			const instance = runtime.instance(host, conversationId);
 			return {
 				...instance,
-				abort: async (operationId, context) => {
-					if (!(await instance.inFlight(context)).some((operation) => operation.id === operationId)) {
-						return instance.abort(operationId, context);
+				abort: async (firingId, context) => {
+					if (!(await instance.inFlight(context)).some((operation) => operation.id === firingId)) {
+						return instance.abort(firingId, context);
 					}
 					const first = await host.commit(async (tx) => {
-						const page = await tx.scanTasks({ conversationId, status: "running" }, 1);
-						const sleeping = await tx.scanTasks({ conversationId, status: "sleeping" }, 1);
-						const pending = await tx.scanTasks({ conversationId, status: "pending" }, 1);
-						return [...page.items, ...sleeping.items, ...pending.items][0];
+						const page = await tx.scanTasks({ conversationId, kind: coordinatorKind }, 10);
+						return page.items.find((task) => task.state.status !== "terminal");
 					}, context);
-					return first === undefined ? instance.abort(operationId, context) : host.abortTask(first.id, context);
+					return first === undefined ? instance.abort(firingId, context) : host.abortTask(first.id, context);
 				},
 			};
 		},

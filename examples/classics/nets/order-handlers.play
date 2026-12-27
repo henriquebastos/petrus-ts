@@ -8,26 +8,26 @@ expect enabled [auto_approve] [send_to_review]
 expect not enabled [triage] [human_review] [cool_down] [ship]
 
 fire [auto_approve] o = {"id": 1, "amount": 50}
-fire [cool_down] o = {"id": 1, "amount": 50}
-expect (cool_down:busy) == {"o": {"id": 1, "amount": 50}}
-fire [cool_down:elapsed]
-fire [ship] o = {"id": 1, "amount": 50}
-expect (ship:busy) == {"o": {"id": 1, "amount": 50}}
-fire [ship:ok]
+reserve [cool_down] o = {"id": 1, "amount": 50}
+expect [cool_down] count 1
+complete [cool_down] elapsed
+reserve [ship] o = {"id": 1, "amount": 50}
+expect [ship] count 1
+complete [ship] ok
 expect (shipped) == {"id": 1, "total": 60}
 
 fire [send_to_review] o = {"id": 2, "amount": 500}
-fire [triage] o = {"id": 2, "amount": 500}
-expect (triage:busy) == {"o": {"id": 2, "amount": 500}}
-fire [triage:escalate]
+reserve [triage] o = {"id": 2, "amount": 500}
+expect [triage] count 1
+complete [triage] escalate
 expect (needs_human) == {"id": 2, "amount": 500}
-fire [human_review] o = {"id": 2, "amount": 500}
-expect (human_review:busy) == {"o": {"id": 2, "amount": 500}}
-fire [human_review:approve]
-fire [cool_down] o = {"id": 2, "amount": 500}
-fire [cool_down:elapsed]
-fire [ship] o = {"id": 2, "amount": 500}
-fire [ship:ok]
+reserve [human_review] o = {"id": 2, "amount": 500}
+expect [human_review] count 1
+complete [human_review] approve
+reserve [cool_down] o = {"id": 2, "amount": 500}
+complete [cool_down] elapsed
+reserve [ship] o = {"id": 2, "amount": 500}
+complete [ship] ok
 
 expect (shipped) == {"id": 1, "total": 60}, {"id": 2, "total": 510}
 expect (rejected) empty

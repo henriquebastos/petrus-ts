@@ -13,6 +13,7 @@ import {
 	inProcessCaller,
 	lazyCaller,
 	MCP_PROTOCOL_VERSION,
+	petrusTools,
 	openLocalFallbackHost,
 	readAntigravityEnvironment,
 	readNetFiles,
@@ -222,7 +223,7 @@ describe("createPetrusMcpServer and serveMcpLines", () => {
 				"petrus_check",
 				"petrus_play",
 				"petrus_deploy",
-				"petrus_enqueue",
+				"petrus_deliver",
 				"petrus_settle",
 				"petrus_status",
 			]);
@@ -258,7 +259,12 @@ describe("createPetrusMcpServer and serveMcpLines", () => {
 							method: "tools/call",
 							params: {
 								name: "petrus_deploy",
-								arguments: { workflowId: "inline", pnetSource: subPnet, startLimit: 5, start: true },
+								arguments: {
+									workflowId: "inline",
+									pnetSource: subPnet + '\nhandler [submit]\n  variant done: -"b"-> (inp)\n',
+									startLimit: 5,
+									start: true,
+								},
 							},
 						}),
 						JSON.stringify({ jsonrpc: "2.0", id: 14, method: "tools/call", params: {} }),
@@ -307,14 +313,17 @@ describe("createPetrusMcpServer and serveMcpLines", () => {
 				JSON.parse(requireDefined(inlineDeploy.content[0], "deploy").text),
 			).started.instanceId;
 
-			const enqueued = await server.handle({
+			const delivered = await server.handle({
 				jsonrpc: "2.0",
 				id: 15,
 				method: "tools/call",
-				params: { name: "petrus_enqueue", arguments: { instanceId, requestId: "req-1", tokens: { inp: ["b"] } } },
+				params: {
+					name: "petrus_deliver",
+					arguments: { instanceId, deliveryKey: "req-1", events: [{ transition: "submit" }] },
+				},
 			});
 			expect(
-				parseWith(toolResult, parseWith(obj({ result: unknown() }, { open: true }), enqueued).result).isError,
+				parseWith(toolResult, parseWith(obj({ result: unknown() }, { open: true }), delivered).result).isError,
 			).toBe(false);
 
 			// Validation / argument error branches in tools.
@@ -497,4 +506,19 @@ final (done), (failed)
 		expect(socketless.ipc).toBeUndefined();
 		await socketless.close();
 	});
+});
+
+test("status returns the inbox when a broken instance prevents listing", async () => {
+	const status = requireDefined(
+		petrusTools.find((tool) => tool.name === "petrus_status"),
+		"status",
+	);
+	const inbox = { pendingOps: [{ operationId: "approve/1" }], brokenInstances: [{ instanceId: 32 }] };
+	const call = (method: string): Promise<JsonValue> =>
+		method === "inbox" ? Promise.resolve(inbox) : Promise.reject(new Error("invalid record"));
+	const result = await status.run(
+		{},
+		{ caller: () => Promise.resolve({ call }), cwd: ".", readFile: () => undefined },
+	);
+	expect(result).toStrictEqual({ inbox, instanceListError: "invalid record" });
 });

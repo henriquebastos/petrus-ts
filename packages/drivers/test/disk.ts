@@ -4,6 +4,7 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/conte
 import { createModels } from "@earendil-works/pi-ai";
 import type {
 	CommitResult,
+	ConversationDocToken,
 	DocumentAddress,
 	DocumentPoint,
 	DocumentRecord,
@@ -15,8 +16,11 @@ import type {
 	TaskId,
 	Wake,
 } from "@earendil-works/pi-durable";
-import { createRegistry, Harness, MemoryStorage, SessionFailed } from "@earendil-works/pi-durable";
-import type { Clock, Runtime } from "@petrus/runtime";
+import { createRegistry, defineDoc, Harness, MemoryStorage, SessionFailed } from "@earendil-works/pi-durable";
+import type { HandlerTransition, Marking, Net, Place } from "@petrus/petri-net";
+import { transitionId } from "@petrus/petri-net";
+import type { Clock, NetInstance, Runtime, RuntimeOptions, SourceEvent } from "@petrus/runtime";
+import { createRuntime, netInstanceRecord } from "@petrus/runtime";
 import type { ResourceLifecycle, TestScope } from "../../../test/test-scope.ts";
 import {
 	createResourceLifecycle,
@@ -132,12 +136,12 @@ export function createDisk(
 }
 
 /** Creates a durable disk that constructs a fresh `Runtime` with a unique `nonce` (cold cache) on every `open()`. */
-export function createRuntimeDisk(
-	makeRuntime: (nonce: string) => Runtime,
+export function createRuntimeDisk<R extends Runtime = Runtime>(
+	makeRuntime: (nonce: string) => R,
 	clock: TestClock = createClock(),
 	backing: Storage = new MemoryStorage(),
-): { readonly disk: Disk; readonly runtime: () => Runtime } {
-	let current: Runtime | undefined;
+): { readonly disk: Disk; readonly runtime: () => R } {
+	let current: R | undefined;
 	const disk = createDisk(
 		(openCount) => {
 			current = makeRuntime(`open-${String(openCount)}`);
@@ -386,5 +390,105 @@ export function wrapTaskReadFaults(
 		storage: wrapStorageMethodProxy(backing, "task", task),
 		remaining: () => left,
 		injected: () => count,
+	};
+}
+
+const seedReceiptsDoc: ConversationDocToken<{ receipts: Record<string, string> }> = defineDoc({
+	kind: "test.driver-seed-receipts",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({ receipts: {} }),
+	checkpointWhen: () => false,
+});
+
+function seedSourceId(placeName: string): ReturnType<typeof transitionId> {
+	return transitionId(`__seed:${placeName}`);
+}
+
+function seedSourceFor(place: Place): HandlerTransition<never> {
+	return {
+		id: seedSourceId(place.id),
+		variables: {},
+		guard: () => true,
+		inputs: [],
+		variants: {
+			ok: {
+				value: place.colourSet,
+				outputs: [{ place, expression: (_b, value) => [value] }],
+			},
+		},
+	};
+}
+
+function withSeedSources(net: Net, executions: RuntimeOptions["executions"]): Net {
+	const transitions = [...net.transitions];
+	const existing = new Set<string>(transitions.map(({ id }) => id));
+	for (const registered of executions ?? []) {
+		if (!existing.has(registered.transition.id)) {
+			transitions.push(registered.transition);
+			existing.add(registered.transition.id);
+		}
+	}
+	const added = net.places.map(seedSourceFor).filter((src) => !existing.has(src.id));
+	return { places: net.places, transitions: [...transitions, ...added] };
+}
+
+function tokensToSourceEvents(tokens: Marking): readonly SourceEvent[] {
+	const events: SourceEvent[] = [];
+	for (const [place, list] of Object.entries(tokens)) {
+		const id = seedSourceId(place);
+		for (const value of list) {
+			events.push({ transition: id, result: { variant: "ok", value } });
+		}
+	}
+	return events;
+}
+
+/** Test-only batch helper matching the legacy driver test shape while exercising real source delivery + deduplication. */
+type DriverTestInstance = NetInstance & {
+	readonly enqueue: (batch: { readonly requestId: string; readonly tokens: Marking }, ctx: Context) => Promise<void>;
+};
+
+export type DriverTestRuntime = Omit<Runtime, "instance"> & {
+	readonly instance: (
+		host: Parameters<Runtime["instance"]>[0],
+		conversationId: Parameters<Runtime["instance"]>[1],
+	) => DriverTestInstance;
+};
+
+/** Wraps `createRuntime` with per-place seed sources so driver tests can deliver token batches via real `deliverInTx`. */
+export function createDriverTestRuntime(options: RuntimeOptions): DriverTestRuntime {
+	const runtime = createRuntime({ ...options, net: withSeedSources(options.net, options.executions) });
+	return {
+		...runtime,
+		instance: (host, conversationId) => {
+			const base = runtime.instance(host, conversationId);
+			return {
+				...base,
+				enqueue: async ({ requestId, tokens }, ctx) => {
+					const events = tokensToSourceEvents(tokens);
+					const fingerprint = JSON.stringify(events);
+					await host.commit(async (tx) => {
+						const doc = await tx.doc(seedReceiptsDoc, conversationId);
+						const existing = Object.hasOwn(doc.receipts, requestId) ? doc.receipts[requestId] : undefined;
+						if (existing !== undefined) {
+							if (existing !== fingerprint) {
+								throw new Error(`conflicting delivery for ${requestId}`);
+							}
+							return;
+						}
+						doc.receipts[requestId] = fingerprint;
+						const record = await tx.doc(netInstanceRecord, conversationId);
+						if (!record.initialized) {
+							await base.initializeInTx(tx, tokens);
+						} else {
+							await base.deliverInTx(tx, events);
+						}
+					}, ctx);
+				},
+			};
+		},
 	};
 }

@@ -1,38 +1,23 @@
 import type {
-	Binding,
 	ColourSet,
+	HandlerTransition,
+	HandlerVariant,
 	InputArc,
 	OutputArc,
 	Place,
 	PlaceId,
 	Token,
-	Transition,
-	TransitionId,
 } from "@petrus/petri-net";
-import { placeId, transitionId } from "@petrus/petri-net";
-import { isObject, unit } from "./colours.ts";
+import { transitionId } from "@petrus/petri-net";
+import { unit } from "./colours.ts";
 import type { Span } from "./diagnostic.ts";
-import type { Name, Term } from "./document.ts";
+import type { Name, Term, VariantParam } from "./document.ts";
 import type { Condition, VariableValues } from "./expressions.ts";
 
-/** An output arc of a handler variant. Structurally compatible with `@petrus/runtime`'s `ResultArc`. */
-export type HandlerResultArc = {
-	readonly place: Place;
-	readonly expression: (binding: Binding, value: Token) => readonly Token[];
-};
-
-/** One named outcome of a handler transition. Structurally compatible with `@petrus/runtime`'s `Variant`. */
-export type HandlerVariant = {
-	readonly value: ColourSet;
-	readonly outputs: readonly HandlerResultArc[];
-};
-
-/**
- * A pure declarative handler transition lowered from `handler [t]` and `variant` statements.
- * Structurally compatible with `@petrus/runtime`'s `HandlerTransition`, without importing `@petrus/runtime`.
- */
-export type HandlerSpec = Omit<Transition, "outputs"> & {
-	readonly variants: Readonly<Record<string, HandlerVariant>>;
+/** Token deltas of one consuming transition: inputs consumed on reserve, and per-variant outputs on complete. */
+export type HandlerIncidence = {
+	readonly inputs: ReadonlyMap<PlaceId, number>;
+	readonly variants: ReadonlyMap<string, ReadonlyMap<PlaceId, number>>;
 };
 
 /** An arc draft attached to a resolved place before lowering to a `petri-net` arc. */
@@ -45,20 +30,27 @@ export type PreparedInputs = {
 	readonly condition: Condition;
 };
 
+/** Resolved typed payload of one variant, or `undefined` for unit-valued variants. */
+export type ResolvedVariantParam = {
+	readonly name: string;
+	readonly colourSet: ColourSet;
+	readonly domain: readonly Token[] | undefined;
+	readonly shadowed: boolean;
+};
+
 type VariantInput = {
 	readonly name: Name;
+	readonly param: VariantParam | undefined;
 	readonly span: Span;
 	readonly outputs: readonly ArcDraft[];
 };
 
-/** Result of lowering one declarative `handler [t]` into its runtime spec and closed 2PL analysis projection. */
+/** Result of lowering one declarative `handler [t]` into its first-class `HandlerTransition`, incidence, and spans. */
 export type LoweredHandler = {
-	readonly busyPlace: Place;
-	readonly busySpan: Span;
-	readonly spec: HandlerSpec;
-	readonly analysis: readonly Transition[];
-	readonly incidence: readonly (readonly [TransitionId, ReadonlyMap<PlaceId, number>])[];
-	readonly spans: readonly (readonly [TransitionId, Span])[];
+	readonly handler: HandlerTransition;
+	readonly incidence: HandlerIncidence;
+	readonly span: Span;
+	readonly variantSpans: ReadonlyMap<string, Span>;
 };
 
 /** Parameters for lowering one declarative handler transition. */
@@ -69,13 +61,13 @@ export type HandlerLoweringInput = {
 	readonly inputDrafts: readonly ArcDraft[];
 	readonly inputs: readonly InputArc[];
 	readonly variants: readonly VariantInput[];
-	readonly lowerOutputs: (arcs: readonly ArcDraft[]) => readonly OutputArc[];
+	readonly resolveParam: (param: VariantParam) => ResolvedVariantParam;
+	readonly lowerOutputs: (arcs: readonly ArcDraft[], scope: PreparedInputs) => readonly OutputArc[];
 };
 
 /**
- * Lowers a declarative `handler [t]` into two pure projections:
- * - `spec` (`HandlerSpec`), structurally compatible with `@petrus/runtime`'s `HandlerTransition`;
- * - `analysis` (`[t]` -> `(t:busy)` -> `[t:v]`), a closed 2PL net with no external `t:result` place.
+ * Lowers a declarative `handler [t]` directly into a first-class `@petrus/petri-net` `HandlerTransition` and its
+ * structural incidence (`inputs` and per-variant `outputs`), supporting both unit and typed variant payloads.
  */
 export function lowerHandlerTransition({
 	transitionName,
@@ -84,117 +76,69 @@ export function lowerHandlerTransition({
 	inputDrafts,
 	inputs,
 	variants,
+	resolveParam,
 	lowerOutputs,
 }: HandlerLoweringInput): LoweredHandler {
 	const id = transitionId(transitionName);
-	const busyPlace = createBusyPlace(transitionName, prepared);
-	const start: Transition = {
-		id,
-		variables: Object.fromEntries(prepared.variables),
-		guard: prepared.condition.holds,
-		inputs,
-		outputs: [{ place: busyPlace, expression: (binding) => [binding] }],
-	};
-	const loweredVariants = variants.map((variant) =>
-		lowerVariant({ transitionName, variant, prepared, busyPlace, outputs: lowerOutputs(variant.outputs) }),
-	);
-	return {
-		busyPlace,
-		busySpan: span,
-		spec: {
-			id,
-			variables: start.variables,
-			guard: start.guard,
-			inputs,
-			variants: Object.fromEntries(loweredVariants.map((item) => [item.name, item.variant])),
-		},
-		analysis: [start, ...loweredVariants.map((item) => item.end)],
-		incidence: [
-			[id, startChanges(inputDrafts, busyPlace.id)],
-			...loweredVariants.map((item) => [item.end.id, item.incidence] as const),
-		],
-		spans: [[id, span], ...loweredVariants.map((item) => [item.end.id, item.span] as const)],
-	};
-}
-
-function createBusyPlace(transition: string, prepared: PreparedInputs): Place {
-	return {
-		id: placeId(`${transition}:busy`),
-		colourSet: { name: `${transition} binding`, contains: (token) => isBindingToken(token, prepared) },
-	};
-}
-
-function isBindingToken(token: Token, { variables, condition }: PreparedInputs): token is Binding {
-	return isObject(token) && matchesVariables(Object.entries(token), variables) && condition.holds(token);
-}
-
-function matchesVariables(
-	entries: readonly (readonly [string, Token])[],
-	variables: ReadonlyMap<string, ColourSet>,
-): boolean {
-	return (
-		entries.length === variables.size &&
-		entries.every(([name, value]) => variables.get(name)?.contains(value) === true)
-	);
-}
-
-function unpackBinding(token: Token, prepared: PreparedInputs, transition: string): Binding {
-	if (!isBindingToken(token, prepared)) {
-		throw new TypeError(`${transition}: busy token is not a binding`);
+	const variantEntries: (readonly [string, HandlerVariant])[] = [];
+	const variantIncidence = new Map<string, ReadonlyMap<PlaceId, number>>();
+	const variantSpans = new Map<string, Span>();
+	for (const variant of variants) {
+		const loweredVariant = lowerOneVariant(variant, prepared, resolveParam, lowerOutputs);
+		variantEntries.push([variant.name.text, loweredVariant]);
+		variantIncidence.set(variant.name.text, changes([], variant.outputs));
+		variantSpans.set(variant.name.text, variant.span);
 	}
-	return token;
-}
-
-type VariantLoweringInput = {
-	readonly transitionName: string;
-	readonly variant: VariantInput;
-	readonly prepared: PreparedInputs;
-	readonly busyPlace: Place;
-	readonly outputs: readonly OutputArc[];
-};
-
-type LoweredVariant = {
-	readonly name: string;
-	readonly span: Span;
-	readonly variant: HandlerVariant;
-	readonly end: Transition;
-	readonly incidence: ReadonlyMap<PlaceId, number>;
-};
-
-function lowerVariant({ transitionName, variant, prepared, busyPlace, outputs }: VariantLoweringInput): LoweredVariant {
-	const endId = transitionId(`${transitionName}:${variant.name.text}`);
-	const end: Transition = {
-		id: endId,
-		variables: { busy: busyPlace.colourSet },
-		guard: () => true,
-		inputs: [{ place: busyPlace, variables: ["busy"] }],
-		outputs: outputs.map((arc) => ({
-			place: arc.place,
-			expression: ({ busy }) => arc.expression(unpackBinding(busy ?? null, prepared, transitionName)),
-		})),
-	};
 	return {
-		name: variant.name.text,
-		span: variant.span,
-		variant: {
-			value: unit,
-			outputs: outputs.map((arc) => ({ place: arc.place, expression: (binding) => arc.expression(binding) })),
+		handler: {
+			id,
+			variables: Object.fromEntries(prepared.variables),
+			guard: prepared.condition.holds,
+			inputs,
+			variants: Object.fromEntries(variantEntries),
 		},
-		end,
-		incidence: endChanges(busyPlace.id, variant.outputs),
+		incidence: { inputs: changes(inputDrafts, []), variants: variantIncidence },
+		span,
+		variantSpans,
 	};
 }
 
-function startChanges(inputs: readonly ArcDraft[], busyId: PlaceId): ReadonlyMap<PlaceId, number> {
-	const change = new Map(changes(inputs, []));
-	change.set(busyId, (change.get(busyId) ?? 0) + 1);
-	return change;
+function lowerOneVariant(
+	variant: VariantInput,
+	prepared: PreparedInputs,
+	resolveParam: (param: VariantParam) => ResolvedVariantParam,
+	lowerOutputs: (arcs: readonly ArcDraft[], scope: PreparedInputs) => readonly OutputArc[],
+): HandlerVariant {
+	if (variant.param === undefined) {
+		const outputs = lowerOutputs(variant.outputs, prepared);
+		return {
+			value: unit,
+			domain: [null],
+			outputs: outputs.map((arc) => ({ place: arc.place, expression: (binding) => arc.expression(binding) })),
+		};
+	}
+	const resolved = resolveParam(variant.param);
+	const scope = extendScope(prepared, resolved);
+	const outputs = lowerOutputs(variant.outputs, scope);
+	const mapped = outputs.map((arc) => ({
+		place: arc.place,
+		expression: (binding: Readonly<Record<string, Token>>, value: Token) =>
+			arc.expression({ ...binding, [resolved.name]: value }),
+	}));
+	return resolved.domain === undefined
+		? { value: resolved.colourSet, outputs: mapped }
+		: { value: resolved.colourSet, domain: resolved.domain, outputs: mapped };
 }
 
-function endChanges(busyId: PlaceId, outputs: readonly ArcDraft[]): ReadonlyMap<PlaceId, number> {
-	const change = new Map(changes([], outputs));
-	change.set(busyId, (change.get(busyId) ?? 0) - 1);
-	return change;
+function extendScope(prepared: PreparedInputs, param: ResolvedVariantParam): PreparedInputs {
+	if (param.shadowed) {
+		return prepared;
+	}
+	const variables = new Map(prepared.variables);
+	variables.set(param.name, param.colourSet);
+	const values = new Map(prepared.values);
+	values.set(param.name, param.domain ?? []);
+	return { variables, values, condition: prepared.condition };
 }
 
 /**

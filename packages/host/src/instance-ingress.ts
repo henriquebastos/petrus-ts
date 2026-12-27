@@ -5,10 +5,19 @@ import { copyJson } from "@earendil-works/chord/json";
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import type { Clock, NetInstance } from "@petrus/runtime";
 import { SensorCursorsDoc } from "./catalog.ts";
+import {
+	assertAllowedKeys,
+	isPlainObject,
+	commitScopedDelivery,
+	detachScopedDeliveryRequest,
+	scopedCursorKey,
+	sensorIntegrationScope,
+} from "./delivery.ts";
 import type {
 	CommandRunner,
 	IngressEmit,
 	IngressEnv,
+	IngressEvent,
 	IngressHandle,
 	IngressRegistry,
 	WatchDirectory,
@@ -37,6 +46,7 @@ export type InstanceIngressManager = {
 		instanceId: ConversationId,
 		bindings: readonly DeclarativeIngressBinding[] | undefined,
 		instance: NetInstance,
+		restoring?: boolean,
 	) => Promise<void>;
 	/** Stops all running ingress sensors belonging to `instanceId`. */
 	readonly stopForInstance: (instanceId: ConversationId) => Promise<void>;
@@ -105,6 +115,7 @@ type InstanceIngressEntry = {
 	readonly handles: IngressHandle[];
 	readonly abortPreStop: () => void;
 	readonly abortReads: () => void;
+	readonly abortPostStop: () => void;
 };
 
 const ingressStopErrors = new WeakSet<object>();
@@ -124,8 +135,35 @@ export function isIngressStopError(error: unknown): boolean {
 /** Internal constructor used by `host-engine.ts` so boot-time sensor activation honors the opening abort signal. */
 export function createScopedIngressManager(options: InstanceIngressManagerOptions): InternalInstanceIngressManager {
 	const handlesByInstance = new Map<string, InstanceIngressEntry>();
+	const instanceChains = new Map<string, Promise<void>>();
 	const pendingStarts = new Set<Promise<void>>();
 	const pendingStops = new Set<Promise<void>>();
+
+	const serializeForInstance = <T>(
+		key: string,
+		bucket: Set<Promise<void>>,
+		preserveRejection: boolean,
+		op: () => Promise<T>,
+	): Promise<T> => {
+		const prev = instanceChains.get(key) ?? Promise.resolve();
+		const run = prev.then(op);
+		const settled = run.then(
+			() => undefined,
+			() => undefined,
+		);
+		const tracked = preserveRejection ? run.then(() => undefined) : settled;
+		if (preserveRejection) {
+			tracked.catch(() => undefined);
+		}
+		instanceChains.set(key, settled);
+		bucket.add(tracked);
+		return run.finally(() => {
+			bucket.delete(tracked);
+			if (instanceChains.get(key) === settled) {
+				instanceChains.delete(key);
+			}
+		});
+	};
 	const pendingRollbackErrors: unknown[] = [];
 	const preStopController = new AbortController();
 	const stopController = new AbortController();
@@ -147,23 +185,35 @@ export function createScopedIngressManager(options: InstanceIngressManagerOption
 		bootSignal: AbortSignal | undefined,
 		beforeFlush: (() => Promise<void>) | undefined,
 		deferFlush: boolean,
+		restoring = false,
 	): Promise<() => void> => {
 		if (stopped) {
 			return Promise.reject(stopAbortReason);
 		}
-		const key = String(instanceId);
-		if (bindings === undefined || bindings.length === 0 || handlesByInstance.has(key)) {
-			return runBeforeFlush(beforeFlush).then(() => () => undefined);
+		if (instance.conversationId !== instanceId) {
+			return Promise.reject(
+				new RangeError(
+					`ingress target conversation ${String(instanceId)} does not match instance conversation ${String(instance.conversationId)}`,
+				),
+			);
 		}
-		const combinedSignal = mergeAbortSignal(signal, stopController.signal);
-		const run = Promise.resolve().then(() =>
-			activateInstanceBindings(
+		const key = String(instanceId);
+		return serializeForInstance(key, pendingStarts, false, () => {
+			if (stopped) {
+				return Promise.reject(stopAbortReason);
+			}
+			const activeBindings = resolvePendingBindings(bindings, handlesByInstance, key);
+			if (activeBindings === undefined) {
+				return runBeforeFlush(beforeFlush).then(() => () => undefined);
+			}
+			const combinedSignal = mergeAbortSignal(signal, stopController.signal);
+			return activateInstanceBindings(
 				options,
 				handlesByInstance,
 				() => stopped,
 				instanceId,
 				key,
-				bindings,
+				activeBindings,
 				instance,
 				combinedSignal,
 				preStopController.signal,
@@ -172,16 +222,9 @@ export function createScopedIngressManager(options: InstanceIngressManagerOption
 				bootSignal,
 				beforeFlush,
 				deferFlush,
+				restoring,
 				recordRollbackError,
-			),
-		);
-		const tracked = run.then(
-			() => undefined,
-			() => undefined,
-		);
-		pendingStarts.add(tracked);
-		return run.finally(() => {
-			pendingStarts.delete(tracked);
+			);
 		});
 	};
 
@@ -224,20 +267,18 @@ export function createScopedIngressManager(options: InstanceIngressManagerOption
 	};
 
 	return {
-		startForInstance: (instanceId, bindings, instance) => startWithSignal(instanceId, bindings, instance, undefined),
+		startForInstance: (instanceId, bindings, instance, restoring = false) =>
+			startInternal(instanceId, bindings, instance, undefined, undefined, undefined, false, restoring).then(
+				() => undefined,
+			),
 		startForInstanceWithSignal: startWithSignal,
 		startBufferedForInstance: startBuffered,
 		stopForInstance: (instanceId) => {
 			const key = String(instanceId);
-			const entry = handlesByInstance.get(key);
-			handlesByInstance.delete(key);
-			if (entry === undefined) {
-				return Promise.resolve();
-			}
-			const run = Promise.resolve().then(() => stopInstanceEntry(entry));
-			pendingStops.add(run);
-			return run.finally(() => {
-				pendingStops.delete(run);
+			return serializeForInstance(key, pendingStops, true, () => {
+				const entry = handlesByInstance.get(key);
+				handlesByInstance.delete(key);
+				return entry === undefined ? Promise.resolve() : stopInstanceEntry(entry);
 			});
 		},
 		stopAll: () => {
@@ -254,6 +295,17 @@ export function createScopedIngressManager(options: InstanceIngressManagerOption
 	};
 }
 
+function resolvePendingBindings(
+	bindings: readonly DeclarativeIngressBinding[] | undefined,
+	handlesByInstance: ReadonlyMap<string, InstanceIngressEntry>,
+	key: string,
+): readonly DeclarativeIngressBinding[] | undefined {
+	if (bindings === undefined || bindings.length === 0 || handlesByInstance.has(key)) {
+		return undefined;
+	}
+	return bindings;
+}
+
 function runBeforeFlush(beforeFlush: (() => Promise<void>) | undefined): Promise<void> {
 	return beforeFlush === undefined ? Promise.resolve() : beforeFlush();
 }
@@ -262,7 +314,11 @@ async function stopInstanceEntry(entry: InstanceIngressEntry): Promise<void> {
 	entry.abortPreStop();
 	const stopping = stopHandles(entry.handles);
 	entry.abortReads();
-	await stopping;
+	try {
+		await stopping;
+	} finally {
+		entry.abortPostStop();
+	}
 }
 
 async function awaitPendingStops(pendingStops: readonly Promise<void>[], errors: unknown[]): Promise<void> {
@@ -297,10 +353,12 @@ async function activateInstanceBindings(
 	bootSignal: AbortSignal | undefined,
 	beforeFlush: (() => Promise<void>) | undefined,
 	deferFlush: boolean,
+	restoring: boolean,
 	onRollbackError: (error: unknown) => void,
 ): Promise<() => void> {
 	const instancePreStop = new AbortController();
 	const instanceStop = new AbortController();
+	const instancePostStop = new AbortController();
 	const preStopSignal = mergeAbortSignal(instancePreStop.signal, managerPreStopSignal);
 	const readStopSignal = mergeAbortSignal(instanceStop.signal, stopSignal);
 	const { handles: started, gate } = await startBindingsList(
@@ -311,9 +369,11 @@ async function activateInstanceBindings(
 		signal,
 		preStopSignal,
 		readStopSignal,
+		instancePostStop.signal,
 		bootSignal,
 		beforeFlush,
 		deferFlush,
+		restoring,
 		onRollbackError,
 	);
 	if (isStopped()) {
@@ -326,6 +386,8 @@ async function activateInstanceBindings(
 		} catch (rollbackError) {
 			onRollbackError(rollbackError);
 			throw rollbackError;
+		} finally {
+			instancePostStop.abort(stopAbortReason);
 		}
 		throw stopAbortReason;
 	}
@@ -338,10 +400,18 @@ async function activateInstanceBindings(
 		abortReads: () => {
 			instanceStop.abort(stopAbortReason);
 		},
+		abortPostStop: () => {
+			instancePostStop.abort(stopAbortReason);
+		},
 	});
+	const safeOnError = wrapSafeReporter(options.onError);
+	if (!deferFlush) {
+		notifyActivated(started, safeOnError);
+	}
 	return () => {
 		if (!isStopped()) {
 			gate.flush();
+			notifyActivated(started, safeOnError);
 		}
 	};
 }
@@ -360,45 +430,69 @@ async function stopRegisteredHandles(
 		await stopHandles(all);
 	} catch (error) {
 		errors.push(error);
+	} finally {
+		for (const entry of entries) {
+			entry.abortPostStop();
+		}
 	}
 }
 
 type BufferedEmission = {
-	readonly event: Parameters<IngressEmit>[0];
+	readonly integration: string;
+	readonly event: IngressEvent;
 	readonly resolve: (value: Awaited<ReturnType<IngressEmit>>) => void;
 	readonly reject: (error: unknown) => void;
 };
 
 type GatedEmitter = {
-	readonly emit: IngressEmit;
+	readonly emitFor: (integration: string) => IngressEmit;
 	readonly flush: () => void;
 	readonly abort: (reason: unknown) => void;
 };
 
-function createGatedEmitter(instance: NetInstance, enqueueSignal: AbortSignal): GatedEmitter {
+function createGatedEmitter(
+	harness: Harness,
+	instanceId: ConversationId,
+	instance: NetInstance,
+	deliverySignal: AbortSignal,
+): GatedEmitter {
 	let state: "buffering" | "open" | "aborted" = "buffering";
 	const buffered: BufferedEmission[] = [];
 
-	const forward = (event: Parameters<IngressEmit>[0]): ReturnType<IngressEmit> =>
-		instance.enqueue(event, withAbortSignal(enqueueSignal, BACKGROUND_CONTEXT));
+	const forward = (integration: string, event: IngressEvent): ReturnType<IngressEmit> =>
+		commitScopedDelivery(
+			harness,
+			instanceId,
+			instance,
+			{
+				integration,
+				deliveryKey: event.requestId,
+				events: event.events,
+				contentKey: event.contentKey,
+				cursor: event.cursor,
+				metadata: event.metadata,
+			},
+			withAbortSignal(deliverySignal, BACKGROUND_CONTEXT),
+		);
 
 	return {
-		emit: (event) => {
+		emitFor: (integration) => (rawEvent) => {
+			const event = detachIngressEvent(integration, rawEvent);
 			if (state === "open") {
-				return forward(event);
+				return forward(integration, event);
 			}
 			if (state === "aborted") {
 				return Promise.reject(new Error("ingress activation aborted"));
 			}
 			return new Promise((resolveEmit, rejectEmit) => {
-				buffered.push({ event, resolve: resolveEmit, reject: rejectEmit });
+				buffered.push({ integration, event, resolve: resolveEmit, reject: rejectEmit });
 			});
 		},
 		flush: () => {
 			state = "open";
 			const pending = buffered.splice(0, buffered.length);
 			for (const item of pending) {
-				forward(item.event).then(item.resolve, item.reject);
+				forward(item.integration, item.event).then(item.resolve, item.reject);
 			}
 		},
 		abort: (reason) => {
@@ -419,30 +513,46 @@ async function startBindingsList(
 	signal: AbortSignal,
 	preStopSignal: AbortSignal,
 	readStopSignal: AbortSignal,
+	postStopSignal: AbortSignal,
 	bootSignal: AbortSignal | undefined,
 	beforeFlush: (() => Promise<void>) | undefined,
 	deferFlush: boolean,
+	restoring: boolean,
 	onRollbackError: (error: unknown) => void,
 ): Promise<{ readonly handles: IngressHandle[]; readonly gate: GatedEmitter }> {
 	const started: IngressHandle[] = [];
 	const startPhase = createAbortPhaseScope(signal);
 	const writeSignal = mergeAbortSignal(bootSignal, startPhase.signal);
 	const readSignal = mergeAbortSignal(writeSignal, readStopSignal);
-	const gate = createGatedEmitter(instance, readSignal);
-	const onAbort = (): void => {
+	const gate = createGatedEmitter(options.harness, instanceId, instance, readSignal);
+	const onPreCommitAbort = (): void => {
 		gate.abort(signal.reason ?? new Error("aborted"));
 	};
-	signal.addEventListener("abort", onAbort, { once: true });
+	signal.addEventListener("abort", onPreCommitAbort, { once: true });
 	try {
 		for (const binding of bindings) {
 			throwIfSignalAborted(signal);
-			const env = buildInstanceIngressEnv(options, instanceId, binding.id, readSignal, writeSignal, preStopSignal);
-			started.push(await startOneBinding(options.registry, binding, gate.emit, env));
+			const integration = sensorIntegrationScope(binding.kind, binding.id);
+			const env = buildInstanceIngressEnv(
+				options,
+				instanceId,
+				binding.id,
+				integration,
+				readSignal,
+				writeSignal,
+				preStopSignal,
+				postStopSignal,
+				restoring,
+			);
+			started.push(await startOneBinding(options.registry, binding, gate.emitFor(integration), env));
 			throwIfSignalAborted(signal);
 		}
+		// Detach caller's startup abort BEFORE admission commits so post-commit caller abort cannot poison long-lived
+		// sensor signals; if beforeFlush() itself throws, rollbackStartedBindings explicitly aborts startPhase and gate.
+		startPhase.finish();
+		signal.removeEventListener("abort", onPreCommitAbort);
 		if (beforeFlush !== undefined) {
 			await beforeFlush();
-			throwIfSignalAborted(signal);
 		}
 		if (!deferFlush) {
 			gate.flush();
@@ -453,7 +563,7 @@ async function startBindingsList(
 		throw error;
 	} finally {
 		startPhase.finish();
-		signal.removeEventListener("abort", onAbort);
+		signal.removeEventListener("abort", onPreCommitAbort);
 	}
 }
 
@@ -493,38 +603,122 @@ async function startOneBinding(
 	if (sensor === undefined) {
 		throw new Error(`unknown ingress sensor kind: ${binding.kind}`);
 	}
-	const config = { ...binding.config, place: binding.place };
+	const config = { ...binding.config, source: binding.source };
 	return sensor.start(config, emit, env);
+}
+
+const INGRESS_EVENT_KEYS = new Set(["requestId", "events", "contentKey", "cursor", "metadata"]);
+
+function notifyActivated(handles: readonly IngressHandle[], onError: (error: unknown) => void): void {
+	for (const handle of handles) {
+		invokeOneOnActivated(handle, onError);
+	}
+}
+
+function observeMaybeThenable(value: unknown, onReject: (error: unknown) => void): void {
+	if (value !== undefined) {
+		Promise.resolve(value).then(() => undefined, onReject);
+	}
+}
+
+function wrapSafeReporter(onError: (error: unknown) => unknown): (error: unknown) => void {
+	return (error: unknown): void => {
+		try {
+			observeMaybeThenable(onError(error), () => undefined);
+		} catch {
+			// Reporter failures must never cause unhandled rejections or abort committed startup.
+		}
+	};
+}
+
+function invokeOneOnActivated(handle: IngressHandle, reportError: (error: unknown) => void): void {
+	try {
+		const hook = handle.onActivated;
+		if (hook === undefined) {
+			return;
+		}
+		observeMaybeThenable(Reflect.apply(hook, handle, []), reportError);
+	} catch (error) {
+		reportError(error);
+	}
+}
+
+function assertIngressEventShape(event: unknown): void {
+	if (!isPlainObject(event)) {
+		throw new RangeError("ingress event must be a plain object");
+	}
+	assertAllowedKeys(event, INGRESS_EVENT_KEYS, "ingress event");
+}
+
+function optionalIngressExtras(
+	source: Pick<IngressEvent, "contentKey" | "cursor" | "metadata">,
+): Pick<IngressEvent, "contentKey" | "cursor" | "metadata"> {
+	return {
+		...(source.contentKey !== undefined ? { contentKey: source.contentKey } : {}),
+		...(source.cursor !== undefined ? { cursor: source.cursor } : {}),
+		...(source.metadata !== undefined ? { metadata: source.metadata } : {}),
+	};
+}
+
+function detachIngressEvent(integration: string, event: IngressEvent): IngressEvent {
+	assertIngressEventShape(event);
+	const validated = detachScopedDeliveryRequest({
+		integration,
+		deliveryKey: event.requestId,
+		events: event.events,
+		...optionalIngressExtras(event),
+	});
+	return {
+		requestId: validated.deliveryKey,
+		events: validated.events,
+		...optionalIngressExtras(validated),
+	};
 }
 
 function buildInstanceIngressEnv(
 	options: InstanceIngressManagerOptions,
 	instanceId: ConversationId,
 	sensorId: string,
+	integration: string,
 	readSignal: AbortSignal,
 	writeSignal: AbortSignal,
 	preStopSignal: AbortSignal,
+	postStopSignal: AbortSignal,
+	restoring: boolean,
 ): IngressEnv {
 	return {
 		clock: options.clock,
 		setTimer: options.setTimer,
 		bootId: options.bootId,
 		sensorId,
+		...(restoring ? { restoring: true } : {}),
 		registerWebhook: options.webhooks.register,
 		readCursor: (key) =>
-			readDurableCursor(options.harness, instanceId, key, withAbortSignal(readSignal, BACKGROUND_CONTEXT)),
+			readDurableCursor(
+				options.harness,
+				instanceId,
+				scopedCursorKey(integration, key),
+				withAbortSignal(readSignal, BACKGROUND_CONTEXT),
+			),
 		writeCursor: (key, value) => {
-			// Writes started BEFORE stop() cancel on shutdown; writes initiated INSIDE stop() flush final checkpoints.
-			const cursorWriteSignal = preStopSignal.aborted ? writeSignal : mergeAbortSignal(writeSignal, preStopSignal);
+			if (postStopSignal.aborted) {
+				return Promise.reject(new Error("ingress sensor is stopped"));
+			}
+			// Writes started BEFORE stop() cancel on shutdown; writes initiated DURING stop() flush final checkpoints;
+			// writes attempted AFTER stop() finishes are permanently revoked by postStopSignal.
+			const baseWriteSignal = mergeAbortSignal(writeSignal, postStopSignal);
+			const cursorWriteSignal = preStopSignal.aborted
+				? baseWriteSignal
+				: mergeAbortSignal(baseWriteSignal, preStopSignal);
 			return writeDurableCursor(
 				options.harness,
 				instanceId,
-				key,
-				value,
+				scopedCursorKey(integration, key),
+				copyJson(value),
 				withAbortSignal(cursorWriteSignal, BACKGROUND_CONTEXT),
 			);
 		},
-		onError: options.onError,
+		onError: wrapSafeReporter(options.onError),
 		...(options.watchDirectory !== undefined ? { watchDirectory: options.watchDirectory } : {}),
 		...(options.runCommand !== undefined ? { runCommand: wrapCommandRunner(options.runCommand, readSignal) } : {}),
 	};
@@ -545,7 +739,11 @@ async function readDurableCursor(
 	context: Context,
 ): Promise<JsonValue | undefined> {
 	const doc = await harness.snapshot(SensorCursorsDoc, instanceId, context);
-	return doc !== undefined && Object.hasOwn(doc.cursors, key) ? doc.cursors[key] : undefined;
+	if (doc === undefined || !Object.hasOwn(doc.cursors, key)) {
+		return undefined;
+	}
+	const stored = doc.cursors[key];
+	return stored === undefined ? undefined : copyJson(stored);
 }
 
 async function writeDurableCursor(

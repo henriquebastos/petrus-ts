@@ -4,6 +4,7 @@
 
 ```ts
 
+import type { ActiveFiring } from '@petrus/runtime';
 import type { AgentChange } from '@earendil-works/pi-durable';
 import type { AgentDispatchHandle } from '@petrus/drivers';
 import type { AgentDispatchRequest } from '@petrus/drivers';
@@ -13,8 +14,8 @@ import type { AgentSendRequest } from '@petrus/drivers';
 import type { ArtifactStore } from '@petrus/drivers';
 import type { CheckReport } from '@petrus/net-check';
 import type { Clock } from '@petrus/runtime';
-import type { Committed } from '@petrus/runtime';
 import { compile } from '@earendil-works/pi-schema';
+import type { CompletedFiring } from '@petrus/runtime';
 import type { Context } from '@earendil-works/chord/context';
 import type { Contract } from '@earendil-works/chord';
 import type { ConversationDocToken } from '@earendil-works/pi-durable';
@@ -23,7 +24,6 @@ import type { DriverRegistry } from '@petrus/drivers';
 import type { Extension } from '@earendil-works/pi-durable';
 import type { Facet } from '@earendil-works/chord';
 import type { HandlerResult } from '@petrus/runtime';
-import type { HandlerVariants } from '@petrus/net-view-model';
 import type { Harness } from '@earendil-works/pi-durable';
 import type { HostKind } from '@earendil-works/chord';
 import type { HumanDecision } from '@petrus/drivers';
@@ -35,9 +35,8 @@ import type { Method } from '@earendil-works/chord';
 import type { Models } from '@earendil-works/pi-ai';
 import type { Net } from '@petrus/petri-net';
 import type { NetInstance } from '@petrus/runtime';
-import type { NetInstanceState } from '@petrus/runtime';
+import type { NetInstanceSnapshot } from '@petrus/runtime';
 import type { NullSchema } from '@earendil-works/chord';
-import type { Operation } from '@petrus/runtime';
 import type { OperationId } from '@petrus/drivers';
 import type { PendingOp } from '@petrus/drivers';
 import type { PlayReport } from '@petrus/net-play';
@@ -46,17 +45,21 @@ import type { Reference } from '@earendil-works/chord';
 import type { Registry } from '@earendil-works/pi-durable';
 import type { Report } from '@earendil-works/pi-durable';
 import type { Result } from '@petrus/petri-net';
+import type { SchedulingStatus } from '@petrus/runtime';
 import type { Schema } from '@earendil-works/pi-schema';
 import type { Schema as Schema_2 } from '@earendil-works/chord';
 import type { SelectionPolicy } from '@petrus/petri-net';
 import type { ShellRunner } from '@petrus/drivers';
 import type { SignalDelivery } from '@petrus/drivers';
+import type { SnapshotRevision } from '@petrus/runtime-replay';
 import type { Socket } from 'node:net';
+import type { SourceEvent } from '@petrus/runtime';
 import type { StartBudget } from '@petrus/runtime';
 import type { Storage as Storage_2 } from '@earendil-works/pi-durable';
 import type { Store } from '@earendil-works/chord';
 import { StoreStorage } from '@earendil-works/pi-durable/storage/store';
 import type { StringSchema } from '@earendil-works/chord';
+import type { SubmissionId } from '@earendil-works/pi-durable';
 import type { TaskId } from '@earendil-works/pi-durable';
 import type { Tx } from '@earendil-works/pi-durable';
 
@@ -88,10 +91,21 @@ export function asConversationId(id: string | number): ConversationId;
 export function boolFlag(flags: ReadonlyMap<string, string | true>, name: string): boolean;
 
 // @public
+export type BrokenInstanceItem = {
+    readonly instanceId: ConversationId;
+    readonly workflowId: string;
+    readonly versionId: WorkflowVersionId;
+    readonly message: string;
+};
+
+// @public
 export const BUILTIN_CLI_COMMANDS: ReadonlySet<string>;
 
 // @public
 export const builtinIngressSensors: readonly IngressExtension[];
+
+// @public
+export function canonicalDeliveryFingerprint(events: readonly SourceEvent[], contentKey: JsonValue | undefined, metadata?: Readonly<Record<string, JsonValue>>): string;
 
 // @public
 export function canonicalizeSqlitePath(targetPath: string): string;
@@ -182,6 +196,9 @@ export type CommandRunResult = {
 };
 
 // @public
+export function commitScopedDelivery(harness: Pick<Harness, "commit">, conversationId: ConversationId, instance: Pick<NetInstance, "conversationId" | "deliverInTx">, request: ScopedDeliveryRequest, context: Context): Promise<ScopedDeliveryResult>;
+
+// @public
 export function computeWorkflowHash(input: WorkflowHashInput): string;
 
 // @public
@@ -229,6 +246,9 @@ export function createPiAgentPort(options?: PiAgentPortOptions): PiAgentPort;
 export function createSocketLink(socket: Socket): Link;
 
 // @public
+export function createSqliteRevisionStore(sqlitePath: string, storage: Storage_2): RevisionStore;
+
+// @public
 export function createWebhookRouter(): WebhookRouter;
 
 // @public
@@ -260,7 +280,7 @@ export type DeclarativeDriverBinding = {
 export type DeclarativeIngressBinding = {
     readonly id: string;
     readonly kind: string;
-    readonly place: string;
+    readonly source: string;
     readonly config: Readonly<Record<string, JsonValue>>;
     readonly instanceId?: string;
 };
@@ -288,6 +308,50 @@ export function defaultHostPaths(stateDir: string): {
 
 // @public
 export function defineIngress<TConfig>(definition: IngressDefinition<TConfig>): IngressExtension;
+
+// @public
+export type DeliverInput = {
+    readonly instanceId: ConversationId;
+    readonly integration?: string | undefined;
+    readonly deliveryKey: string;
+    readonly events: readonly SourceEvent[];
+    readonly contentKey?: JsonValue | undefined;
+};
+
+// @public
+export const deliverRpcArgsSchema: Schema<{
+    readonly instanceId: string;
+    readonly integration?: string;
+    readonly deliveryKey: string;
+    readonly events: {
+        readonly transition: string;
+        readonly binding?: Record<string, JsonValue>;
+        readonly result?: {
+            readonly variant: string;
+            readonly value: JsonValue;
+        };
+    }[];
+    readonly contentKey?: JsonValue;
+}>;
+
+// @public
+export function deliverScopedInTx(tx: Tx, conversationId: ConversationId, instance: Pick<NetInstance, "conversationId" | "deliverInTx">, rawRequest: ScopedDeliveryRequest): Promise<ScopedDeliveryResult>;
+
+// @public
+export type DeliveryReceipt = {
+    fingerprint: string;
+    at: number;
+    firingIds: string[];
+};
+
+// @public
+export const DeliveryReceiptsDoc: ConversationDocToken<DeliveryReceiptsState>;
+
+// @public
+export type DeliveryReceiptsState = {
+    initialized: boolean;
+    receipts: Record<string, DeliveryReceipt>;
+};
 
 // @public
 export const deployRpcArgsSchema: Schema<{
@@ -322,6 +386,12 @@ export type DeployWorkflowResult = {
 export function deriveSiblingPluginDirs(entryPaths: readonly (string | undefined)[], cwd?: string): readonly string[];
 
 // @public
+export function detachScopedDeliveryRequest(request: ScopedDeliveryRequest): ScopedDeliveryRequest;
+
+// @public
+export function detachSourceEvent(event: SourceEvent): SourceEvent;
+
+// @public
 export type DiscoveredExternalPlugin = {
     readonly name: string;
     readonly executablePath: string;
@@ -335,20 +405,6 @@ export function dispatchHostRpc(host: PetrusHost, methodName: string, rawArgs: u
 
 // @public
 export const emptyRpcArgsSchema: Schema<Record<string, never>>;
-
-// @public
-export type EnqueueInput = {
-    readonly instanceId: ConversationId;
-    readonly requestId: string;
-    readonly tokens: Marking;
-};
-
-// @public
-export const enqueueRpcArgsSchema: Schema<{
-    readonly instanceId: string;
-    readonly requestId: string;
-    readonly tokens: Record<string, JsonValue[]>;
-}>;
 
 // @public
 export function exitCodeForSignal(signal: NodeJS.Signals): number;
@@ -389,9 +445,12 @@ export type FaultedOperationItem = {
     readonly workflowId: string;
     readonly versionId: WorkflowVersionId;
     readonly operationId: string;
-    readonly transition: Operation["transition"];
-    readonly binding: Operation["binding"];
+    readonly transition: ActiveFiring["transition"];
+    readonly binding: ActiveFiring["binding"];
 };
+
+// @public
+export function followInbox(host: PetrusHost, send: (snapshot: InboxSnapshot) => void): () => void;
 
 // @public
 export function formatWorkflowVersionId(workflowId: string, hash: string): WorkflowVersionId;
@@ -405,7 +464,8 @@ export const fsWatchIngress: IngressExtension;
 // @public
 export type FsWatchSensorConfig = {
     readonly directory: string;
-    readonly place: string;
+    readonly source: string;
+    readonly variant?: string;
     readonly filename?: string;
     readonly suffix?: string;
     readonly settleMs?: number;
@@ -413,6 +473,15 @@ export type FsWatchSensorConfig = {
     readonly emitInitial?: boolean;
     readonly tokenMode?: "event" | "unit";
 };
+
+// @public
+export function gitCommitMetadataKey(scopeKey: string, seq: number): string;
+
+// @public
+export function gitCommitRequestId(scopeKey: string, seq: number): string;
+
+// @public
+export function gitCursorKey(repoId: string, ref?: string, sensorId?: string): string;
 
 // @public
 export type GitCursorState = {
@@ -432,7 +501,8 @@ export type GitLocalSensorConfig = {
     readonly repoPath: string;
     readonly repoId?: string;
     readonly ref?: string;
-    readonly place?: string;
+    readonly source?: string;
+    readonly variant?: string;
     readonly pollIntervalMs?: number;
     readonly emitInitial?: boolean;
     readonly tokenMode?: "commit" | "seq";
@@ -444,6 +514,12 @@ export type GitPendingCommit = {
     readonly sha: string;
     readonly base: string;
 };
+
+// @public
+export function gitSensorScopeKey(repoId: string, ref?: string, sensorId?: string): string;
+
+// @public
+export function hostIntegrationScope(integration: string): string;
 
 // @public
 export type HostLock = {
@@ -464,6 +540,8 @@ export type InboxSnapshot = {
     readonly pendingOps: readonly InboxPendingItem[];
     readonly faultedOps: readonly FaultedOperationItem[];
     readonly pausedBudgets: readonly PausedBudgetItem[];
+    readonly schedulingFaults: readonly SchedulingFaultItem[];
+    readonly brokenInstances: readonly BrokenInstanceItem[];
 };
 
 // @public
@@ -474,10 +552,7 @@ export type IngressDefinition<TConfig> = {
 };
 
 // @public
-export type IngressEmit = (event: {
-    readonly requestId: string;
-    readonly tokens: Marking;
-}) => Promise<Committed>;
+export type IngressEmit = (event: IngressEvent) => Promise<ScopedDeliveryResult>;
 
 // @public
 export type IngressEnv = {
@@ -490,7 +565,21 @@ export type IngressEnv = {
     readonly registerWebhook?: RegisterWebhookRoute;
     readonly readCursor?: (key: string) => Promise<JsonValue | undefined>;
     readonly writeCursor?: (key: string, value: JsonValue) => Promise<void>;
+    readonly restoring?: boolean | undefined;
     readonly onError: (error: unknown) => void;
+};
+
+// @public
+export type IngressEvent = {
+    readonly requestId: string;
+    readonly events: readonly SourceEvent[];
+    readonly contentKey?: JsonValue | undefined;
+    readonly cursor?: {
+        readonly key: string;
+        readonly value: JsonValue;
+        readonly clearPendingMatching?: JsonValue | undefined;
+    } | undefined;
+    readonly metadata?: Readonly<Record<string, JsonValue>> | undefined;
 };
 
 // @public
@@ -504,6 +593,7 @@ export type IngressExtension = {
 // @public
 export type IngressHandle = {
     readonly stop: () => Promise<void>;
+    readonly onActivated?: (() => void | Promise<void>) | undefined;
 };
 
 // @public
@@ -520,7 +610,7 @@ export const instanceIdRpcArgsSchema: Schema<{
 
 // @public
 export type InstanceIngressManager = {
-    readonly startForInstance: (instanceId: ConversationId, bindings: readonly DeclarativeIngressBinding[] | undefined, instance: NetInstance) => Promise<void>;
+    readonly startForInstance: (instanceId: ConversationId, bindings: readonly DeclarativeIngressBinding[] | undefined, instance: NetInstance, restoring?: boolean) => Promise<void>;
     readonly stopForInstance: (instanceId: ConversationId) => Promise<void>;
     readonly stopAll: () => Promise<void>;
     readonly activeCount: () => number;
@@ -546,10 +636,11 @@ export type InstanceSnapshot = {
     readonly versionId: WorkflowVersionId;
     readonly createdAt: number;
     readonly archivedAt?: number;
-    readonly state: NetInstanceState;
+    readonly state: NetInstanceSnapshot;
     readonly budget: StartBudget;
-    readonly inFlight: readonly Operation[];
+    readonly inFlight: readonly ActiveFiring[];
     readonly pendingOps: readonly PendingOp[];
+    readonly scheduling: SchedulingStatus;
 };
 
 // @public
@@ -589,13 +680,23 @@ export const listInstancesRpcArgsSchema: Schema<{
 }>;
 
 // @public
+export const listRevisionsRpcArgsSchema: Schema<{
+    readonly instanceId: string;
+    readonly afterSeq?: number;
+    readonly limit?: number;
+}>;
+
+// @public
 export type LiveFollowTarget = {
     readonly net: Net;
-    readonly handlerVariants?: HandlerVariants;
     readonly instance: string;
     readonly title: string;
     readonly source: string;
-    readonly read: () => Promise<NetInstanceState>;
+    readonly graphVersion?: string | undefined;
+    readonly read: () => Promise<SnapshotRevision>;
+    readonly readSince?: ((afterSeq: number | undefined) => Promise<readonly (SnapshotRevision & {
+        readonly seq: number;
+    })[]>) | undefined;
     readonly subscribe: (wake: () => void) => () => void;
 };
 
@@ -619,7 +720,16 @@ export type LiveFrameManagerOptions = {
 };
 
 // @public
+export function lookupArchivedDeliveryReceipt(harness: Pick<Harness, "snapshot">, conversationId: ConversationId, rawRequest: ScopedDeliveryRequest, context: Context): Promise<ScopedDeliveryResult>;
+
+// @public
 export function markInstanceInitializedInTx(tx: Tx, instanceId: ConversationId): Promise<StoredInstanceRecord | undefined>;
+
+// @public
+export type MaterializedRevision = {
+    readonly seq: number;
+    readonly snapshot: NetInstanceSnapshot;
+};
 
 // @public
 export const MAX_TIMER_SLICE_MS = 2147483647;
@@ -661,6 +771,7 @@ export function normalizeWebhookPath(path: string): string;
 export type OpenedHostStorage = {
     readonly storage: StoreStorage;
     readonly store: Store;
+    readonly revisionStore: RevisionStore;
     readonly sqlitePath: string;
     readonly lockName: string;
     readonly close: (context: Context) => Promise<void>;
@@ -700,7 +811,9 @@ export type OpenPetrusHostOptions = {
     readonly watchDirectory?: WatchDirectory;
     readonly runCommand?: CommandRunner;
     readonly policy?: SelectionPolicy;
-    readonly agentPort?: AgentPort;
+    readonly agentPort?: AgentPort & {
+        readonly attach?: (harness: Harness) => void;
+    };
     readonly shellRunner?: ShellRunner;
     readonly extraExtensions?: readonly Extension[];
     readonly defaultStartLimit?: number;
@@ -765,12 +878,18 @@ export type PetrusHost = {
     readonly play: (input: PlayWorkflowInput) => PlayReport;
     readonly deploy: (input: DeployWorkflowInput, context?: Context) => Promise<DeployWorkflowResult>;
     readonly start: (input: StartInstanceInput, context?: Context) => Promise<StartInstanceResult>;
-    readonly enqueue: (input: EnqueueInput, context?: Context) => Promise<Committed>;
+    readonly deliver: (input: DeliverInput, context?: Context) => Promise<ScopedDeliveryResult>;
+    readonly retryScheduling: (input: RetrySchedulingInput, context?: Context) => Promise<number>;
+    readonly listRevisions: (instanceId: ConversationId, options?: {
+        readonly afterSeq?: number | undefined;
+        readonly limit?: number | undefined;
+    }, context?: Context) => Promise<RevisionPage>;
+    readonly readRevision: (instanceId: ConversationId, seq: number, context?: Context) => Promise<MaterializedRevision>;
     readonly settle: (input: SettleInput, context?: Context) => Promise<SignalDelivery>;
     readonly decide: (input: DecideInput, context?: Context) => Promise<SignalDelivery>;
     readonly abort: (input: AbortInput, context?: Context) => Promise<"marked" | "terminal">;
-    readonly resolve: (input: ResolveInput, context?: Context) => Promise<Committed>;
-    readonly raiseStartLimit: (input: RaiseStartLimitInput, context?: Context) => Promise<Committed>;
+    readonly resolve: (input: ResolveInput, context?: Context) => Promise<CompletedFiring>;
+    readonly raiseStartLimit: (input: RaiseStartLimitInput, context?: Context) => Promise<StartBudget>;
     readonly archive: (instanceId: ConversationId, context?: Context) => Promise<StoredInstanceRecord>;
     readonly listInstances: (options?: ListInstancesOptions, context?: Context) => Promise<readonly InstanceSummary[]>;
     readonly listVersions: (context?: Context) => Promise<readonly StoredWorkflowVersion[]>;
@@ -862,7 +981,7 @@ export type PetrusServerOptions = {
 export type PiAgentBinding = {
     readonly agentConversationId: ConversationId;
     readonly bridgeTaskId: TaskId;
-    readonly submitted: boolean;
+    readonly submissionId: SubmissionId | null;
 };
 
 // @public
@@ -872,9 +991,6 @@ export const PiAgentBindingsDoc: ConversationDocToken<PiAgentBindingsState>;
 export type PiAgentBindingsState = {
     readonly bindings: Record<string, PiAgentBinding>;
 };
-
-// @public
-export const piAgentBridgeExtension: Extension;
 
 // @public
 export type PiAgentPort = AgentPort & {
@@ -929,6 +1045,12 @@ export const raiseStartLimitRpcArgsSchema: Schema<{
 }>;
 
 // @public
+export const readRevisionRpcArgsSchema: Schema<{
+    readonly instanceId: string;
+    readonly seq: number;
+}>;
+
+// @public
 export function recordInstanceInTx(tx: Tx, record: StoredInstanceRecord): Promise<void>;
 
 // @public
@@ -964,6 +1086,41 @@ export function resolveWorkflowIdentity(input: WorkflowHashInput): {
 };
 
 // @public
+export type RetrySchedulingInput = {
+    readonly instanceId: ConversationId;
+    readonly expectedTaskId: number;
+};
+
+// @public
+export const retrySchedulingRpcArgsSchema: Schema<{
+    readonly instanceId: string;
+    readonly expectedTaskId: number;
+}>;
+
+// @public
+export type RevisionEntry = {
+    readonly seq: number;
+    readonly kind: string;
+};
+
+// @public
+export type RevisionPage = {
+    readonly entries: readonly RevisionEntry[];
+    readonly nextAfterSeq: number | undefined;
+};
+
+// @public
+export type RevisionStore = {
+    readonly listRevisions: (conversationId: ConversationId, options: {
+        readonly afterSeq?: number | undefined;
+        readonly limit?: number | undefined;
+    }, context: Context) => Promise<RevisionPage>;
+    readonly readRevision: (conversationId: ConversationId, seq: number, fallbackBudget: StartBudget, context: Context) => Promise<MaterializedRevision>;
+    readonly readRevisionsSince: (conversationId: ConversationId, afterSeq: number | undefined, limit: number, fallbackBudget: StartBudget, context: Context) => Promise<readonly MaterializedRevision[]>;
+    readonly close: () => void;
+};
+
+// @public
 export const rpcResponseSchema: Schema<{
     readonly ok: boolean;
     readonly value?: unknown;
@@ -976,7 +1133,10 @@ export const rpcValidators: {
     readonly play: ReturnType<typeof compile<typeof playRpcArgsSchema>>;
     readonly deploy: ReturnType<typeof compile<typeof deployRpcArgsSchema>>;
     readonly start: ReturnType<typeof compile<typeof startRpcArgsSchema>>;
-    readonly enqueue: ReturnType<typeof compile<typeof enqueueRpcArgsSchema>>;
+    readonly deliver: ReturnType<typeof compile<typeof deliverRpcArgsSchema>>;
+    readonly retryScheduling: ReturnType<typeof compile<typeof retrySchedulingRpcArgsSchema>>;
+    readonly listRevisions: ReturnType<typeof compile<typeof listRevisionsRpcArgsSchema>>;
+    readonly readRevision: ReturnType<typeof compile<typeof readRevisionRpcArgsSchema>>;
     readonly settle: ReturnType<typeof compile<typeof settleRpcArgsSchema>>;
     readonly decide: ReturnType<typeof compile<typeof decideRpcArgsSchema>>;
     readonly abort: ReturnType<typeof compile<typeof abortRpcArgsSchema>>;
@@ -992,12 +1152,62 @@ export const rpcValidators: {
 export function runCli(argv: readonly string[], env: CliEnv): Promise<CliResult>;
 
 // @public
+export type SchedulingFaultItem = {
+    readonly instanceId: ConversationId;
+    readonly workflowId: string;
+    readonly versionId: WorkflowVersionId;
+    readonly status: Extract<SchedulingStatus, {
+        readonly status: "faulted" | "blocked";
+    }>;
+};
+
+// @public
+export function scopedCursorKey(integration: string, key: string): string;
+
+// @public
+export type ScopedCursorUpdate = {
+    readonly key: string;
+    readonly value: JsonValue;
+    readonly clearPendingMatching?: JsonValue | undefined;
+};
+
+// @public
+export type ScopedDeliveryRequest = {
+    readonly integration: string;
+    readonly deliveryKey: string;
+    readonly events: readonly SourceEvent[];
+    readonly contentKey?: JsonValue | undefined;
+    readonly cursor?: ScopedCursorUpdate | undefined;
+    readonly metadata?: Readonly<Record<string, JsonValue>> | undefined;
+};
+
+// @public
+export type ScopedDeliveryResult = {
+    readonly kind: "applied";
+    readonly at: number;
+    readonly firingIds: readonly string[];
+} | {
+    readonly kind: "repeated";
+    readonly at: number;
+    readonly firingIds: readonly string[];
+};
+
+// @public
+export function scopedMetadataKey(integration: string, key: string): string;
+
+// @public
+export function scopedReceiptKey(integration: string, deliveryKey: string): string;
+
+// @public
 export const SensorCursorsDoc: ConversationDocToken<SensorCursorsState>;
 
 // @public
 export type SensorCursorsState = {
     readonly cursors: Record<string, JsonValue>;
 };
+
+// @public
+export function sensorIntegrationScope(kind: string, id: string): string;
 
 // @public
 export function serializeJson(value: unknown): JsonValue;
@@ -1119,7 +1329,8 @@ export const webhookHttpIngress: IngressExtension;
 // @public
 export type WebhookHttpSensorConfig = {
     readonly path: string;
-    readonly place: string;
+    readonly source: string;
+    readonly variant?: string;
     readonly secret?: string;
     readonly signatureHeader?: string;
     readonly signaturePrefix?: string;

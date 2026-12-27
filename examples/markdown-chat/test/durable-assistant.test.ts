@@ -7,7 +7,7 @@ import type { FauxModel } from "./faux-model.ts";
 import { answerTo, fauxModel } from "./faux-model.ts";
 import { memoryFile } from "./memory-file.ts";
 
-/** A process whose conversation the tests ask directly. Its net stays empty: no token is enqueued. */
+/** A process whose conversation the tests ask directly. Its net stays empty: no token is delivered. */
 async function opened(model: FauxModel): Promise<Process> {
 	return createDesk().open(memoryFile(), model);
 }

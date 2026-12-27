@@ -1,13 +1,12 @@
 import { existsSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { apply, decoder } from "@earendil-works/chord/delta";
-import { compile, int, map, num, obj, opt, str, unknown } from "@earendil-works/pi-schema";
-import { commitMetadataKey } from "./ingress.ts";
+import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
+import { compile, int, map, num, obj, opt, str } from "@earendil-works/pi-schema";
+import { commitMetadata } from "./ingress.ts";
 
 const docIdRowValidator = compile(obj({ id: int() }));
 const revisionRowValidator = compile(obj({ kind: str(), content: str() }));
-const cursorsDocValidator = compile(obj({ cursors: map(unknown()) }, { open: true }));
-const commitMetaValidator = compile(obj({ seq: int({ minimum: 1 }), sha: str({ minLength: 1 }), base: str() }));
 const settledMetaEntrySchema = obj({ settledAt: num(), variant: opt(str()), note: opt(str()) }, { open: true });
 const pendingOpsDocValidator = compile(obj({ settledMeta: opt(map(settledMetaEntrySchema)) }, { open: true }));
 
@@ -69,7 +68,9 @@ export function readCommitShaFromSqlite(
 	seq: number,
 ): string | undefined {
 	const state = readConversationDocFromSqlite(dbPath, instanceId, "petrus.host.sensor-cursors");
-	return state === undefined ? undefined : extractCommitSha(state, seq);
+	if (state === undefined) return undefined;
+	const catalog = readConversationDocFromSqlite(dbPath, ROOT_CONVERSATION_ID, "petrus.host.workflow-catalog");
+	return commitMetadata(catalog, state, String(instanceId), seq)?.sha;
 }
 
 /**
@@ -107,15 +108,6 @@ function applyRevisionRow(current: unknown, kind: string, content: string, dec: 
 		return apply(current, dec.decode(parsed));
 	}
 	return current;
-}
-
-function extractCommitSha(state: unknown, seq: number): string | undefined {
-	const doc = cursorsDocValidator.validate(state);
-	if (!doc.ok) {
-		return undefined;
-	}
-	const meta = commitMetaValidator.validate(doc.value.cursors[commitMetadataKey(seq)]);
-	return meta.ok ? meta.value.sha : undefined;
 }
 
 type PublishApprovalCandidate = {

@@ -1,5 +1,5 @@
 import { tokenKey } from "@petrus/petri-net";
-import { replay } from "@petrus/runtime-replay";
+import { frameFromSnapshot } from "@petrus/runtime-replay";
 import fc from "fast-check";
 import { expect, test } from "vitest";
 import type { ScaleNet, ScaleRun } from "./scale.ts";
@@ -9,8 +9,7 @@ import { countTokenKeys } from "./token-key-counter.ts";
 /**
  * Budgets on counts, never on time, of the runs that `pnpm scale` times. The number of storage commits and the size
  * of each write depend on how Durable batches and stores its records, so these budgets only bound their growth from
- * N to 2N; the slack is for Durable's own records, which do not grow with N. The log is the runtime's, so its length
- * is exact.
+ * N to 2N; the slack is for Durable's own records, which do not grow with N. Each internal start spends one credit.
  */
 const size = 20;
 const nets: readonly ScaleNet[] = ["philosophers", "orders"];
@@ -58,24 +57,18 @@ test("the largest storage write grows at most linearly: largest(2N) <= 2 largest
 	}
 });
 
-/**
- * Each authored start logs its occurrence, result ingress and end occurrence. A meal has one start. An order
- * has four: Split, CheckStock, Charge, and either Ship or Undo. Plain transitions use the same lifecycle.
- */
-test("the final log has 3N + 1 entries for N philosophers, and 12N + 1 for N orders", async () => {
-	const philosophers = await atSizeAndDouble("philosophers", (run) => run.logLength);
-	const orders = await atSizeAndDouble("orders", (run) => run.logLength);
-	expect({ philosophers, orders }).toStrictEqual({
-		philosophers: [3 * size + 1, 6 * size + 1],
-		orders: [12 * size + 1, 24 * size + 1],
-	});
+test("N meals spend N starts and N orders spend 4N starts", async () => {
+	for (const net of nets) {
+		const starts = net === "philosophers" ? size : 4 * size;
+		expect(await atSizeAndDouble(net, (run) => run.starts)).toStrictEqual([starts, 2 * starts]);
+	}
 });
 
-test("the log-length formulas hold for generated sizes from 2 to 30", async () => {
+test("the start counts hold for generated sizes from 2 to 30", async () => {
 	await fc.assert(
 		fc.asyncProperty(fc.integer({ min: 2, max: 30 }), async (n) => {
-			expect((await runAtScale("philosophers", n)).logLength).toBe(3 * n + 1);
-			expect((await runAtScale("orders", n)).logLength).toBe(12 * n + 1);
+			expect((await runAtScale("philosophers", n)).starts).toBe(n);
+			expect((await runAtScale("orders", n)).starts).toBe(4 * n);
 		}),
 		{ numRuns: 8, examples: [[2], [3], [4]] },
 	);
@@ -85,29 +78,34 @@ test("the per-commit counters observe guards and token keys for both nets", asyn
 	for (const net of nets) {
 		for (const n of [size, 2 * size]) {
 			const run = await runOnce(net, n);
-			expect(run.work).toHaveLength(net === "philosophers" ? n + 1 : 4 * n + 1);
+			expect(run.work.length).toBeGreaterThan(run.starts + 1);
+			expect(run.work.length).toBeLessThanOrEqual(2 * run.starts + 1);
 			expect(run.stateHashes).toStrictEqual([]);
 			expect(run.work.slice(1).some((work) => work.guards > 0)).toBe(true);
-			expect(run.work.slice(1).every((work) => work.tokenKeys > 0)).toBe(true);
+			// Indexed reservations reuse token keys. Every completion still evaluates a result.
+			expect(run.work.slice(1).filter((work) => work.tokenKeys > 0).length).toBeGreaterThanOrEqual(run.starts);
+			expect(run.otherWork.some((work) => work.tokenKeys > 0)).toBe(true);
 		}
 	}
 });
 
-test("each authored start creates one coordinator and one native worker", async () => {
+test("each start creates one coordinator and one worker in addition to scheduling tasks", async () => {
 	for (const net of nets) {
 		for (const n of [size, 2 * size]) {
 			const run = await runOnce(net, n);
-			expect(run.taskCount).toBe(net === "philosophers" ? 2 * n : 8 * n);
+			expect(run.schedulerCount).toBeGreaterThan(0);
+			expect(run.taskCount).toBe(2 * run.starts + run.schedulerCount);
 		}
 	}
 });
 
-test.each(nets)("captured states replay on the expanded net without a historical hash comparison: %s", async (net) => {
+test.each(nets)("captured states replay on the boundary net without a historical hash comparison: %s", async (net) => {
 	const run = await runAtScale(net, 3, { takeTokenKeys: () => 0, recordStates: true });
-	expect(run.states).toHaveLength(net === "philosophers" ? 4 : 13);
+	expect(run.states).toHaveLength(run.work.length);
+	expect(run.states.flatMap((state) => state.lastChange?.completed ?? [])).toHaveLength(run.starts);
 	expect(run.stateHashes).toHaveLength(run.states.length);
 	for (const state of run.states) {
-		expect(replay(run.net, state.log).at(-1)?.marking).toStrictEqual(state.marking);
+		expect(frameFromSnapshot(state).marking).toStrictEqual(state.marking);
 	}
 	expect(run.states.at(-1)).toStrictEqual(run.state);
 });
@@ -126,7 +124,7 @@ test("the token-key counter counts calls once and resets after each measurement"
 });
 
 function maximumWork(run: ScaleRun, field: "guards" | "tokenKeys"): number {
-	return Math.max(...run.work.slice(1).map((work) => work[field]));
+	return Math.max(...[...run.work.slice(1), ...run.otherWork].map((work) => work[field]));
 }
 
 test.each(nets)("guard calls per commit after the first stay constant from N to 2N: %s", async (net) => {

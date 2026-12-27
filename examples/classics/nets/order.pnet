@@ -22,4 +22,4 @@ guard [send_to_review] `o.amount > 100`
 
 marking initial (received) <- {"id": 1, "amount": 50}, {"id": 2, "amount": 500}
 final (shipped)
-invariant "each order in one stage" (received) + (in_review) + (approved) + (shipped) = 2
+invariant "each order in one stage" (received) + (in_review) + (approved) + (shipped) + [auto_approve] + [send_to_review] + [review] + [ship] = 2

@@ -1,45 +1,60 @@
 # 1 Pending operations and host actions
 
-All interactive controls in `Viewer`, `NodeInspector`, and `NetCanvas` are optional and display-driven. This package
-never imports `@petrus/runtime`, runs transitions, or parses token schemas. A host passes pure display `pending`
-operations (`PendingOperation[]`), typed `actions` callbacks (`ViewerActions`), and optional render slots
-(`railActions` and `nodeActions`).
+`Viewer` displays the selected frame and the host's current `pending` operations separately.
+Moving the cursor does not change the operations or disable their controls. For example, a reader can approve a
+current request while viewing an earlier reservation. The host decides which callbacks to offer and must validate
+requests against the current instance.
 
 ## 1a Canvas badges
 
-`NetCanvas` matches each `PendingOperation` to a place or transition by display name or graph id. Any targeted node
-renders a count badge, sets `data-pending` and `data-pending-status`, and appends the count and status to its tooltip.
-When multiple operations target the same node, the highest-urgency status wins (`faulted`, `paused`, `pending`,
-`running`). Omitting `pending` leaves the canvas output unchanged.
+`NetCanvas` counts the selected frame's active firings per transition in `data-in-flight`.
+The optional `pending` list gives a separate count for each targeted node in `data-pending`.
+For example, a completed operation can still appear in a historical frame's running count but not in the live list.
 
-Test: `test/actions.test.tsx`
+`PendingOperation.node` matches a graph ID first, then a display name. Use a graph ID such as `handler:review` when
+a place and a transition share a name. A matching node shows a badge, tooltip, and `data-pending-status`.
+Status defaults to `pending`. When several operations match, the most urgent status wins:
+`faulted`, then `paused`, then `pending`, then `running`.
+
+Tests: `../test/actions.test.tsx`
+"an exact operation target takes precedence over another node's display name" and
 "pending operations render badges and tooltips on transitions and places, picking the highest urgency status".
 
-## 1b Rail and node controls
+## 1b Operation cards
 
-When `pending` is supplied, the rail adds a fourth `Pending` tab (after `Run history`, `Log`, and `Node`) showing every
-pending operation across the net, and `NodeInspector` lists the operations targeting the selected node. Clicking a
-card's node name selects that node. If the host later withdraws `pending`, an active `Pending` tab returns to
-`Run history`.
+Pass `pending` to `Viewer` to add the **Pending** tab, even for an empty list. Select a card's node name to
+open **Node**. `NodeInspector` lists only the operations for that node. If the host removes `pending` while
+**Pending** is open, the rail shows **Run history**.
 
-Each card shows its prompt, clock-formatted `createdAt` and `deadlineAt` timestamps, and only the controls whose host
-callback is supplied:
+Each card shows the status, label or kind, and any prompt. The host's `clock` formats `createdAt` and `deadlineAt`.
+The `actions` prop takes `ViewerActions`. Each callback enables its own control:
 
-- `onDecide`: choice buttons plus an optional note field for non-faulted operations with `options`.
-- `onResolve`: choice buttons with an optional note field, or a single `Resolve` trigger when `options` is absent, for
-  `faulted` operations.
-- `onAbort`: `Abort` trigger for non-faulted operations.
-- `onOpenConversation`: `Open chat` trigger when `conversationId` is set.
-- `onRaiseStartLimit` and `railActions`: rendered in a compact rail action bar.
-- `onInject`: raw-text token injection form in `NodeInspector` for a selected place; switching places resets the draft.
-- `nodeActions`: render callback receiving `{ node, frame, pending }` for custom node controls.
+- `onDecide` offers the supplied choices for a non-faulted operation with nonempty `options`.
+  It receives the operation ID, variant, and optional note.
+- `onResolve` offers choices for a faulted operation. With no choices, **Resolve** sends only the operation ID.
+- `onAbort` shows **Abort** for non-faulted operations and receives the operation ID.
+- `onOpenConversation` shows **Open chat** when the operation has a `conversationId` and receives that ID.
 
-Focus inside any decision note, resolution note, token injection field, custom input, or `contentEditable` editor
-keeps all viewer keyboard shortcuts (including Space) so typing never drives replay.
+Both choice forms trim the note, omit a blank note, and clear the field after submission.
 
-Tests: `test/actions.test.tsx`
-"human decision controls submit variant and optional note from both the Pending tab and NodeInspector",
-"abort, resolve, open chat, and raise start limit callbacks fire only for their matching operations",
+Tests: `../test/actions.test.tsx`
+"human decision controls submit variant and optional note from both the Pending tab and NodeInspector" and
+"abort, resolve, open chat, and raise start limit callbacks fire only for their matching operations".
+
+## 1c Rail and node controls
+
+`onRaiseStartLimit` adds **Raise start limit** above the tabs. The callback has no arguments.
+The host chooses the new ceiling. Use `railActions` for additional controls.
+
+`onInject` adds a text form to a selected place. It rejects blank input and forwards `{ place, value }` with the
+original text. Submitting or switching places clears the draft. The viewer does not parse the text, write tokens,
+or fire a source. For a source-specific control, use `nodeActions` and check `node.source` in the host.
+
+`nodeActions` receives `{ node, frame, pending }` with the selected frame and the node's current operations.
+You can also use it on a standalone `NodeInspector`. Inputs and editable content keep all viewer shortcuts,
+including Space, while the reader types.
+
+Tests: `../test/actions.test.tsx`
 "token injection works only on places, guards empty input, and resets when switching places",
 "railActions and nodeActions render custom host slots, and Pending tab handles empty and withdrawn lists",
 "standalone NodeInspector renders pending operations, actions, and custom nodeActions without Viewer",

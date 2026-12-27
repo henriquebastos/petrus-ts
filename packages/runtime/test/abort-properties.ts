@@ -6,36 +6,39 @@ import fc from "fast-check";
 import type { ColourSet, Marking, Net, Place, Token } from "@petrus/petri-net";
 import { definitionOrder, placeId, tokenKey } from "@petrus/petri-net";
 import type {
-	Batch,
+	CompletedFiring,
 	Execution,
 	ExecutionInput,
 	HandlerResult,
 	HandlerTransition,
-	NetInstance,
-	NetInstanceState,
+	NetInstanceSnapshot,
+	ResultArc,
 	RuntimeOptions,
+	SourceEvent,
 } from "../src/index.ts";
 import { execution } from "../src/index.ts";
-import type { ResultArc } from "../src/index.ts";
-import { operationsInFlight, startedOperations } from "../src/operations.ts";
 import type { Disk, Faults, TestClock } from "./disk.ts";
-import { context, createClock, createDisk, inProcess } from "./disk.ts";
+import { context, createClock, createDisk, deliverOnce, inProcess } from "./disk.ts";
+import {
+	addSlotSource,
+	completedInternalFirings,
+	enqueueJobSource,
+	finished,
+	queue,
+	reservedFirings,
+	slots,
+	work as jobsWork,
+} from "./handler-properties.ts";
+import { completed, completeSaved } from "./native-execution.ts";
 import type { Fault, RuntimeFactory } from "./properties.ts";
 import { everyCommitHeld, faultArbitrary, lastState } from "./properties.ts";
-import { finished, queue, slots, work as jobsWork } from "./handler-properties.ts";
-import { completed, completeSaved } from "./native-execution.ts";
 
 const finishedArc: ResultArc<"j" | "s"> = { place: finished, expression: ({ j }) => [j] };
 const slotBack: ResultArc<"j" | "s"> = { place: slots, expression: ({ s }) => [s] };
-
 const unit: ColourSet = { name: "Unit", contains: (token) => token === null };
 
 export const cancelled: Place = { id: placeId("cancelled"), colourSet: queue.colourSet };
 
-/**
- * The jobs net's work, which holds a slot, with other ends: `done`, or `aborted` when the host aborts it. Either way
- * the slot comes back.
- */
 export const work: HandlerTransition<"j" | "s"> = {
 	...jobsWork,
 	variants: {
@@ -44,14 +47,19 @@ export const work: HandlerTransition<"j" | "s"> = {
 	},
 };
 
-const workNet: Net = { places: [queue, slots, finished, cancelled], transitions: [] };
+const workNet: Net = {
+	places: [queue, slots, finished, cancelled],
+	transitions: [enqueueJobSource, addSlotSource, work],
+};
 
-/** The first batch: the jobs, and `slotCount` slots. */
-export function jobsBatch(jobs: readonly string[], slotCount: number): Batch {
-	return {
-		requestId: "first",
-		tokens: { [queue.id]: jobs, [slots.id]: Array.from({ length: slotCount }, () => "slot") },
-	};
+export function jobsEvents(jobs: readonly string[], slotCount: number): readonly SourceEvent[] {
+	return [
+		...jobs.map((value) => ({ transition: enqueueJobSource.id, result: { variant: "ok", value } })),
+		...Array.from({ length: slotCount }, () => ({
+			transition: addSlotSource.id,
+			result: { variant: "ok", value: "slot" },
+		})),
+	];
 }
 
 export function workOptions(handler: Execution, clock: TestClock): RuntimeOptions {
@@ -66,8 +74,7 @@ export function workOptions(handler: Execution, clock: TestClock): RuntimeOption
 	};
 }
 
-/** A promise that rejects once the signal aborts, with the signal's reason as the cause. */
-export function untilAborted(signal: AbortSignal): Promise<never> {
+function untilAborted(signal: AbortSignal): Promise<never> {
 	return new Promise((_resolve, reject) => {
 		const abort = (): void => {
 			reject(new Error("the work was aborted", { cause: signal.reason }));
@@ -79,10 +86,6 @@ export function untilAborted(signal: AbortSignal): Promise<never> {
 	});
 }
 
-/**
- * A handler of `work` that waits for `pause` or its signal, then ends `done`, after `delays` milliseconds when it
- * names the job. `ran` lists the operations of its runs.
- */
 export function workHandler(
 	pause: () => Promise<void>,
 	delays: ReadonlyMap<string, number> = new Map(),
@@ -94,22 +97,22 @@ export function workHandler(
 		version: 1,
 		initial: () => ({ phase: "run" }),
 		phases: {
-			run: async ({ input }, runtime, context) => {
+			run: async ({ input }, runtime, ctx) => {
 				ran.push(input.id);
 				await Promise.race([pause(), untilAborted(runtime.signal)]);
 				const j = input.binding.j ?? null;
 				const result: HandlerResult = { variant: "done", value: j };
 				const delayMs = typeof j === "string" ? delays.get(j) : undefined;
 				if (delayMs !== undefined) {
-					await runtime.sleepUntil(input.startedAt + delayMs, { phase: "due", result }, context);
+					await runtime.sleepUntil(input.startedAt + delayMs, { phase: "due", result }, ctx);
 				} else {
-					await runtime.commit(() => completed(result), context);
+					await runtime.commit(() => completed(result), ctx);
 				}
 			},
 			due: completeSaved,
 		},
-		abort: async (_task, runtime, context) => {
-			await runtime.commit(() => completed({ variant: "aborted", value: null }), context);
+		abort: async (_task, runtime, ctx) => {
+			await runtime.commit(() => completed({ variant: "aborted", value: null }), ctx);
 		},
 	});
 	return {
@@ -118,29 +121,16 @@ export function workHandler(
 	};
 }
 
-/** The ids of the operations whose result is `aborted`, from the log. */
-export function abortedOperations(final: NetInstanceState): ReadonlySet<string> {
+function abortedOperations(history: readonly NetInstanceSnapshot[]): ReadonlySet<string> {
 	return new Set(
-		final.log.flatMap((entry) =>
-			entry.kind === "ingress" && entry.requestId.startsWith("result:") && aborts(entry.tokens)
-				? [entry.requestId.slice("result:".length)]
-				: [],
-		),
+		completedInternalFirings(history)
+			.filter((firing) => firing.variant === "aborted")
+			.map(({ id }) => id),
 	);
 }
 
-function aborts(tokens: Marking): boolean {
-	return Object.values(tokens)
-		.flat()
-		.some(
-			(token) => typeof token === "object" && token !== null && "variant" in token && token.variant === "aborted",
-		);
-}
-
-/** The abort calls of a run: the operations that the host tried to abort, and those whose abort returned `marked`. */
 type Aborts = { readonly called: Set<string>; readonly marked: Set<string> };
 
-/** The marking as text, each token list sorted, with the ended jobs as `ended` whichever way they ended. */
 function endMarking(marking: Marking): string {
 	const ended: readonly Token[] = [...(marking[finished.id] ?? []), ...(marking[cancelled.id] ?? [])];
 	const rest = Object.entries(marking).filter(([place]) => place !== finished.id && place !== cancelled.id);
@@ -152,40 +142,32 @@ function endMarking(marking: Marking): string {
 	);
 }
 
-/**
- * At every commit the marking is the replay of the log and the net is quiet. At the end every job ended once, both
- * slots are back, nothing is in flight and no task is live. Each operation has one result.
- * Only operations that the host tried to cancel end with an aborted result.
- */
 function abortsHeld(
 	net: Net,
-	history: readonly NetInstanceState[],
+	history: readonly NetInstanceSnapshot[],
 	jobs: readonly string[],
 	aborts: Aborts,
 	liveTasks: number,
 ): boolean {
 	const final = lastState(history);
 	return (
-		everyCommitHeld(net, definitionOrder, history) &&
+		everyCommitHeld(net, history) &&
 		endMarking(final.marking) === endMarking({ [finished.id]: jobs, [slots.id]: ["slot", "slot"] }) &&
-		allEnded(final, liveTasks) &&
-		abortedAsCalled(final, aborts)
+		allEnded(history, final, liveTasks) &&
+		abortedAsCalled(history, aborts)
 	);
 }
 
-/** Nothing is in flight, no task is live, and each started operation has one result. */
-function allEnded(final: NetInstanceState, liveTasks: number): boolean {
-	const results = final.log.filter((entry) => entry.kind === "ingress" && entry.requestId.startsWith("result:"));
+function allEnded(history: readonly NetInstanceSnapshot[], final: NetInstanceSnapshot, liveTasks: number): boolean {
 	return (
-		operationsInFlight(new Set([work.id]), final.log).length === 0 &&
+		Object.keys(final.activeFirings).length === 0 &&
 		liveTasks === 0 &&
-		results.length === startedOperations(new Set([work.id]), final.log).length
+		completedInternalFirings(history).length === reservedFirings(history).length
 	);
 }
 
-/** Only operations that the host tried to cancel have an aborted result. A marked abort can preserve success. */
-function abortedAsCalled(final: NetInstanceState, aborts: Aborts): boolean {
-	const aborted = abortedOperations(final);
+function abortedAsCalled(history: readonly NetInstanceSnapshot[], aborts: Aborts): boolean {
+	const aborted = abortedOperations(history);
 	return [...aborted].every((id) => aborts.called.has(id));
 }
 
@@ -196,6 +178,7 @@ const runArbitrary = fc.record({
 });
 
 type Run = { readonly jobs: string[]; readonly delays: Record<string, number>; readonly aborted: string[] };
+type StoredTask = TaskRecord<JsonValue, JsonValue, JsonValue>;
 
 function objectValue(value: JsonValue | undefined): JsonObject {
 	if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -203,8 +186,6 @@ function objectValue(value: JsonValue | undefined): JsonObject {
 	}
 	return value;
 }
-
-type StoredTask = TaskRecord<JsonValue, JsonValue, JsonValue>;
 
 function nativeResult(worker: StoredTask): JsonObject {
 	const { state } = worker;
@@ -214,32 +195,29 @@ function nativeResult(worker: StoredTask): JsonObject {
 	return objectValue(state.outcome.result);
 }
 
-function nativeResultHeld(worker: StoredTask, state: NetInstanceState): boolean {
-	const input = objectValue(worker.input);
-	const id = input.id;
+function nativeResultHeld(worker: StoredTask, completedById: ReadonlyMap<string, CompletedFiring>): boolean {
+	const id = objectValue(worker.input).id;
 	if (typeof id !== "string") throw new Error("the worker has no operation id");
 	const result = nativeResult(worker);
-	const ingress = state.log.find((entry) => entry.kind === "ingress" && entry.requestId === `result:${id}`);
+	const firing = completedById.get(id);
 	return (
-		ingress?.kind === "ingress" &&
-		Object.values(ingress.tokens)
-			.flat()
-			.some((token) => tokenKey(token) === tokenKey({ binding: input.binding ?? null, ...result }))
+		firing !== undefined &&
+		firing.variant === result.variant &&
+		tokenKey(firing.value) === tokenKey(result.value ?? null)
 	);
 }
 
-async function verifyNativeResults(harness: Harness, instance: NetInstance): Promise<void> {
+async function verifyNativeResults(harness: Harness, history: readonly NetInstanceSnapshot[]): Promise<void> {
 	const conversationId = (await harness.root(context)).id;
 	const records = await harness.commit((tx) => tx.scanTasks({ conversationId }, 100), context);
 	if (records.next !== undefined) throw new Error("the finite workload exceeded one page of tasks");
 	const workers = records.items.filter(({ kind }) => kind.startsWith("abort-test:"));
-	const state = await instance.state(context);
-	if (!workers.every((worker) => nativeResultHeld(worker, state))) {
+	const completedById = new Map(completedInternalFirings(history).map((firing) => [firing.id, firing]));
+	if (!workers.every((worker) => nativeResultHeld(worker, completedById))) {
 		throw new Error("settlement lost or replaced the native worker's result");
 	}
 }
 
-/** Every case cancels after the worker sleeps, before its deadline, and checks the retained native result. */
 export function sleepingAbortProperty(factory: RuntimeFactory): fc.IAsyncProperty<[number]> {
 	return fc.asyncProperty(fc.integer({ min: 1, max: 20 }), async (delay) => {
 		const clock = createClock();
@@ -247,25 +225,22 @@ export function sleepingAbortProperty(factory: RuntimeFactory): fc.IAsyncPropert
 		const runtime = factory(workOptions(worker, clock));
 		const disk = createDisk([runtime.extension], clock);
 		await inProcess(disk, {}, async ({ harness, runReady, settle }) => {
-			const instance = runtime.instance(harness, (await harness.root(context)).id);
-			await instance.enqueue(jobsBatch(["j1"], 1), context);
+			const cid = (await harness.root(context)).id;
+			const instance = runtime.instance(harness, cid);
+			await instance.deliver(jobsEvents(["j1"], 1), context);
 			await runReady();
+			const [firing] = await instance.inFlight(context);
 			const records = await harness.commit((tx) => tx.scanTasks({}, 100), context);
-			if (!records.items.some((task) => task.state.status === "sleeping")) {
+			if (firing === undefined || !records.items.some((task) => task.state.status === "sleeping")) {
 				throw new Error("the worker must sleep before cancellation");
 			}
-			await instance.abort("work/1", context);
+			await instance.abort(firing.id, context);
 			await settle();
-			await verifyNativeResults(harness, instance);
+			await verifyNativeResults(harness, disk.history());
 		});
 	});
 }
 
-/**
- * The host aborts the operations of some jobs at times the scheduler chooses, while work ends in any order, some of
- * it after a delay, and the first process dies before or after any of its commits lands. After a crash a new
- * process enqueues the jobs again and aborts the same jobs' operations that are still in flight. Then `abortsHeld`.
- */
 export function abortFaultProperty(factory: RuntimeFactory): fc.IAsyncProperty<[fc.Scheduler, Run, Fault]> {
 	return fc.asyncProperty(fc.scheduler(), runArbitrary, faultArbitrary(64), async (scheduler, run, fault) => {
 		const clock = createClock();
@@ -278,11 +253,13 @@ export function abortFaultProperty(factory: RuntimeFactory): fc.IAsyncProperty<[
 		const aborts: Aborts = { called: new Set(), marked: new Set() };
 		let liveTasks = Number.NaN;
 		let faults: Faults = { [fault.kind]: fault.commit };
+		const events = jobsEvents(run.jobs, 2);
 		for (let processes = 0; processes < 4; processes += 1) {
-			const body = inProcess(disk, faults, async ({ harness, settle }) => {
-				const instance = runtime.instance(harness, (await harness.root(context)).id);
-				await instance.enqueue(jobsBatch(run.jobs, 2), context);
+			const body = inProcess(disk, faults, async ({ harness, runReady, settle }) => {
+				const instance = await deliverOnce(harness, runtime, "first", events);
+				// Let the scheduler reserve enabled work before attempting aborts.
 				const abortInFlight = async (): Promise<void> => {
+					await runReady();
 					const calls = (await instance.inFlight(context))
 						.filter(
 							({ id, binding: { j } }) =>
@@ -295,18 +272,16 @@ export function abortFaultProperty(factory: RuntimeFactory): fc.IAsyncProperty<[
 								aborts.marked.add(operation.id);
 							}
 						});
-					// After a crash a call can end on the closed Harness; in a run that lives, `Promise.all` still sees it.
 					for (const call of calls) {
 						call.catch(() => undefined);
 					}
 					await settle();
 					await Promise.all(calls);
 				};
-				// The second round aborts the operations that started after the first, as j3 once a slot came back.
 				await abortInFlight();
 				await abortInFlight();
 				await settle();
-				await verifyNativeResults(harness, instance);
+				await verifyNativeResults(harness, disk.history());
 				for (const operation of await instance.inFlight(context)) {
 					if (!aborts.called.has(operation.id)) throw new Error("an unrequested operation lost its result");
 					await instance.resolve(operation.id, { variant: "aborted", value: null }, context);

@@ -1,7 +1,8 @@
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import type { Models } from "@earendil-works/pi-ai";
-import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
+import { openHostStorage } from "@petrus/host";
 import type { Result } from "@petrus/petri-net";
 import { err, ok } from "@petrus/petri-net";
 import type { Clock } from "@petrus/runtime";
@@ -244,24 +245,39 @@ async function openChatHost(
 	options: CommandOptions,
 	view: ServedView | undefined,
 ): Promise<Host> {
-	return openHost({
-		file: given.file,
-		model: given.model,
-		settleMs: given.settleMs,
-		state,
-		storage: await openNodeSqliteStorage(state),
-		models: options.models,
-		retryDelayMs,
-		modelRetryDelayMs: options.modelRetryDelayMs,
-		startLimit,
-		bootId: options.bootId,
-		clock: options.clock,
-		setTimer: options.setTimer,
-		watch: watchDirectory,
-		log: options.log,
-		observe: view?.observe,
-		notes: view === undefined ? undefined : notesOf(view, options),
-	});
+	const opened = await openHostStorage({ sqlitePath: state }, context);
+	try {
+		const host = await openHost({
+			file: given.file,
+			model: given.model,
+			settleMs: given.settleMs,
+			state,
+			storage: opened.storage,
+			revisionStore: opened.revisionStore,
+			models: options.models,
+			retryDelayMs,
+			modelRetryDelayMs: options.modelRetryDelayMs,
+			startLimit,
+			bootId: options.bootId,
+			clock: options.clock,
+			setTimer: options.setTimer,
+			watch: watchDirectory,
+			log: options.log,
+			observe: view?.observe,
+			notes: view === undefined ? undefined : notesOf(view, options),
+		});
+		const ended = host.ended.finally(() => opened.close(context));
+		return {
+			ended,
+			close: async () => {
+				await host.close();
+				await ended;
+			},
+		};
+	} catch (error) {
+		await opened.close(context);
+		throw error;
+	}
 }
 
 /**

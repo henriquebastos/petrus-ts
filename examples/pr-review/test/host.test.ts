@@ -174,7 +174,7 @@ test("a fresh report posts one COMMENT review on its commit, with suggestions in
 	const review = fakeReviewer(() => [lineFinding, outside, design]);
 	const run = await open(new MemoryStorage(), fake.github, review.reviewer, true);
 	try {
-		expect(await observe(run.instance, head(a), context)).toBe(1);
+		expect(await observe(run, head(a), context)).toBe(1);
 		await run.runReady();
 		expect(fake.posted).toHaveLength(1);
 		const [payload] = fake.posted;
@@ -203,9 +203,10 @@ test("a report superseded before classification is withheld, and the next review
 	const run = await open(new MemoryStorage(), fake.github, review.reviewer, true);
 	try {
 		review.holds.set(a, Promise.withResolvers<undefined>());
-		await observe(run.instance, head(a), context);
+		await observe(run, head(a), context);
 		await review.called(1);
-		await observe(run.instance, head(b), context);
+		await observe(run, head(b), context);
+		expect((await run.instance.inFlight(context)).map(({ transition }) => transition)).toContain("Review");
 		review.holds.get(a)?.resolve(undefined);
 		await run.runReady();
 		expect(review.inputs.map(({ sha }) => sha)).toStrictEqual([a, b]);
@@ -215,11 +216,10 @@ test("a report superseded before classification is withheld, and the next review
 		]);
 		expect(fake.posted.map(({ commit_id }) => commit_id)).toStrictEqual([b]);
 		expect(fake.posted[0]?.body).toContain("1 finding first reported at `aaaaaaa`.");
-		const { marking, log } = await run.instance.state(context);
+		const { marking } = await run.instance.state(context);
 		expect(marking[withheld.id]).toMatchObject([{ seq: 1, sha: a }]);
 		expect(marking[published.id]).toMatchObject([{ seq: 2, sha: b }]);
-		const order = log.map((entry) => (entry.kind === "ingress" ? entry.requestId : entry.transition));
-		expect(order.indexOf("head:2")).toBeLessThan(order.indexOf("Review:reviewed"));
+		expect(marking[withheld.id]).toMatchObject([{ supersededBy: 2 }]);
 	} finally {
 		await run.close();
 	}
@@ -231,17 +231,16 @@ test("a head adopted after classification does not withdraw the classified revie
 	const run = await open(new MemoryStorage(), fake.github, review.reviewer, true);
 	try {
 		fake.hold = Promise.withResolvers<undefined>();
-		await observe(run.instance, head(a), context);
+		await observe(run, head(a), context);
 		await fake.creating.promise;
-		await observe(run.instance, head(b), context);
+		expect((await run.instance.inFlight(context)).map(({ transition }) => transition)).toContain("Publish");
+		await observe(run, head(b), context);
 		await review.called(2);
 		fake.hold.resolve(undefined);
 		await run.runReady();
 		expect(fake.posted.map(({ commit_id }) => commit_id)).toStrictEqual([a, b]);
-		const { marking, log } = await run.instance.state(context);
+		const { marking } = await run.instance.state(context);
 		expect(marking[withheld.id]).toBeUndefined();
-		const order = log.map((entry) => (entry.kind === "ingress" ? entry.requestId : entry.transition));
-		expect(order.indexOf("Classify")).toBeLessThan(order.indexOf("head:2"));
 	} finally {
 		await run.close();
 	}
@@ -253,7 +252,7 @@ test("a restart after GitHub stored a review but the response was lost finds the
 	const review = fakeReviewer(() => []);
 	fake.loseNextResponse = true;
 	const first = await open(await storage(), fake.github, review.reviewer, true);
-	await observe(first.instance, head(a), context);
+	await observe(first, head(a), context);
 	await first.runReady();
 	expect(first.lines.at(-1)).toMatch(/Publish\/\d+: Bad Gateway \(HTTP 502\); retrying in 60 s/);
 	await first.close();
@@ -267,7 +266,7 @@ test("a restart after GitHub stored a review but the response was lost finds the
 		expect((await second.instance.state(context)).marking[published.id]).toStrictEqual([
 			{ seq: 1, sha: a, review: { id: 1, url: "review-1" } },
 		]);
-		expect(await observe(second.instance, head(a), context)).toBeUndefined();
+		expect(await observe(second, head(a), context)).toBeUndefined();
 		await second.runReady();
 		expect(review.inputs).toHaveLength(1);
 		expect(await second.instance.inFlight(context)).toStrictEqual([]);
@@ -280,7 +279,7 @@ test("a dry run reads no reviews and writes nothing, and its state directory ref
 	const storage = await stateDirectory();
 	const fake = fakeGitHub();
 	const run = await open(await storage(), fake.github, fakeReviewer(() => [lineFinding]).reviewer, false);
-	await observe(run.instance, head(a), context);
+	await observe(run, head(a), context);
 	await run.runReady();
 	expect(fake.calls).toStrictEqual([]);
 	expect((await run.instance.state(context)).marking[published.id]).toStrictEqual([{ seq: 1, sha: a, review: null }]);
@@ -300,9 +299,9 @@ test("a failed review holds memory and publishes nothing, while new heads are st
 		true,
 	);
 	try {
-		await observe(run.instance, head(a), context);
+		await observe(run, head(a), context);
 		await run.runReady();
-		await observe(run.instance, head(b), context);
+		await observe(run, head(b), context);
 		await run.runReady();
 		const { marking } = await run.instance.state(context);
 		expect(marking[current.id]).toMatchObject([{ seq: 2, sha: b }]);
@@ -318,7 +317,7 @@ test("observations follow the head: a return to an earlier commit is a new obser
 	const run = await open(new MemoryStorage(), fakeGitHub().github, fakeReviewer(() => []).reviewer, false);
 	try {
 		const seen = [];
-		for (const sha of [a, a, b, b, a]) seen.push(await observe(run.instance, head(sha), context));
+		for (const sha of [a, a, b, b, a]) seen.push(await observe(run, head(sha), context));
 		expect(seen).toStrictEqual([1, undefined, 2, undefined, 3]);
 		await run.runReady();
 	} finally {
@@ -342,6 +341,7 @@ test("watch admits heads until the pull request closes, waits out a transient re
 			{
 				github: { ...fake.github, pull: () => pulls.shift()?.() ?? Promise.reject(new Error("polled too often")) },
 				instance: run.instance,
+				harness: run.harness,
 				log: (line) => run.lines.push(line),
 				wait: async () => {
 					if (pulls.length === 3) await review.called(1);
@@ -362,6 +362,20 @@ test("watch admits heads until the pull request closes, waits out a transient re
 			"Reviewed head 2 (bbbbbbb): 0 findings",
 			"Withheld the review of head 1 (aaaaaaa): head 2 came first",
 		]);
+	} finally {
+		await run.close();
+	}
+});
+
+test("concurrent polls of one head commit a single observation", async () => {
+	const run = await open(new MemoryStorage(), fakeGitHub().github, fakeReviewer(() => []).reviewer, false);
+	try {
+		expect(await Promise.all([observe(run, head(a), context), observe(run, head(a), context)])).toStrictEqual([
+			1,
+			undefined,
+		]);
+		expect(await observe(run, head(b), context)).toBe(2);
+		await run.runReady();
 	} finally {
 		await run.close();
 	}

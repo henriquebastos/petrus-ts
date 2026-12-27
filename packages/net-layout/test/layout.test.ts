@@ -285,3 +285,13 @@ test("already placed non-empty inscriptions act as obstacles so nearby arc label
 	const layout = await layoutNet(graph);
 	expect(separated(layout.inscriptionPoints.out1, layout.inscriptionPoints.out2)).toBe(true);
 });
+
+test("lays out handler nodes alongside places and transitions", async () => {
+	const graph: NetGraph = {
+		nodes: [place("inbox"), { id: "h", name: "work", kind: "handler", detail: "j" }, place("done")],
+		arcs: [arc("a1", "inbox", "h"), arc("a2", "h", "done")],
+	};
+	expect(await arcsNotLaidOut(graph)).toStrictEqual([]);
+	const { positions } = await layoutNet(graph);
+	expect(Object.keys(positions).sort()).toStrictEqual(["done", "h", "inbox"]);
+});

@@ -14,7 +14,7 @@ describe("the classical nets as text", () => {
 		expect(read.ok).toBe(true);
 		const places = read.ok ? read.value.net.places.map(({ id, colourSet }) => [id, colourSet.name]) : [];
 		const expected = mutualExclusion.places.map(({ id, colourSet }) => [id, colourSet.name]);
-		expect(places.filter(([id]) => id !== "critical_busy")).toStrictEqual(expected);
+		expect(places).toStrictEqual(expected);
 		expect(read.ok ? read.value.initial : undefined).toStrictEqual(initialMarking(3));
 	});
 
@@ -69,7 +69,7 @@ describe("the classical nets as text", () => {
 			[join(nets, "order.pnet"), stuck],
 		]);
 		expect(netPlayCommand([join(nets, "stuck.play")], (file) => files.get(file)).stdout).toBe(
-			`${join(nets, "stuck.play")}: passed (8 steps played)\n`,
+			`${join(nets, "stuck.play")}: passed (11 steps played)\n`,
 		);
 	});
 

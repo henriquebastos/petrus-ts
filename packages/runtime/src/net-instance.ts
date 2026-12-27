@@ -1,34 +1,112 @@
-import type { BindingElement, Marking } from "@petrus/petri-net";
+import type { TaskId } from "@earendil-works/pi-durable";
+import type {
+	ArcMovement,
+	Binding,
+	BindingElement,
+	HandlerResult,
+	Marking,
+	Token,
+	TransitionId,
+} from "@petrus/petri-net";
+
+/** Non-consuming read or inhibitor arc evidence recorded when a firing starts. */
+export type TestEvidence = {
+	readonly arcId: string;
+	readonly kind: "read" | "inhibitor";
+	readonly place: string;
+	readonly tokens: readonly Token[];
+};
+
+/** One reserved internal firing currently in flight. */
+export type ActiveFiring = {
+	readonly id: string;
+	readonly transition: TransitionId;
+	readonly binding: Binding;
+	readonly startedAt: number;
+	readonly inputs: readonly ArcMovement[];
+	readonly tests: readonly TestEvidence[];
+	readonly coordinatorTaskId: number;
+};
 
 /**
- * One binding element that the runtime committed, and when. The occurrences of one step share `at` and are in
- * firing order, so replaying them one by one with `fire` gives the step's tokens.
+ * One completed firing (either an internal firing that finished or an external source firing that began and completed
+ * in the same commit). Carries full reservation evidence so a completion revision is self-contained on cold seek.
  */
-export type Occurrence = BindingElement & { readonly kind: "occurrence"; readonly at: number };
+export type CompletedFiring = {
+	readonly id: string;
+	readonly transition: TransitionId;
+	readonly binding: Binding;
+	readonly startedAt: number;
+	readonly completedAt: number;
+	readonly inputs: readonly ArcMovement[];
+	readonly tests: readonly TestEvidence[];
+	readonly variant: string;
+	readonly value: Token;
+	readonly outputs: readonly ArcMovement[];
+};
 
-/**
- * Tokens that a host adds from outside, under the host's own id for them. A retry of the same input, or a second
- * delivery of it, must use the same id.
- */
-export type Batch = { readonly requestId: string; readonly tokens: Marking };
+/** Enabled binding elements captured at write time, distinguishing inspection failures from empty enabled sets. */
+export type EnabledSnapshot =
+	| { readonly kind: "ok"; readonly elements: readonly BindingElement[] }
+	| { readonly kind: "error"; readonly message: string };
 
-/** A batch that the runtime applied, and when. */
-export type Ingress = Batch & { readonly kind: "ingress"; readonly at: number };
+/** What kind of commit produced a net instance revision. */
+export type ChangeKind = "init" | "external" | "reserve" | "complete" | "budget";
 
-/** The log records, in commit order, what changed the marking. Replaying it from the first marking gives the marking. */
-export type LogEntry = Occurrence | Ingress;
+/** Self-contained animation change recorded for one net instance revision. */
+export type LastChange = {
+	readonly kind: ChangeKind;
+	readonly at: number;
+	readonly started: readonly string[];
+	readonly completed: readonly CompletedFiring[];
+};
 
-/** The state of one net instance. The marking and the log change in the same commit. */
-export type NetInstanceState = { readonly marking: Marking; readonly log: readonly LogEntry[] };
-
-/** Durable authored-start usage. A refused whole step pauses allocation until the host raises the ceiling. */
+/** Durable start-credit ceiling, cumulative internal starts, and pause state. */
 export type StartBudget = { readonly ceiling: number; readonly used: number; readonly paused: boolean };
 
+/** Complete self-contained snapshot of one net instance revision. */
+export type NetInstanceSnapshot = {
+	readonly net: string;
+	readonly graphVersion: string;
+	readonly initialized: boolean;
+	readonly marking: Marking;
+	readonly enabled: EnabledSnapshot;
+	readonly activeFirings: Readonly<Record<string, ActiveFiring>>;
+	readonly budget: StartBudget;
+	readonly lastChange: LastChange | null;
+};
+
+/** One host-supplied source event in an ordered atomic delivery batch. */
+export type SourceEvent = {
+	readonly transition: TransitionId;
+	readonly binding?: Binding | undefined;
+	readonly result?: HandlerResult | undefined;
+};
+
+/** Result of an atomic host delivery of one or more ordered source events. */
+export type Delivered = {
+	readonly at: number;
+	readonly firings: readonly CompletedFiring[];
+};
+
+/** Result of one-time initial marking setup. */
+export type Initialized =
+	| { readonly kind: "initialized"; readonly at: number; readonly marking: Marking }
+	| { readonly kind: "already-initialized"; readonly marking: Marking };
+
+/** Observable state of the durable scheduling task for one net instance. */
+export type SchedulingStatus =
+	| { readonly status: "idle" }
+	| { readonly status: "paused" }
+	| { readonly status: "scheduled"; readonly taskId: TaskId }
+	| { readonly status: "blocked"; readonly taskId: TaskId; readonly blocked: string }
+	| { readonly status: "faulted"; readonly taskId: TaskId; readonly reason: string };
+
 /**
- * A bug that the runtime finds in a net instance or its net, such as a stored marking that does not fit the net or a
- * net that does not become quiet. A commit with the same input throws it again, so a handler task that meets it ends
- * faulted.
+ * A bug that the runtime finds in a net instance or its net, such as a stored marking that does not fit the net or an
+ * invalid completion. A commit with the same input throws it again, so a task that meets it ends faulted.
  */
 export class BrokenNetInstance extends Error {
+	/** Stable error name used in task fault reports. */
 	override readonly name = "BrokenNetInstance";
 }

@@ -4,7 +4,8 @@
 	"private": true,
 	"type": "module",
 	"exports": {
-		".": "./src/record.ts"
+		".": "./src/record.ts",
+		"./demo-storage": "./src/demo-storage.ts"
 	},
 	"scripts": {
 		"record": "node src/main.ts",
@@ -17,9 +18,10 @@
 		"@earendil-works/pi-ai": "1.11.0",
 		"@earendil-works/pi-durable": "1.11.0",
 		"@earendil-works/pi-schema": "1.11.0",
+		"@petrus/host": "workspace:*",
+		"@petrus/net-view-model": "workspace:*",
 		"@petrus/petri-net": "workspace:*",
 		"@petrus/runtime": "workspace:*",
-		"@petrus/net-view-model": "workspace:*",
 		"@petrus/runtime-replay": "workspace:*"
 	},
 	"bin": {

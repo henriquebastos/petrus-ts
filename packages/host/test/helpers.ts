@@ -205,6 +205,9 @@ place (pending): Item
 place (published): Item
 place (held): Item
 
+handler [arrive]
+  variant ok(x: Item): -x-> (pending)
+
 (pending) -x-> [approve]
 handler [approve]
   variant publish: -x-> (published)
@@ -221,6 +224,9 @@ place (incoming): Item
 place (reviewed): Item
 place (done): Item
 place (rejected): Item
+
+handler [arrive]
+  variant ok(x: Item): -x-> (incoming)
 
 (incoming) -x-> [review]
 handler [review]
@@ -243,6 +249,9 @@ place (ready): Item
 place (done): Item
 
 marking initial (ready) <- "a"
+
+handler [arrive]
+  variant ok(x: Item): -x-> (ready)
 
 (ready) -x-> [finish] -x-> (done)
 

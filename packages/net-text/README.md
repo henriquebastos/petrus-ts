@@ -24,7 +24,7 @@ place (done): Process
 marking initial (waiting) <- "p1", "p2"
 marking initial (mutex) <- "lock"
 final (done) + (mutex)
-invariant "one holder" (mutex) + (busy) = 1
+invariant "one holder" (mutex) + [enter] + (busy) + [leave] = 1
 ```
 
 - `colour C = v | ...` declares a finite colour set of JSON values: strings, numbers, `true`, `false`, `null`,
@@ -38,44 +38,49 @@ invariant "one holder" (mutex) + (busy) = 1
   and `->`. A term is a variable or a JSON value, with an optional count: `2 * x, "a"` is Jensen's multiset
   ``2`x ++ 1`"a"``. A count is from 1 to 10,000. A bare `->` carries one `()`. Numbers are finite, as JSON has
   no infinity.
-- A variable takes the colour set of the places it takes from; all of them must agree. An output arc may give only
-  a variable that an input arc takes.
+- A variable takes the colour set of its input places. They must agree. Output arcs can use input variables.
+  A variant's output arcs can also use its result parameter.
 - A term of an output arc may be a CEL expression in backticks: ``-`n + 1`->``. It computes one token from the
   variables of the transition. A line ``guard [t] `n < 3` `` gives a transition a guard, also in CEL.
 - `marking initial (p) <- terms` adds tokens to the initial marking.
-- `final (a) + (b), (c)` lists final markings: one alternative is met when each of its places holds a token and
-  every other place is empty, as in van der Aalst's proper completion.
-- `invariant "name" (a) + 2 (b) - (c) = N` claims that the weighted token count is `N` in every reachable marking.
+- `final (a) + (b), (c)` lists alternatives. A final state has no active firing. Each place in one alternative
+  holds at least one token, and every other place is empty.
+- `invariant "name" (a) + 2 [t] - (c) = N` claims a constant weighted sum. `(a)` counts tokens, `[t]` active firings.
+- `use alias = "./sub.pnet"` imports a net. `fuse a.p = b.q` merges two places.
 
-- `handler [t]` with `variant name: ...` declares a handler transition, and `use alias = "./sub.pnet"` with
-  `fuse a.p = b.q` composes sub-nets by port fusion (`docs/handlers-and-composition.md`).
+## 2 Sources and results
 
-## 2 Expressions and handlers
+A transition without input arcs is a source. Only the host or a simulation fires it.
+Every other transition reserves its input tokens and later completes, including routes and sinks.
+In the example, `enter` holds the lock after reservation, before `busy` receives a token.
+That is why the invariant counts `[enter]` and `[leave]` as well as the two places.
 
-A guard and a term of an output arc are CEL (`docs/expressions.md`). Declarative handlers and port fusion
-(`use`/`fuse`) are in `docs/handlers-and-composition.md`.
+Direct output arcs mean one result, `done` with value `()`. Use `handler [t]` and `variant` lines for named
+outcomes or typed payloads. See [variants and composition](docs/handlers-and-composition.md) and
+[CEL expressions](docs/expressions.md).
 
 ## 3 The functions
 
 - `parseNet(text)` gives a `NetDocument` and syntax errors; a bad line gives one error and is left out.
-- `lowerNet(document)` builds a `LoweredNet`: the base `net`, the closed `analysisNet`, `handlers`, initial marking,
-  finals, invariants, incidence matrix of `analysisNet` and source spans (`places`, `transitions`, `uses`, `fuses`).
+- `lowerNet(document)` builds a `LoweredNet` with one `net.transitions` list. `handlers` selects the entries with
+  explicit variants. The result also includes the initial marking, finals, invariants, token count changes and source spans.
 - `readNet(text, options?)` parses and lowers; pass `{ file, readFile }` to resolve `use` imports purely.
 - `printNet(document)` writes a document back as text, dropping comments and spacing.
 - `src/reader.ts` (`readLines`, `readTerms`, `readPlace`, `readTransition`, …) shares lexing and PT101–PT104 with
   `packages/net-play`. `printTerms(terms)` prints terms.
-- `whyNotIn(colourSet, token)` explains which record field failed. `formatDiagnostic(file, diagnostic)` prints
+- `lowered.whyNotIn(colourSet, token)` explains which record field failed. `formatDiagnostic(file, diagnostic)` prints
   `file:line:column: severity[code]: message` (using `span.file` when set) and indented details.
 
 A span holds UTF-16 offsets, 1-based line and column, and optional `file` for imported modules. Codes:
 
 - PT101 unclosed string/expression, PT102 unknown character, PT103 unexpected lexeme, PT104 duplicate key/field;
-- PT201 duplicate declaration or `UNIT`, PT202 unknown colour set, PT203 arc between like nodes, PT204 variable with
-  two colour sets, PT205 unbound output variable, PT206 output variable colour mismatch, PT207 token outside colour
-  set, PT208 unknown place/transition, PT209 variable in marking;
+- PT201 duplicate declaration, `UNIT` redefinition or parameter shadowing, PT202 unknown colour set,
+  PT203 arc between like nodes, PT204 variable with two colour sets, PT205 unbound output variable,
+  PT206 output variable colour mismatch, PT207 token outside colour set, PT208 unknown place or transition
+  or source in an invariant, PT209 variable in marking;
 - PT210 invalid/disallowed CEL, PT211 expression failure/wrong token, PT212 >10,000 bindings, PT213 expression on
   input arc or marking, PT214 unsafe invariant weight sum, PT215 record >10,000 values or nesting >32 deep;
-- PT216 invalid `handler`/`variant`, PT217 missing/unreadable/cyclic `use`, PT218 incompatible `fuse` colour sets.
+- PT216 invalid handler, misplaced variant or isolated transition, PT217 import failure or cycle, PT218 incompatible fused colour sets.
 
 ## 4 Invariants
 
@@ -86,15 +91,14 @@ Paths are relative to this package.
 - Any text gives a document or errors, never a throw, and each error's line and column match its offset.
   Test: `test/text.test.ts`
   "any text gives a document or errors, never a throw, and each error's line and column match its offset".
-- A file that lowers is a well formed net: `netProblems` and `markingProblems` find nothing, and each enabled
-  binding element fires. One `ColourSet` object stands for each declaration, because `netProblems` compares colour
-  sets by identity. Test: `test/text.test.ts`
+- A valid plain net passes `netProblems` and `markingProblems`, and each enabled binding fires.
+  Lowering preserves colour set identity. Test: `test/text.test.ts`
   "a valid file lowers to a well formed net of petri-net, with a marking of it, whose enabled elements all fire".
 - A record colour set holds a token exactly when the token has each field once, with a value of the field's set,
   whatever the order of its keys, and the key order changes no binding or firing. Tests: `test/text.test.ts`
   "a record colour set holds a token exactly when it has each field once, with a value of the field's set" and
   "the order of the keys of a record token changes no guard, binding or firing".
-- Each firing changes the token count of each place by the incidence matrix. Test: `test/text.test.ts`
+- A plain firing changes token counts by the `incidence` column. Test: `test/text.test.ts`
   "each firing changes the number of tokens on each place by the incidence of its transition".
 - Lowering checks an expression for each value of a record colour set, the product of the field sets.
   Test: `test/text.test.ts`
@@ -111,7 +115,5 @@ Paths are relative to this package.
 
 ## 5 Limits
 
-- The colour sets are finite: lists of values, and records of them. Jensen's product (tuple), list, union and
-  subset colour sets, and a colour set of all the values of a schema, are not in the format: a proof needs a finite
-  state space. Nor are an expression on an input arc, and read or inhibitor arcs.
-- Variant result values in `handler [t]` carry `UNIT`; typed runtime payloads live outside the finite net tokens.
+- Colour sets are finite enumerations or records. Objects and arrays can nest at most 32 levels deep.
+- Input arcs take literals or bind variables. CEL expressions belong only on guards and output arcs.

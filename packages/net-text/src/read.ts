@@ -4,8 +4,8 @@ import type { Diagnostic, Span } from "./diagnostic.ts";
 import { error, withFile } from "./diagnostic.ts";
 import type { NetDocument, Statement } from "./document.ts";
 import type { DeclaredInvariant, PlaceEntry } from "./fusion.ts";
-import { rewriteHandler, rewriteTransition, unionColour } from "./fusion.ts";
-import type { HandlerSpec } from "./handlers.ts";
+import { rewriteAnyTransition, unionColour } from "./fusion.ts";
+import type { HandlerIncidence } from "./handlers.ts";
 import type { ImportedModules, LoweredModule, LoweredNet } from "./lower.ts";
 import { lowerModule, sortDiagnostics } from "./lower.ts";
 import { parseNet } from "./parse.ts";
@@ -237,15 +237,14 @@ function diagnosticKey({ code, message, span }: Diagnostic): string {
 
 type CombinedAccumulator = {
 	readonly places: Map<string, PlaceEntry>;
-	readonly busyPlaces: Map<string, PlaceEntry>;
 	readonly placeAliases: Map<string, string>;
-	readonly plainTransitions: Transition[];
-	readonly analysisTransitions: Transition[];
-	readonly handlers: HandlerSpec[];
+	readonly transitions: Transition[];
 	readonly initial: Map<PlaceId, readonly Token[]>;
 	readonly invariants: DeclaredInvariant[];
 	readonly incidence: Map<TransitionId, ReadonlyMap<PlaceId, number>>;
+	readonly handlerIncidence: Map<TransitionId, HandlerIncidence>;
 	readonly transitionSpans: Map<TransitionId, Span>;
+	readonly variantSpans: Map<TransitionId, ReadonlyMap<string, Span>>;
 	readonly uses: Map<string, Span>;
 	readonly fuses: Map<PlaceId, Span>;
 	readonly colourValues: Map<ColourSet, readonly Token[]>;
@@ -256,15 +255,14 @@ type CombinedAccumulator = {
 function combineImported(loaded: readonly LoadedUse[]): ImportedModules {
 	const acc: CombinedAccumulator = {
 		places: new Map(),
-		busyPlaces: new Map(),
 		placeAliases: new Map(),
-		plainTransitions: [],
-		analysisTransitions: [],
-		handlers: [],
+		transitions: [],
 		initial: new Map(),
 		invariants: [],
 		incidence: new Map(),
+		handlerIncidence: new Map(),
 		transitionSpans: new Map(),
+		variantSpans: new Map(),
 		uses: new Map(),
 		fuses: new Map(),
 		colourValues: new Map(),
@@ -286,8 +284,8 @@ function addPrefixedModule(acc: CombinedAccumulator, { alias, span, file, module
 	for (const [child, parent] of module.colourParent) {
 		unionColour(acc.colourParent, parent, child);
 	}
-	const { placeMap, busyColours } = prefixPlaces(acc, lowered, prefix, file);
-	prefixTransitions(acc, lowered, { prefix, placeMap, busyColours });
+	const placeMap = prefixPlaces(acc, lowered, prefix, file);
+	prefixTransitions(acc, lowered, prefix, placeMap);
 	prefixMetadata(acc, lowered, prefix, file);
 	prefixNestedSources(acc, lowered, prefix, file);
 }
@@ -298,51 +296,18 @@ function copyMap<K, V>(target: Map<K, V>, source: ReadonlyMap<K, V>): void {
 	}
 }
 
-type PlaceMaps = {
-	readonly placeMap: Map<Place, Place>;
-	readonly busyColours: Map<ColourSet, ColourSet>;
-};
-
-function prefixPlaces(acc: CombinedAccumulator, lowered: LoweredNet, prefix: string, file: string): PlaceMaps {
+function prefixPlaces(acc: CombinedAccumulator, lowered: LoweredNet, prefix: string, file: string): Map<Place, Place> {
 	const placeMap = new Map<Place, Place>();
-	const busyColours = new Map<ColourSet, ColourSet>();
-	const authored = new Set(lowered.net.places);
 	for (const place of lowered.net.places) {
 		const id = placeId(`${prefix}${place.id}`);
 		const prefixed: Place = { id, colourSet: place.colourSet };
 		placeMap.set(place, prefixed);
 		acc.places.set(id, { place: prefixed, span: withFile(placeSpan(lowered, place.id), file) });
 	}
-	for (const place of lowered.analysisNet.places) {
-		if (!authored.has(place)) {
-			addPrefixedBusy(acc, lowered, { place, prefix, file, placeMap, busyColours });
-		}
-	}
 	for (const [fromId, toId] of lowered.placeAliases) {
 		acc.placeAliases.set(`${prefix}${fromId}`, `${prefix}${toId}`);
 	}
-	return { placeMap, busyColours };
-}
-
-type BusyPrefixContext = {
-	readonly place: Place;
-	readonly prefix: string;
-	readonly file: string;
-	readonly placeMap: Map<Place, Place>;
-	readonly busyColours: Map<ColourSet, ColourSet>;
-};
-
-function addPrefixedBusy(
-	acc: CombinedAccumulator,
-	lowered: LoweredNet,
-	{ place, prefix, file, placeMap, busyColours }: BusyPrefixContext,
-): void {
-	const id = placeId(`${prefix}${place.id}`);
-	const colourSet: ColourSet = { name: `${prefix}${place.colourSet.name}`, contains: place.colourSet.contains };
-	const prefixed: Place = { id, colourSet };
-	placeMap.set(place, prefixed);
-	busyColours.set(place.colourSet, colourSet);
-	acc.busyPlaces.set(id, { place: prefixed, span: withFile(placeSpan(lowered, place.id), file) });
+	return placeMap;
 }
 
 function placeSpan(lowered: LoweredNet, id: PlaceId): Span {
@@ -350,28 +315,17 @@ function placeSpan(lowered: LoweredNet, id: PlaceId): Span {
 	return lowered.sources.places.get(id) ?? lowered.sources.net;
 }
 
-type PrefixContext = {
-	readonly prefix: string;
-	readonly placeMap: ReadonlyMap<Place, Place>;
-	readonly busyColours: ReadonlyMap<ColourSet, ColourSet>;
-};
-
-function prefixTransitions(acc: CombinedAccumulator, lowered: LoweredNet, context: PrefixContext): void {
-	const mapPlace = (place: Place): Place => mappedPlace(context.placeMap, place);
-	const mapColour = (colourSet: ColourSet): ColourSet => context.busyColours.get(colourSet) ?? colourSet;
+function prefixTransitions(
+	acc: CombinedAccumulator,
+	lowered: LoweredNet,
+	prefix: string,
+	placeMap: ReadonlyMap<Place, Place>,
+): void {
+	const mapPlace = (place: Place): Place => mappedPlace(placeMap, place);
+	const keepColour = (colourSet: ColourSet): ColourSet => colourSet;
 	for (const transition of lowered.net.transitions) {
-		acc.plainTransitions.push(
-			rewriteTransition(transition, transitionId(`${context.prefix}${transition.id}`), mapPlace, mapColour),
-		);
-	}
-	for (const transition of lowered.analysisNet.transitions) {
-		acc.analysisTransitions.push(
-			rewriteTransition(transition, transitionId(`${context.prefix}${transition.id}`), mapPlace, mapColour),
-		);
-	}
-	for (const handler of lowered.handlers) {
-		acc.handlers.push(
-			rewriteHandler(handler, transitionId(`${context.prefix}${handler.id}`), mapPlace, (colourSet) => colourSet),
+		acc.transitions.push(
+			rewriteAnyTransition(transition, transitionId(`${prefix}${transition.id}`), mapPlace, keepColour),
 		);
 	}
 }
@@ -391,19 +345,37 @@ function prefixMetadata(acc: CombinedAccumulator, lowered: LoweredNet, prefix: s
 			weights: Object.fromEntries(
 				Object.entries(invariant.weights).map(([pid, weight]) => [placeId(`${prefix}${pid}`), weight]),
 			),
+			handlerWeights: Object.fromEntries(
+				Object.entries(invariant.handlerWeights).map(([hid, weight]) => [transitionId(`${prefix}${hid}`), weight]),
+			),
 			constant: invariant.constant,
 			span: withFile(invariant.span, file),
 		});
 	}
 	for (const [tid, column] of lowered.incidence) {
-		const prefixedColumn = new Map([...column].map(([pid, delta]) => [placeId(`${prefix}${pid}`), delta]));
-		acc.incidence.set(transitionId(`${prefix}${tid}`), prefixedColumn);
+		acc.incidence.set(transitionId(`${prefix}${tid}`), prefixColumn(column, prefix));
 	}
+	for (const [hid, spec] of lowered.handlerIncidence) {
+		acc.handlerIncidence.set(transitionId(`${prefix}${hid}`), {
+			inputs: prefixColumn(spec.inputs, prefix),
+			variants: new Map([...spec.variants].map(([variant, column]) => [variant, prefixColumn(column, prefix)])),
+		});
+	}
+}
+
+function prefixColumn(column: ReadonlyMap<PlaceId, number>, prefix: string): ReadonlyMap<PlaceId, number> {
+	return new Map([...column].map(([pid, delta]) => [placeId(`${prefix}${pid}`), delta]));
 }
 
 function prefixNestedSources(acc: CombinedAccumulator, lowered: LoweredNet, prefix: string, file: string): void {
 	for (const [tid, span] of lowered.sources.transitions) {
 		acc.transitionSpans.set(transitionId(`${prefix}${tid}`), withFile(span, file));
+	}
+	for (const [hid, variants] of lowered.sources.variants) {
+		acc.variantSpans.set(
+			transitionId(`${prefix}${hid}`),
+			new Map([...variants].map(([variant, span]) => [variant, withFile(span, file)])),
+		);
 	}
 	for (const [childAlias, span] of lowered.sources.uses) {
 		acc.uses.set(`${prefix}${childAlias}`, withFile(span, file));

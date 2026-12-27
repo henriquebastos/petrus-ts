@@ -1,40 +1,43 @@
-# 1 Native cancellation
+# Cancel an active firing
 
-`NetInstance.abort(operationId, context)` requests cancellation of the operation's coordinator.
-Durable propagates that request through the coordinator's owned execution tree.
-The return value `marked` acknowledges a request. It does not promise a domain result named `aborted`.
-`terminal` means the coordinator already ended.
+`instance.abort(firingId, context)` requests cancellation of one firing, not of the scheduler or the whole step.
+Use an ID from `inFlight(context)`. The runtime checks the active firing and its coordinator before it asks
+Durable to abort the coordinator. An unknown or already settled firing is an error.
 
-## 1a Result precedence
+- `marked` acknowledges a cancellation request. It does not promise a particular result or that the worker has stopped.
+- `terminal` means the coordinator had already ended when Durable handled the request. A firing can remain active
+  after its coordinator ends without publishing a result.
 
-The native execution's abort handler chooses whether to return a declared result. Any declared variant may describe
-cancellation. No special name or null value is required. Petrus does not invent a result or refund inputs.
-If the execution has no result, the binding remains in flight for [operator resolution](broken-instances.md).
+Tests: `test/aborts.test.ts` "rejects abort on unknown firing ID and routes aborted sleeping work to cancelled".
+`test/scheduling.test.ts`
+"reevaluates paused instances when a new arrival fits remaining credit and fences graph version and coordinator identity".
 
-Cancellation before coordinator launch creates no worker. The coordinator ends without a result, retaining the binding.
-Test: `test/coordination.test.ts`
-"pre-launch cancellation creates no worker and requires an explicit result to release its binding".
+## Which result wins
 
-A task can choose success and remain `completing` while its children run. A later cancellation can abort those children
-without replacing the held success. Business code whose success depends on child outcomes must inspect them before
-choosing success. Petrus waits for terminal state before settlement, including during coordinator abort handling.
+Durable propagates cancellation through the coordinator's owned work. A running worker must observe its cancellation
+signal and stop. Durable waits for the invocation and ordinary owned work to end before running the abort handler.
+Keep Harness scheduling enabled for cancellation to finish.
 
-Tests: `test/execution.test.ts` "keeps the native task's abort result";
-`test/aborts.test.ts`
-"cancellation while a worker is $mode holds resources until its child terminates and preserves its chosen result".
-Test: `test/coordination.test.ts`
-"cancellation with owned children survives a crash before or after every cancellation commit"
-checks child termination, one cancellation result, and replay after each injected storage failure.
+- **Before launch:** If cancellation prevents launch, the receipt stays empty. No worker supplies a result.
+- **Running or sleeping:** The worker's abort handler can supply any declared result. For example, a worker can
+  return `{ variant: "aborted", value: null }` to send a job to `cancelled` and return its slot. The variant name
+  and value are choices of that net, not a runtime convention.
+- **Outcome already chosen:** A worker in `completing` has fixed its outcome. Cancelling remaining children
+  does not replace that outcome. If success depends on child results, inspect them before choosing success.
 
-## 1b Host responsibilities
+The coordinator's abort handler uses the same settlement checks as normal completion. It publishes a valid
+terminal worker result even if the coordinator itself ends `aborted`. A saved sleep checkpoint is not a terminal
+result. Without a result, the firing stays active for [operator resolution](broken-instances.md).
+The runtime never invents a cancellation result or refunds the inputs.
 
-Abort an existing operation. An unknown operation is an error.
-The operation need not declare an `aborted` variant: cancellation without a result is valid but leaves inputs held.
-Inspect the terminal task outcome and the committed net result separately.
+Tests: `test/execution.test.ts` "keeps the native task's abort result".
+`test/aborts.test.ts` "sleepingAbortProperty holds for createRuntime",
+"abortFaultProperty holds for createRuntime under crashes and interleavings".
+`../../../test/gates/simulation.test.ts`
+"an abort of a sleeping task finds the runtime that records the delayed result instead".
 
-Native work must observe its cancellation signal. Durable waits for the invocation to stop before its abort handler runs.
-Scheduling must run for cancellation to finish. An acknowledged mark alone does not execute an abort handler.
+## Check external effects
 
-Cancellation does not undo an external effect. A compensating workflow must account for work completed before the
-request arrived and for remote work that outlives a process. The host still owns operation cancellation.
-This integration adds no net-internal cancellation API.
+Cancellation cannot undo an external effect. Check what the service accepted before supplying a result or
+starting compensation. Inspect the worker outcome and the net completion separately. Do not infer either
+from the return value of `abort`.

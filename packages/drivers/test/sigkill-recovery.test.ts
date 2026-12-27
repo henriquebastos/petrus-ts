@@ -2,17 +2,13 @@ import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { copyJson } from "@earendil-works/chord/json";
-import { arr, compile, int, lit, map, obj, opt, str, union, unknown } from "@earendil-works/pi-schema";
-import { readNet } from "@petrus/net-text";
-import type { Marking, Net, PlaceId, Token } from "@petrus/petri-net";
-import { fire, placeId, transitionId } from "@petrus/petri-net";
-import { withHandlers } from "@petrus/runtime";
+import { arr, bool, compile, int, map, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import { defineExtension, MemoryStorage } from "@earendil-works/pi-durable";
+import { placeId } from "@petrus/petri-net";
 import { describe, expect, test } from "vitest";
 import { currentTestScope } from "../../../test/test-scope.ts";
 import { makeTempDir, registerTestChild } from "./disk.ts";
-import { openWorkerHarness, SIGKILL_PNET, SIGKILL_WORKER_PATH } from "./sigkill-worker.ts";
+import { openWorkerHarness, SIGKILL_WORKER_PATH } from "./sigkill-worker.ts";
 
 const settledMetaSchema = obj({
 	settledAt: int({ minimum: 0 }),
@@ -23,24 +19,17 @@ const settledMetaSchema = obj({
 	artifactId: opt(str()),
 });
 
-const logEntrySchema = union([
-	obj({
-		kind: lit("ingress"),
-		requestId: str(),
-		tokens: map(arr(unknown())),
-		at: int({ minimum: 0 }),
-	}),
-	obj({
-		kind: lit("occurrence"),
-		transition: str(),
-		binding: map(unknown()),
-		at: int({ minimum: 0 }),
-	}),
-]);
+const budgetSchema = obj({
+	ceiling: int({ minimum: 0 }),
+	used: int({ minimum: 0 }),
+	paused: bool(),
+});
 
 const workerResultSchema = obj({
 	marking: map(arr(unknown())),
-	log: arr(logEntrySchema),
+	lastChange: unknown(),
+	activeCount: int({ minimum: 0 }),
+	budget: budgetSchema,
 	pendingCount: int({ minimum: 0 }),
 	rawOps: map(unknown()),
 	settledMeta: map(settledMetaSchema),
@@ -57,23 +46,11 @@ type SettledMetaEntry = {
 	readonly artifactId?: string;
 };
 
-type LogEntryRecord =
-	| {
-			readonly kind: "ingress";
-			readonly requestId: string;
-			readonly tokens: Readonly<Record<string, readonly unknown[]>>;
-			readonly at: number;
-	  }
-	| {
-			readonly kind: "occurrence";
-			readonly transition: string;
-			readonly binding: Readonly<Record<string, unknown>>;
-			readonly at: number;
-	  };
-
 type WorkerOutput = {
 	readonly marking: Readonly<Record<string, readonly unknown[]>>;
-	readonly log: readonly LogEntryRecord[];
+	readonly lastChange: unknown;
+	readonly activeCount: number;
+	readonly budget: { readonly ceiling: number; readonly used: number; readonly paused: boolean };
 	readonly pendingCount: number;
 	readonly rawOps: Readonly<Record<string, unknown>>;
 	readonly settledMeta: Readonly<Record<string, SettledMetaEntry>>;
@@ -189,53 +166,13 @@ function readLogLines(path: string): readonly string[] {
 		.filter((line) => line !== "");
 }
 
-function toToken(value: unknown): Token {
-	return copyJson(value);
-}
-
-function mergeIngress(marking: Marking, tokens: Readonly<Record<string, readonly unknown[]>>): Marking {
-	const next: Record<PlaceId, readonly Token[]> = { ...marking };
-	for (const [place, list] of Object.entries(tokens)) {
-		const pid = placeId(place);
-		next[pid] = [...(next[pid] ?? []), ...list.map(toToken)];
-	}
-	return next;
-}
-
-function replayLogToMarking(net: Net, log: readonly LogEntryRecord[]): Marking {
-	let marking: Marking = {};
-	for (const entry of log) {
-		marking = entry.kind === "ingress" ? mergeIngress(marking, entry.tokens) : applyOccurrence(net, marking, entry);
-	}
-	return marking;
-}
-
-function applyOccurrence(
-	net: Net,
-	marking: Marking,
-	entry: Extract<LogEntryRecord, { readonly kind: "occurrence" }>,
-): Marking {
-	const transition = net.transitions.find((item) => item.id === transitionId(entry.transition));
-	if (transition === undefined) {
-		throw new Error(`unknown transition in log: ${entry.transition}`);
-	}
-	const binding: Record<string, Token> = {};
-	for (const [key, value] of Object.entries(entry.binding)) {
-		binding[key] = toToken(value);
-	}
-	const stepped = fire(transition, binding, marking);
-	if (!stepped.ok) {
-		throw new Error(`replay failed on ${entry.transition}: ${stepped.error.kind}`);
-	}
-	return stepped.value;
-}
-
-function assertExpectedRecoveryOutput(output: WorkerOutput, analysisNet: Net): void {
+function assertExpectedRecoveryOutput(output: WorkerOutput): void {
 	expect(output.reports).toStrictEqual([]);
 	expect(output.pendingCount).toBe(0);
+	expect(output.activeCount).toBe(0);
 	expect(output.rawOps).toStrictEqual({});
 	expect(output.marking).toStrictEqual({ [placeId("deployed")]: ["pr-1"] });
-	expect(replayLogToMarking(analysisNet, output.log)).toStrictEqual(output.marking);
+	expect(output.budget.used).toBeGreaterThanOrEqual(3);
 	const metaEntries = Object.entries(output.settledMeta);
 	expect(metaEntries).toHaveLength(2);
 	const reviewMeta = metaEntries.find(([opId]) => opId.startsWith("review/"))?.[1];
@@ -254,17 +191,12 @@ function assertExpectedRecoveryOutput(output: WorkerOutput, analysisNet: Net): v
 }
 
 describe("real SIGKILL crash recovery over SQLite storage", () => {
-	test("recovers across all child-process SIGKILL boundaries with fresh nonces, zero duplicate effects, concrete settledMeta, and independent log replay", async () => {
-		const parsed = readNet(SIGKILL_PNET);
-		if (!parsed.ok) {
-			throw new Error("invalid sigkill pnet");
-		}
-		const replayNet = withHandlers(parsed.value.net, parsed.value.handlers);
+	test("recovers across all child-process SIGKILL boundaries with fresh nonces, zero duplicate effects, and concrete settledMeta", async () => {
 		const dir = makeTempDir("petrus-drivers-sigkill-");
 
 		const baseFiles = scenarioFiles(dir, "base");
 		const baseline = await runWorkerToCompletion("baseline", "sk-base-1", baseFiles);
-		assertExpectedRecoveryOutput(baseline, replayNet);
+		assertExpectedRecoveryOutput(baseline);
 		expect(readLogLines(baseFiles.dispatchLogPath)).toHaveLength(1);
 		expect(readLogLines(baseFiles.shellLogPath)).toHaveLength(1);
 
@@ -319,7 +251,7 @@ describe("real SIGKILL crash recovery over SQLite storage", () => {
 			const recovered = await runWorkerToCompletion(boundary.recoverMode, `sk-${boundary.label}-recover`, files);
 			expect(readLogLines(files.dispatchLogPath)).toHaveLength(1);
 			expect(readLogLines(files.shellLogPath)).toHaveLength(1);
-			assertExpectedRecoveryOutput(recovered, replayNet);
+			assertExpectedRecoveryOutput(recovered);
 			expect(recovered).toStrictEqual(baseline);
 		}
 	}, 30_000);

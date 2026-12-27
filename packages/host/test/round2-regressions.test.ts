@@ -19,12 +19,15 @@ import {
 	defaultAcquireLock,
 	defaultHostPaths,
 	defineIngress,
+	gitCursorKey,
 	gitLocalConfigSchema,
 	hostLockNameForPath,
 	MAX_TIMER_SLICE_MS,
 	PetrusHostContract,
 	runCli,
+	scopedCursorKey,
 	SensorCursorsDoc,
+	sensorIntegrationScope,
 	WorkflowCatalogDoc,
 } from "../src/index.ts";
 import {
@@ -79,6 +82,8 @@ colour Sha = "sha-1" | "sha-2"
 colour Base = "" | "sha-1"
 colour Commit = { seq: Seq, sha: Sha, base: Base }
 place (Commits): Commit
+handler [git_commit]
+  variant ok(c: Commit): -c-> (Commits)
 `;
 
 const webhookPnet = `
@@ -86,6 +91,8 @@ net webhook_flow
 colour Status = "ok"
 colour Event = { status: Status }
 place (Events): Event
+handler [webhook_in]
+  variant ok(e: Event): -e-> (Events)
 `;
 
 const savesPnet = `
@@ -95,6 +102,10 @@ colour Seq = 1 | 2
 colour Save = { file: File, seq: Seq }
 place (SavesA): Save
 place (SavesB): Save
+handler [save_a]
+  variant ok(s: Save): -s-> (SavesA)
+handler [save_b]
+  variant ok(s: Save): -s-> (SavesB)
 `;
 
 function createFauxReplyModels(reply: string): {
@@ -287,7 +298,7 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 					workflowId: "wh-bad",
 					pnetSource: webhookPnet,
 					bindings: {},
-					ingress: [{ id: "bad", kind: "webhook.http", place: "Events", config: {} }],
+					ingress: [{ id: "bad", kind: "webhook.http", source: "webhook_in", config: {} }],
 				}),
 			).rejects.toThrow("invalid config for ingress");
 			expect(await host.listVersions()).toHaveLength(0);
@@ -299,8 +310,8 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 					pnetSource: webhookPnet,
 					bindings: {},
 					ingress: [
-						{ id: "w1", kind: "webhook.http", place: "Events", config: { path: "/dup" } },
-						{ id: "w2", kind: "webhook.http", place: "Events", config: { path: "/dup/" } },
+						{ id: "w1", kind: "webhook.http", source: "webhook_in", config: { path: "/dup" } },
+						{ id: "w2", kind: "webhook.http", source: "webhook_in", config: { path: "/dup/" } },
 					],
 				}),
 			).rejects.toThrow("duplicate webhook.http path");
@@ -310,8 +321,8 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 					pnetSource: webhookPnet,
 					bindings: {},
 					ingress: [
-						{ id: "same-id", kind: "webhook.http", place: "Events", config: { path: "/a" } },
-						{ id: "same-id", kind: "webhook.http", place: "Events", config: { path: "/b" } },
+						{ id: "same-id", kind: "webhook.http", source: "webhook_in", config: { path: "/a" } },
+						{ id: "same-id", kind: "webhook.http", source: "webhook_in", config: { path: "/b" } },
 					],
 				}),
 			).rejects.toThrow("duplicate ingress sensor id");
@@ -321,7 +332,7 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 				workflowId: "wh-ok",
 				pnetSource: webhookPnet,
 				bindings: {},
-				ingress: [{ id: "w1", kind: "webhook.http", place: "Events", config: { path: "/unique-hook" } }],
+				ingress: [{ id: "w1", kind: "webhook.http", source: "webhook_in", config: { path: "/unique-hook" } }],
 			});
 			const first = await host.start({
 				workflowId: "wh-ok",
@@ -450,7 +461,7 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 				{
 					id: "g1",
 					kind: "git.local",
-					place: "Commits",
+					source: "git_commit",
 					config: { repoPath: "/tmp/repo", repoId: "r", pollIntervalMs: 500 },
 				},
 			],
@@ -460,12 +471,13 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 			async () => ((await host1.snapshot(inst.instanceId))?.state.marking[placeId("Commits")]?.length ?? 0) >= 1,
 		);
 
-		// Simulate crash right after emit(commit:r:1, sha-1) succeeded, BEFORE commitCursor cleared `pending`!
+		// Simulate crash right after commit:r:1 was delivered, BEFORE the scoped cursor cleared `pending`!
+		const actualKey = scopedCursorKey(sensorIntegrationScope("git.local", "g1"), gitCursorKey("r", "HEAD", "g1"));
 		await host1.harness.commit(async (tx) => {
 			const doc = await tx.doc(SensorCursorsDoc, inst.instanceId);
-			doc.cursors["git.local:r:HEAD"] = {
+			doc.cursors[actualKey] = {
 				lastSha: "",
-				seq: 1,
+				seq: 0,
 				pending: { seq: 1, sha: "sha-1", base: "" },
 			};
 		}, ctx);
@@ -494,6 +506,8 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 				{ seq: 1, sha: "sha-1", base: "" },
 				{ seq: 2, sha: "sha-2", base: "sha-1" },
 			]);
+			const recoveredCursors = await host2.harness.snapshot(SensorCursorsDoc, inst.instanceId, ctx);
+			expect(recoveredCursors?.cursors[actualKey]).toStrictEqual({ lastSha: "sha-2", seq: 2 });
 		} finally {
 			await host2.close(ctx);
 		}
@@ -506,9 +520,17 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 			ctx,
 		);
 		try {
-			// Paused instance (startLimit: 0) cannot be archived until resumed/settled.
-			await host.deploy({ workflowId: "paused-wf", pnetSource: pureOrderPnet, bindings: {}, startLimit: 0 });
-			const paused = await host.start({ workflowId: "paused-wf", initialTokens: { [placeId("ready")]: ["a"] } });
+			// Paused instance (startLimit: 0 on a handler net) cannot be archived until resumed/settled.
+			await host.deploy({
+				workflowId: "paused-wf",
+				pnetSource: humanGatePnet,
+				bindings: { approve: { driver: "human", config: { prompt: "Approve {{x}}" } } },
+				startLimit: 0,
+			});
+			const paused = await host.start({
+				workflowId: "paused-wf",
+				initialTokens: { [placeId("pending")]: ["ord-1"] },
+			});
 			await host.waitUntilQuiescent(ctx);
 			await expect(host.archive(paused.instanceId)).rejects.toThrow("cannot archive paused instance");
 
@@ -521,10 +543,10 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 			const idle = await host.start({ workflowId: "race-gate" });
 			const [archRes, enqRes] = await Promise.allSettled([
 				host.archive(idle.instanceId),
-				host.enqueue({
+				host.deliver({
 					instanceId: idle.instanceId,
-					requestId: "race-req",
-					tokens: { [placeId("pending")]: ["ord-1"] },
+					deliveryKey: "race-req",
+					events: [{ transition: transitionId("arrive"), result: { variant: "ok", value: "ord-1" } }],
 				}),
 			]);
 			expect(archRes.status === "fulfilled" && enqRes.status === "fulfilled").toBe(false);
@@ -649,7 +671,12 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 			start: (_cfg, emit) => {
 				void emit({
 					requestId: "eager-1",
-					tokens: { [placeId("Commits")]: [{ seq: 1, sha: "sha-1", base: "" }] },
+					events: [
+						{
+							transition: transitionId("git_commit"),
+							result: { variant: "ok", value: { seq: 1, sha: "sha-1", base: "" } },
+						},
+					],
 				}).then(
 					() => {
 						admittedCount += 1;
@@ -683,8 +710,8 @@ describe("Stage 3 Round 2 review regressions (#162)", () => {
 				pnetSource: commitsPnet,
 				bindings: {},
 				ingress: [
-					{ id: "e1", kind: "test.eager", place: "Commits", config: { repoPath: "/tmp/e" } },
-					{ id: "f2", kind: "test.fail", place: "Commits", config: { repoPath: "/tmp/f" } },
+					{ id: "e1", kind: "test.eager", source: "git_commit", config: { repoPath: "/tmp/e" } },
+					{ id: "f2", kind: "test.fail", source: "git_commit", config: { repoPath: "/tmp/f" } },
 				],
 			});
 			await expect(host1.start({ workflowId: "gated-wf" })).rejects.toThrow("second sensor failed");
@@ -790,13 +817,13 @@ async function assertMultiRefGitLocalSensors(clock: ReturnType<typeof createTest
 				{
 					id: "g-main",
 					kind: "git.local",
-					place: "Commits",
+					source: "git_commit",
 					config: { repoPath: "/tmp/r", repoId: "r", ref: "main" },
 				},
 				{
 					id: "g-dev",
 					kind: "git.local",
-					place: "Commits",
+					source: "git_commit",
 					config: { repoPath: "/tmp/r", repoId: "r", ref: "dev" },
 				},
 			],
@@ -851,8 +878,8 @@ async function assertBootSensorFailureStopsEarlierSensors(
 		pnetSource: commitsPnet,
 		bindings: {},
 		ingress: [
-			{ id: "s1", kind: "test.ok", place: "Commits", config: { repoPath: "/tmp/a" } },
-			{ id: "s2", kind: "test.flaky", place: "Commits", config: { repoPath: "/tmp/b" } },
+			{ id: "s1", kind: "test.ok", source: "git_commit", config: { repoPath: "/tmp/a" } },
+			{ id: "s2", kind: "test.flaky", source: "git_commit", config: { repoPath: "/tmp/b" } },
 		],
 	});
 	await h1.start({ workflowId: "wf-1" });
@@ -892,8 +919,8 @@ async function assertDistinctFsWatchSensorRequestIds(clock: ReturnType<typeof cr
 			pnetSource: savesPnet,
 			bindings: {},
 			ingress: [
-				{ id: "s1", kind: "fs.watch", place: "SavesA", config: { directory: "/tmp/dir-a", settleMs: 10 } },
-				{ id: "s2", kind: "fs.watch", place: "SavesB", config: { directory: "/tmp/dir-b", settleMs: 10 } },
+				{ id: "s1", kind: "fs.watch", source: "save_a", config: { directory: "/tmp/dir-a", settleMs: 10 } },
+				{ id: "s2", kind: "fs.watch", source: "save_b", config: { directory: "/tmp/dir-b", settleMs: 10 } },
 			],
 		});
 		const inst = await host.start({ workflowId: "dual-fs" });

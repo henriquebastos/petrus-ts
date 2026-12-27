@@ -114,6 +114,7 @@ function TabBody(input: BodyInput): ReactElement {
 			return (
 				<div className="panel-canvas">
 					<LiveCanvas
+						api={input.api}
 						instanceId={input.selected}
 						openEvents={input.openEvents}
 						snapshot={input.snapshot}

@@ -4,6 +4,7 @@ import type { Binding, Marking, Net, Token } from "@petrus/petri-net";
 import {
 	enabledElements,
 	fire,
+	isHandlerTransition,
 	markingProblems,
 	netProblems,
 	placeId,
@@ -43,7 +44,8 @@ function lowered(source: string): LoweredNet {
 /** Fires the binding element of the transition named `name`; a failure fails the test. */
 function fireNamed(net: Net, name: string, binding: Binding, marking: Marking): Marking {
 	const transition = net.transitions.find(({ id }) => id === transitionId(name));
-	const fired = transition === undefined ? undefined : fire(transition, binding, marking);
+	const fired =
+		transition === undefined || isHandlerTransition(transition) ? undefined : fire(transition, binding, marking);
 	if (fired?.ok !== true) {
 		throw new Error(`${name} does not fire`);
 	}
@@ -70,7 +72,13 @@ describe("examples", () => {
 		expect(initial).toStrictEqual({ waiting: ["p1", "p2"], mutex: ["lock"] });
 		expect(finals).toStrictEqual([["finished"]]);
 		expect(invariants).toStrictEqual([
-			{ name: "one holder", weights: { mutex: 1, busy: 1 }, constant: 1, span: invariants[0]?.span },
+			{
+				name: "one holder",
+				weights: { mutex: 1, busy: 1 },
+				handlerWeights: {},
+				constant: 1,
+				span: invariants[0]?.span,
+			},
 		]);
 	});
 
@@ -326,9 +334,10 @@ describe("examples", () => {
 		expect(
 			net.transitions.map(({ inputs }) => inputs.map((arc) => arc.variables ?? arc.expression({}))),
 		).toStrictEqual([[["x"]], [["a"]], [[null]]]);
-		expect(() => net.transitions[0]?.outputs[0]?.expression({})).toThrow(
-			"variable x has no value, though lowering checked that an input arc binds it",
-		);
+		const first = net.transitions[0];
+		expect(() =>
+			first === undefined || isHandlerTransition(first) ? undefined : first.outputs[0]?.expression({}),
+		).toThrow("variable x has no value, though lowering checked that an input arc binds it");
 	});
 
 	test("returns only the syntax errors when a line does not parse, so the rest gives no false errors", () => {
@@ -467,11 +476,12 @@ const statementArbitrary: fc.Arbitrary<Statement> = fc.oneof(
 		name: textArbitrary,
 		sum: fc.array(
 			fc.record({
+				kind: fc.constantFrom("place" as const, "handler" as const),
 				weight: fc.oneof(
 					fc.integer({ min: -5, max: 5 }),
 					fc.constantFrom(Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER),
 				),
-				place: nameArbitrary,
+				name: nameArbitrary,
 			}),
 			{
 				minLength: 1,
@@ -485,6 +495,7 @@ const statementArbitrary: fc.Arbitrary<Statement> = fc.oneof(
 	fc.record({
 		kind: fc.constant("variant"),
 		name: nameArbitrary,
+		param: fc.option(fc.record({ name: nameArbitrary, colour: nameArbitrary }), { nil: undefined }),
 		outputs: fc.array(
 			fc.record({
 				arc: fc.record({ inscription: fc.oneof(fc.constant([]), termsArbitrary), span: fc.constant(nowhere) }),
@@ -894,11 +905,11 @@ describe("properties", () => {
 			const result = readNet(
 				`colour N = 0 | 1 | 2 | 3\nplace (p): N\n(p) -n-> [t] -\`${output}\`-> (p)\nguard [t] \`${guard}\`\n`,
 			);
-			const [t] = result.ok ? result.value.net.transitions : [];
-			const fired = [0, 1, 2, 3].filter((n) => t?.guard({ n }) === true);
-			for (const n of fired) {
-				expect([0, 1, 2, 3]).toContain(t?.outputs[0]?.expression({ n })[0]);
-			}
+			const [first] = result.ok ? result.value.net.transitions : [];
+			if (first === undefined || isHandlerTransition(first)) return;
+			const [arc] = first.outputs;
+			const values = [0, 1, 2, 3].filter((n) => first.guard({ n })).map((n) => arc?.expression({ n })[0]);
+			expect(values.every((value) => [0, 1, 2, 3].includes(Number(value)))).toBe(true);
 		},
 	);
 
@@ -957,7 +968,9 @@ describe("properties", () => {
 			expect(markingProblems(net, initial)).toStrictEqual([]);
 			for (const { transition, binding } of enabledElements(net, initial)) {
 				const found = net.transitions.find(({ id }) => id === transition);
-				expect(found === undefined ? false : fire(found, binding, initial).ok).toBe(true);
+				expect(found === undefined || isHandlerTransition(found) ? false : fire(found, binding, initial).ok).toBe(
+					true,
+				);
 			}
 		},
 	);
@@ -982,7 +995,7 @@ describe("properties", () => {
 		const enabled = enabledElements(net, marking);
 		const element = enabled[pick % Math.max(enabled.length, 1)];
 		const transition = net.transitions.find(({ id }) => id === element?.transition);
-		if (transition === undefined || element === undefined) {
+		if (transition === undefined || isHandlerTransition(transition) || element === undefined) {
 			return undefined;
 		}
 		const fired = fire(transition, element.binding, marking);

@@ -1,7 +1,7 @@
 import type { LiveMessage, ViewNote } from "@petrus/net-view-model";
 import { describe, expect, test } from "vitest";
 import { createLiveFeed } from "../src/live-feed.ts";
-import { framesOf, snapshotOf, viewOf } from "./live-messages.ts";
+import { framesOf, recordingOf, snapshotOf, viewOf } from "./live-messages.ts";
 
 /** A note as an earlier run of the host stored it. */
 function storedNote(text: string, position: number, at: number): ViewNote {
@@ -128,4 +128,20 @@ describe("createLiveFeed", () => {
 		feed.note("closed");
 		expect(got).toHaveLength(1);
 	});
+});
+
+test("a sliding window keeps notes anchored to different revisions at the same position", () => {
+	const feed = createLiveFeed({ now: () => 0 });
+	const notes: ViewNote[] = [];
+	feed.restoreNotes([], (note) => notes.push(note));
+	for (const seq of [2006, 2018]) {
+		const recording = recordingOf(1);
+		const frames = recording.frames.map((frame) => ({ ...frame, seq: frame.kind === "initial" ? seq - 4 : seq }));
+		feed.emit({ type: "recording", instance: "state", recording: { ...recording, frames } });
+		feed.note("saved");
+	}
+	expect(notes).toMatchObject([
+		{ position: 2, revisionSeq: 2006 },
+		{ position: 2, revisionSeq: 2018 },
+	]);
 });

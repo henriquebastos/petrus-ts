@@ -1,3 +1,4 @@
+import { createDriverTestRuntime } from "./disk.ts";
 import type { TaskId } from "@earendil-works/pi-durable";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { bool, compile, nullable, num, obj, str } from "@earendil-works/pi-schema";
@@ -6,7 +7,6 @@ import { readNet } from "@petrus/net-text";
 import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
 import type { ColourSet, Net, Place } from "@petrus/petri-net";
 import type { Execution, HandlerTransition } from "@petrus/runtime";
-import { createRuntime } from "@petrus/runtime";
 import { describe, expect, test } from "vitest";
 import type { ArtifactId, ArtifactStore, ShellCommand, ShellOutputValue, ShellRunner } from "../src/index.ts";
 import {
@@ -115,7 +115,7 @@ describe("shell driver and ArtifactStore", () => {
 			createDefaultDriverRegistry(),
 			{ clock, shellRunner: runner },
 		);
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "shell-basic",
 			nonce: "s1",
 			net: bound.net,
@@ -181,7 +181,7 @@ describe("shell driver and ArtifactStore", () => {
 		const net: Net = { places: [inputPlace, outPlace], transitions: [] };
 		const { disk, runtime } = createRuntimeDisk(
 			(nonce) =>
-				createRuntime({
+				createDriverTestRuntime({
 					name: "shell-big",
 					nonce,
 					net,
@@ -290,7 +290,7 @@ describe("shell driver and ArtifactStore", () => {
 			{ namespace: "s-err", clock, shellRunner: failRunner },
 		);
 		const net: Net = { places: [inputPlace, badInputPlace, outPlace], transitions: [] };
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "shell-errors",
 			nonce: "s4",
 			net,
@@ -387,7 +387,7 @@ describe("shell driver and ArtifactStore", () => {
 				},
 			},
 		);
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "shell-json-cap",
 			nonce: "s-cap",
 			net: { places: [inputPlace, okPlace, failPlace], transitions: [] },
@@ -454,7 +454,7 @@ describe("shell driver and ArtifactStore", () => {
 				return id;
 			},
 		};
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "shell-incompat-fail",
 			nonce: "sif-1",
 			net: { places: [inPlace, outPlace], transitions: [] },
@@ -549,7 +549,7 @@ describe("shell driver and ArtifactStore", () => {
 			createDefaultDriverRegistry(),
 			{ clock, shellRunner: runner },
 		);
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "shell-allowlist-startup",
 			nonce: "sas-1",
 			net: bound.net,
@@ -627,7 +627,7 @@ describe("shell driver and ArtifactStore", () => {
 			createDefaultDriverRegistry(),
 			{ clock, shellRunner: runner },
 		);
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "shell-json-timeout",
 			nonce: "s3",
 			net: bound.net,
@@ -745,7 +745,7 @@ async function verifyStandaloneArtifactStore(
 }
 
 async function verifyShellAbort(
-	instance: ReturnType<ReturnType<typeof createRuntime>["instance"]>,
+	instance: ReturnType<ReturnType<typeof createDriverTestRuntime>["instance"]>,
 	runReady: () => Promise<void>,
 ): Promise<void> {
 	await instance.enqueue({ requestId: "j3", tokens: { [placeId("queued")]: ["fail-job"] } }, context);
@@ -777,7 +777,7 @@ async function verifyUnresponsiveShellRunnerDeadline(lowered: LoweredNet): Promi
 		createDefaultDriverRegistry(),
 		{ clock, shellRunner: unresponsiveRunner },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-unresponsive",
 		nonce: "su-1",
 		net: bound.net,
@@ -844,7 +844,7 @@ async function verifyDelayedTimerShellStillTimesOut(lowered: LoweredNet): Promis
 		createDefaultDriverRegistry(),
 		{ clock: skewedClock, shellRunner: lateSuccessRunner },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-late-timer",
 		nonce: "slt-1",
 		net: bound.net,
@@ -881,7 +881,7 @@ describe("delay driver", () => {
 		);
 		const { disk, runtime } = createRuntimeDisk(
 			(nonce) =>
-				createRuntime({
+				createDriverTestRuntime({
 					name: "delay-basic",
 					nonce,
 					net: bound.net,
@@ -973,7 +973,7 @@ handler [sole]
 			createDefaultDriverRegistry(),
 			{ clock },
 		);
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "delay-abort",
 			nonce: "d2",
 			net: bound.net,
@@ -1007,7 +1007,7 @@ async function verifyDelayPersistsVariantAndAbortAcrossReopen(lowered: LoweredNe
 		createDefaultDriverRegistry(),
 		{ clock },
 	);
-	const rt1 = createRuntime({
+	const rt1 = createDriverTestRuntime({
 		name: "delay-reopen-snap",
 		nonce: "drs-1",
 		net: bound1.net,
@@ -1038,7 +1038,7 @@ async function verifyDelayPersistsVariantAndAbortAcrossReopen(lowered: LoweredNe
 		createDefaultDriverRegistry(),
 		{ clock },
 	);
-	const rt2 = createRuntime({
+	const rt2 = createDriverTestRuntime({
 		name: "delay-reopen-snap",
 		nonce: "drs-2",
 		net: bound2.net,
@@ -1088,7 +1088,7 @@ async function verifyShellSkipsRunnerWhenDeadlineAlreadyElapsed(lowered: Lowered
 			},
 		},
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-elapsed-before-run",
 		nonce: "sebr-1",
 		net: bound.net,
@@ -1137,7 +1137,7 @@ async function verifyShellSkipsRunnerWhenDeadlineAlreadyElapsed(lowered: Lowered
 			},
 		},
 	);
-	const runtime2 = createRuntime({
+	const runtime2 = createDriverTestRuntime({
 		name: "shell-elapsed-during-timer",
 		nonce: "sedt-1",
 		net: bound2.net,
@@ -1238,7 +1238,7 @@ async function verifyShellTimerDriftAndCooperativeTimeoutOutput(lowered: Lowered
 			},
 		},
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-drift-coop",
 		nonce: "sdc-1",
 		net: bound.net,
@@ -1316,7 +1316,7 @@ async function verifyFailClosedEnvAllowlistDefault(lowered: LoweredNet): Promise
 			},
 		},
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-failclosed-env",
 		nonce: "sfe-1",
 		net: bound.net,
@@ -1392,7 +1392,7 @@ async function verifySixteenTurnCleanupAndAbandonedOutputMetadata(lowered: Lower
 			},
 		},
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-grace-16",
 		nonce: "sg-16",
 		net: bound.net,
@@ -1473,7 +1473,7 @@ async function verifySyncAbortCountsAgainstGraceAndForegroundTimer(lowered: Lowe
 			},
 		},
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-sync-grace",
 		nonce: "ssg-1",
 		net: bound.net,
@@ -1523,7 +1523,7 @@ async function verifySyncAbortCountsAgainstGraceAndForegroundTimer(lowered: Lowe
 			shellRunner: { run: () => new Promise(() => undefined) },
 		},
 	);
-	const rtReal = createRuntime({
+	const rtReal = createDriverTestRuntime({
 		name: "shell-real-grace",
 		nonce: "srg-1",
 		net: boundReal.net,
@@ -1659,7 +1659,7 @@ async function verifyDriftAllowsCommandBeforeDeadline(
 			},
 		},
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-drift-succeeds-before-deadline",
 		nonce: "sdsbd-1",
 		net: bound.net,
@@ -1737,7 +1737,7 @@ async function verifyDriftNeverOvershootsAndPreservesSyncOutput(
 			},
 		},
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: `shell-drift-${tag}`,
 		nonce: `sd-${tag}-1`,
 		net: bound.net,
@@ -1806,7 +1806,7 @@ async function verifySyncClockJumpAcrossGracePreservesCooperativeOutput(lowered:
 			},
 		},
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-sync-jump",
 		nonce: "ssj-1",
 		net: bound.net,
@@ -1861,7 +1861,7 @@ async function countShellTimerRegistrations(lowered: LoweredNet, driftsMs: reado
 			shellRunner: { run: () => Promise.resolve({ exitCode: 0, stdout: "ok", stderr: "" }) },
 		},
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: `shell-rearm-${String(driftsMs.length)}`,
 		nonce: `sr-${String(driftsMs.length)}`,
 		net: bound.net,
@@ -1914,7 +1914,7 @@ async function verifyRealClockBoundedTimerRegistrations(lowered: LoweredNet): Pr
 			},
 		},
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-sub-ms-clock",
 		nonce: "ssmc-1",
 		net: bound.net,
@@ -1994,7 +1994,7 @@ async function verifyThrowingPredicateFailsTaskInsteadOfFailVariant(): Promise<v
 			return id;
 		},
 	};
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-pred-bug-rt",
 		nonce: "spb-1",
 		net: { places: [inPlace, okPlace, failPlace], transitions: [] },
@@ -2066,7 +2066,7 @@ async function verifyShellCapExhaustionCancelsBeforeDeadline(lowered: LoweredNet
 			},
 		},
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-cap-32",
 		nonce: "sc32-1",
 		net: bound.net,
@@ -2129,7 +2129,7 @@ async function verifyShellCompensatedTimerRejectsSurprise100msSpike(lowered: Low
 			},
 		},
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-spike-33",
 		nonce: "ss33-1",
 		net: bound.net,
@@ -2201,7 +2201,7 @@ async function verifyDeepNestedJsonStdoutAndGetterResult(): Promise<void> {
 			},
 		},
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-deep-and-getter",
 		nonce: "sdg-1",
 		net: bound.net,
@@ -2290,7 +2290,7 @@ async function verifyThirtyDayShellTimeoutSurvives32BitTimerClamping(): Promise<
 			},
 		},
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-30d",
 		nonce: "s30d-1",
 		net: bound.net,
@@ -2402,12 +2402,12 @@ async function assertRedactedOutputs(
 	harness: Awaited<ReturnType<ReturnType<typeof createDisk>["open"]>>["harness"],
 	convId: Parameters<typeof getArtifact>[1],
 	capturedOps: readonly string[],
-	state: { readonly marking: Readonly<Record<string, readonly unknown[]>>; readonly log: unknown },
+	state: { readonly marking: Readonly<Record<string, readonly unknown[]>>; readonly lastChange: unknown },
 	secrets: readonly string[],
 ): Promise<void> {
 	assertSecOutTokens(state.marking[placeId("sec_out")]);
 	const serializedMarking = JSON.stringify(state.marking);
-	const serializedLog = JSON.stringify(state.log);
+	const serializedLog = JSON.stringify(state.lastChange);
 	const artifacts: string[] = [];
 	for (const opId of capturedOps) {
 		const artifact = await getArtifact(harness, convId, artifactId(`shell:${opId}:output`), context);
@@ -2477,7 +2477,7 @@ async function verifyShellRedactsSecretsFromOutputAndArtifacts(): Promise<void> 
 		{ command: "echo", args: ["{{x}}"], parseJsonStdout: true, ...envConfig },
 		{ namespace: "sec-json", clock, shellRunner: runner },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-redact",
 		nonce: "sred-1",
 		net: { places: [inPlace, outPlace], transitions: [] },
@@ -2587,7 +2587,7 @@ async function verifyDepth64EscapedSecretAndCollidingKeyRedaction(): Promise<voi
 		},
 		{ namespace: "sec-deep", clock, shellRunner: buildDepthAndCollisionRunner(capturedOps) },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-deep-redact",
 		nonce: "sdr-1",
 		net: { places: [inPlace, okPlace, failPlace], transitions: [] },
@@ -2616,7 +2616,7 @@ async function verifyDepth64EscapedSecretAndCollidingKeyRedaction(): Promise<voi
 				(await getArtifact(harness, convId, artifactId(`shell:${opId}:output`), context))?.content ?? "",
 		),
 	);
-	const persisted = [JSON.stringify(state.marking), JSON.stringify(state.log), ...artifacts].join("\n");
+	const persisted = [JSON.stringify(state.marking), JSON.stringify(state.lastChange), ...artifacts].join("\n");
 	for (const leak of ["sample/item", "sample\\/item", '"one"', '"two"']) {
 		expect(persisted).not.toContain(leak);
 	}
@@ -2666,7 +2666,7 @@ async function verifyOversizedDepth65AndProtocolKeyRedaction(): Promise<void> {
 		},
 		{ namespace: "sec-proto", clock, shellRunner: runner },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-proto-redact",
 		nonce: "spr-1",
 		net: { places: [inPlace, okPlace, failPlace], transitions: [] },
@@ -2692,7 +2692,7 @@ async function verifyOversizedDepth65AndProtocolKeyRedaction(): Promise<void> {
 				(await getArtifact(harness, convId, artifactId(`shell:${opId}:output`), context))?.content ?? "",
 		),
 	);
-	const persisted = [JSON.stringify(state.marking), JSON.stringify(state.log), ...artifacts].join("\n");
+	const persisted = [JSON.stringify(state.marking), JSON.stringify(state.lastChange), ...artifacts].join("\n");
 	for (const leak of ["sample/item", "sample\\/item", '"val"']) {
 		expect(persisted).not.toContain(leak);
 	}
@@ -2742,7 +2742,7 @@ async function runShellAbortGraceCase(
 		createDefaultDriverRegistry(),
 		{ clock, shellRunner: runner },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name,
 		nonce: `${name}-1`,
 		net: bound.net,
@@ -2819,7 +2819,7 @@ async function verifyShellPersistedErrorsRedactSecrets(): Promise<void> {
 		},
 		{ namespace: "sec-err", clock, shellRunner: runner },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "shell-err-redact",
 		nonce: "ser-1",
 		net: { places: [inPlace, outPlace], transitions: [] },

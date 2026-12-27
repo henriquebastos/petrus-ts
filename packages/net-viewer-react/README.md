@@ -1,69 +1,90 @@
-# 1 React display components
+# 1 React viewer
 
-`NetCanvas`, `NodeInspector`, and `Viewer` consume the display types from `../net-view-model/src/index.ts`.
-The canvas needs topology, layout, a frame, and selection callbacks. The node inspector needs the selected node and frame.
-`Viewer` composes them into one page: a header with a source chip, the canvas at the left, a rail at the right,
-then a tape of ticks, a transport row, and a status line. Its optional toolbar slot lets the host add controls.
-The page calls the marking after one entry of the runtime's log a frame, never a step or an event:
-the rail reads `Frame n / last`, a card or a log line `f3`, a tick "Go to frame 3".
-Test: `test/viewer.test.tsx` "the page calls an entry of the runtime's log a frame, never a step or an event".
+`Viewer` displays a [recording](../net-view-model/README.md) or follows a running net. It shows one authored
+graph throughout the run. A frame represents one net revision, not one firing or a fixed duration.
+A single frame can show several source events or several reservations.
 
-The host supplies layout. This package has no ELK, runtime replay, or Durable dependency.
-The host also supplies `timer`, the interval that play uses, so the package never reads a clock.
-Every host passes `clock`, which writes the `at` of a frame or a note in the history cards, the LOG and the frame
-inspector. With `undefined` a time is a logical tick, `t<at>`. A host whose clock counts milliseconds passes one
-that gives a time of day, as `../../examples/markdown-chat/viewer/main.tsx` does, and keeps it the same function
-between renders.
-Test: `test/viewer.test.tsx`
-"the history cards, the LOG and the frame inspector write a time as a logical tick, or as the host's clock says".
-Mount a new viewer with a different React key when the instance, the recording, or the topology changes.
-A new `layout` of the same topology needs no new mount: the nodes move to its positions.
-Test: `test/viewer.test.tsx` "a new layout under the same key moves the nodes to its positions".
-The example host in `../../examples/classics/viewer/app.tsx` uses the same viewer for all its nets.
+## 1a Mounting the viewer
 
-## 1a The rail
+Pass `recording`, `layout`, `timer`, `clock`, and `feed` to `Viewer`. The host loads data and supplies the layout.
+This package has no ELK, runtime replay, or Durable dependency. The optional `toolbar` appears in the header.
+For a working example, see `../../examples/classics/viewer/app.tsx`.
 
-The frame inspector is at the top: kind, label, time, the binding, the marking change, and the enabled bindings.
-"Marking change: removed / added (derived)" is `markingChange` of the frame before and the frame at the cursor.
-It lists token values as JSON per place. It is not the occurrence's own record.
-A value longer than one line of the rail is folded to the start of that line; the reader opens it to see all of it.
-Below are three tabs. RUN HISTORY has one card per frame; a click moves the cursor, and the cursor's card stays in view.
-A card shows the kind of its frame and the same marking change as counts per place, such as `orders −1`.
-The change has the title "Marking change (derived)", and the card's accessible name says so before the kind and the counts.
-A frame that arrives renders its own card, and no earlier card again.
-LOG lists the `notes` prop. A note belongs to the frame after which the host wrote it, `position - 1`;
-it is dimmed when `position > cursor + 1`.
-NODE is the inspector of the selected node: every token value of a place, or the enabled bindings of a transition.
-Its "About this recording" shows the host's committed marking under the heading "Committed marking", which names its
-figure: on a live run nothing is final.
+- Load React Flow's stylesheet first, then `@petrus/net-viewer-react/style.css`. The viewer stylesheet includes
+  document-level theme and reset rules. The header button cycles through the system theme, Mocha, and Latte.
+  The document root keeps the choice in `data-theme`.
+- Supply a `PlayTimer` that calls its callback at the requested interval and returns a function to cancel it.
+  Play requests a tick every 650 milliseconds and stops at the last frame.
+- Set `clock` to `undefined` for logical ticks such as `t42`. To show a time of day, supply a formatter for
+  frame and note timestamps, as in `../../examples/markdown-chat/viewer/main.tsx`.
+- Use a new React key for another instance, topology, or independent recording. Keep the key for updates to
+  the same live run. A new layout under the same key moves the nodes without resetting the viewer.
+
+For a custom page, use `NetCanvas` and `NodeInspector` separately. Both take the current frame, selected node ID,
+and an `onSelect` callback. The canvas also needs the graph, layout, theme, `pulse`, and `pulseEvent`.
+The inspector takes the recording. See [host actions](docs/actions.md) for optional controls.
+
+Tests: `test/viewer.test.tsx` "a new layout under the same key moves the nodes to its positions",
+"the history cards, the LOG and the frame inspector write a time as a logical tick, or as the host's clock says" and
+"the theme toggle moves from the system theme to Mocha, to Latte and back, and a new viewer keeps the choice".
+
+## 1b Inspecting a revision
+
+The inspector shows the frame kind, label and time. It lists new reservations and source firings in order,
+with IDs, bindings and links to transitions. Completions show the variant and value.
+Enabled bindings or an inspection error appear separately.
+
+**Consumed inputs** and **Produced outputs** show actual tokens per firing and arc, including duplicates.
+Even a standalone completion shows the original inputs. Completion does not consume them again. Sinks produce nothing.
+
+**Marking change** compares adjacent markings. Equal tokens on one place cancel out.
+Only an `initial` frame compares against an empty marking when no prior frame exists.
+Open a folded JSON value to read it in full.
+
+The rail has three standard tabs:
+
+- **Run history** shows a card per frame with the kind, derived token counts, and enabled transition names.
+  Completion cards include the result variant. Select a card or a tick below the canvas to move the cursor.
+- **Log** lists the host's `notes`. The viewer compares `revisionSeq` to the displayed revision and dims later notes.
+  Without revision numbers it uses frame `position - 1`, with a minimum of zero.
+- **Node** shows all tokens on a place, or a transition's enabled bindings and declared variants, including
+  variants without outputs. It identifies sources and lists active firings for internal transitions.
+  **About this recording** shows the host's committed marking and any committed active firings, regardless of the cursor.
 
 Tests: `test/viewer.test.tsx`
+"the inspector shows only new reservations in start order with their bindings and consumed inputs",
+"each source firing selects its transition and shows its own binding and outputs in batch order",
+"a mounted inspector drops every repeated arc row when the revision changes",
+"renders handler nodes with in-flight badges, reserve/complete inspector details, and variant history labels",
 "the frame inspector shows an occurrence's binding and its removed and added tokens as JSON per place",
 "the frame inspector folds a long token value to one line that the reader can open",
 "a click on a history card or a tape tick moves the cursor, and the rail keeps the cursor's card in view",
 "a history card says that its marking change is derived, in a title and in its accessible name",
-"the node tab names the host's committed marking without final, which a live run does not have",
-"a frame that arrives renders its own history card, and no card of an earlier frame again" and
-"the LOG tab dims a note written after a later frame than the cursor's, and not one written after the cursor's".
+"a frame that arrives renders its own history card, and no card of an earlier frame again",
+"the node tab names the host's committed marking without final, which a live run does not have" and
+"the LOG tab dims a note written after a later frame than the cursor's, and not one written after the cursor's" and
+"the Log tab compares revision numbers after the frame window slides".
 
-## 1b Navigation and live frames
+## 1c Navigation and live updates
 
-The transport has first, back, play or pause, forward, last, and `cursor / last`. The keys are `[` and `]` to step,
-`{` and `}` for the ends, Space for play, and `l` for "Go live". A focused text or choice control keeps its keys.
-Space also stays with a focused summary, which it opens, and with a focused button that is not disabled.
-A bracket key acts also with Alt, and with Ctrl and Alt together: AltGr or Option types it on some keyboards.
-A key with Meta, with Ctrl alone, or Space or `l` with Alt, is left to the browser.
-So is `l` on a recording, which no reader can follow.
-The viewer listens for its keys on the document, and only while it is mounted.
-Play steps forward on `timer` and stops at the last frame.
+Set `feed` to `undefined` for a recording. The header reads `RECORDED` and the cursor starts at the first
+`external` frame, or frame zero if there is none. With `feed="live"`, the viewer follows the last frame.
+`feed="offline"` shows `OFFLINE` but preserves the ability to follow. The host manages the connection.
 
-Every host passes `feed`. With `undefined`, a recording, the chip reads `RECORDED` and the cursor starts at the
-first ingress, or at frame 0 without one. With `"live"` or `"offline"`, `recording.frames` may be longer on a
-later render. The cursor is derived: while the reader follows,
-it is the last frame. A step back stops following and the chip reads `BEHIND n`.
-A step to the last frame, or "Go live", follows again. `feed="offline"` shows `OFFLINE`.
-A cursor past the end is shown at the last frame.
-A host that passes a feed and later `undefined` leaves the reader at the frame shown, and nothing plays.
+Frame numbers are zero-based positions in the current window. They are not Chord revision sequences.
+Stepping back stops following. `BEHIND n` counts frames to the end, not skipped sequence numbers.
+The viewer compares `seq` when both frames have one. Otherwise it compares `livePosition`.
+If a pinned revision leaves the window, the viewer shows the oldest remaining frame.
+When an offline recording drops live positions, the viewer keeps the cursor if possible.
+Tests: `test/navigation.test.ts` "a new live position pulses at the same cursor without a persisted sequence" and
+"withdrawing the feed keeps the latest frame after a window slide".
+Test: `test/viewer.test.tsx` "a sliding live window flashes only occurrences newer than the previous tail".
+Reaching the last frame or choosing **Go live** resumes following.
+
+Use `[` and `]` to step, `{` and `}` to reach the ends, Space to play or pause, and `l` to go live.
+The viewer listens on the document only while mounted. Text fields, choice controls, and editable content keep their keys.
+A focused summary or enabled button keeps Space. Brackets work with Alt or Ctrl and Alt together.
+The browser keeps Meta shortcuts, Ctrl without Alt, other Alt shortcuts, and `l` on recordings.
 
 Tests: `test/viewer.test.tsx` "a recording opens at its first ingress, wherever it is, and at frame 0 without one",
 "a live viewer follows the last frame as frames arrive, until the reader steps back",
@@ -77,35 +98,30 @@ Tests: `test/viewer.test.tsx` "a recording opens at its first ingress, wherever 
 "a viewer takes the keys of the page only while it is mounted" and
 "play steps forward on the injected timer and stops at the last frame".
 
-## 1c Look
+## 1d Canvas and animation
 
-Load React Flow's stylesheet, then the public `@petrus/net-viewer-react/style.css` export.
-The stylesheet includes document-level theme and reset rules for a full-page viewer.
-The palette is Catppuccin Latte and Mocha. It follows the system preference until the reader picks a theme
-with the header button, which sets `data-theme` on the document root. The fonts are Inter and JetBrains Mono
-when the system has them, and system fonts otherwise. The package downloads no font.
+Places show one dot per token up to four, then a count. Plain transitions use narrow bars and handlers use framed bars.
+Reservations highlight new starts. Badges count all `frame.inFlight` entries separately from live operations.
+If inspection fails, transition tooltips show “enablement unknown” and `data-enabled` reads `unknown`.
+Variant labels stay visible. Selecting a node also shows its other arc labels.
+The viewer rounds bends in supplied routes and draws a Bezier curve if a route has fewer than two points.
 
-A place is a 50-unit circle with one dot per token up to four, and the count above that.
-A transition is a 20-by-50 bar: green when enabled, grey when not, with a ring in the firing colour on the last occurrence.
-Arcs into an enabled transition are solid and the others are dim. A node shows a tooltip on hover.
-The canvas opens at the zoom that fits the net, at most 1.2, with names of 13 units.
-`../../examples/classics/verify-viewer.ts` fails when a place is under 36 px or a name under 10 px at that zoom.
+On a forward step, `reserve` animates input arcs for the new starts. `complete` and `external` animate output arcs
+from completed firings. Recorded arc IDs select the matching edges, including grouped variant edges and parallel arcs.
+An empty output list gives no output animation. Dots indicate arc activity, not multiplicity or elapsed runtime.
+The canvas always shows the selected marking. Reduced motion disables the animation.
 
-A forward step animates: dots travel the input arcs, then the output arcs, and the bar flashes.
-Frames that arrive under a following reader animate the last occurrence among them. Backward moves and jumps do not animate,
-and frames that arrive while the reader is behind do not play the last animation again.
-The dots indicate arc flow, not token multiplicity or elapsed runtime. Reduced-motion preference disables them.
-The displayed marking is the selected frame, not a temporary animation state.
+When several frames arrive together, a following viewer animates the last applicable frame.
+Backward moves and jumps over multiple recorded frames do not animate.
 
+Tests: `test/replay-edge.test.tsx`
+"draws rounded routes and Bezier fallbacks with collision-aware inscription points" and
+"reserve animates only active input arcs at 0ms; complete and external animate only matching output arcs including grouped and parallel arcs".
 Tests: `test/viewer.test.tsx` "a place shows one dot per token up to four and a count above that, and each node has a tooltip",
-"the theme toggle moves from the system theme to Mocha, to Latte and back, and a new viewer keeps the choice",
+"a reservation highlights all new starts but not earlier active firings",
+"an inspection error marks enablement as unknown instead of disabled",
 "frames that arrive under a following reader flash the last occurrence that arrived, and a jump does not" and
 "frames that arrive while the reader is behind do not replay the travel of the reader's last step".
-
-## 1d Limits
-
-The viewer cannot run transitions on its own, edit topology, save layout, or import files. Optional pending-operation
-badges, host callbacks, and action slots stay display-only; see [docs/actions.md](docs/actions.md).
 `../../examples/classics/verify-viewer.ts` checks the built app in Chromium.
 Test: `../../examples/classics/test/viewer.test.tsx`
 "navigates both history boundaries and preserves duplicate and changed token values".

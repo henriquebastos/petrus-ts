@@ -1,4 +1,14 @@
-import type { ChainArc, ChainNode, Name, NetDocument, Statement, Term, VariantArc, WeightedPlace } from "./document.ts";
+import type {
+	ChainArc,
+	ChainNode,
+	Name,
+	NetDocument,
+	Statement,
+	Term,
+	VariantArc,
+	VariantParam,
+	WeightedTerm,
+} from "./document.ts";
 import { tokenText } from "./token-text.ts";
 
 /**
@@ -25,14 +35,15 @@ const printers: { readonly [K in Kind]: (statement: StatementOf<K>) => string } 
 		`invariant ${JSON.stringify(name)} ${sum(weighted)} = ${String(constant)}`,
 	guard: ({ transition, expression }) => `guard [${transition.text}] \`${expression.source}\``,
 	handler: ({ transition }) => `handler [${transition.text}]`,
-	variant: ({ name, outputs }) => variantText(name, outputs),
+	variant: ({ name, param, outputs }) => variantText(name, param, outputs),
 	use: ({ alias, file }) => `use ${alias.text} = ${JSON.stringify(file)}`,
 	fuse: ({ left, right }) => `fuse ${left.text} = ${right.text}`,
 };
 
-function variantText(name: Name, outputs: readonly VariantArc[]): string {
+function variantText(name: Name, param: VariantParam | undefined, outputs: readonly VariantArc[]): string {
+	const header = param === undefined ? name.text : `${name.text}(${param.name.text}: ${param.colour.text})`;
 	const arcs = outputs.map((output) => `${arc(output.arc)} ${place(output.place)}`).join(", ");
-	return arcs === "" ? `variant ${name.text}:` : `variant ${name.text}: ${arcs}`;
+	return arcs === "" ? `variant ${header}:` : `variant ${header}: ${arcs}`;
 }
 
 function printStatement<K extends Kind>(statement: StatementOf<K>): string {
@@ -81,13 +92,14 @@ function valueText(value: Term["value"]): string {
 	}
 }
 
-/** `(a) + 2 (b) - (c)`: a weight of 1 is not written, and a negative weight is a `-` and its size. */
-function sum(places: readonly WeightedPlace[]): string {
-	return places
-		.map(({ weight, place: name }, index) => {
+/** `(a) + 2 [work] - (c)`: a weight of 1 is not written, and a negative weight is a `-` and its size. */
+function sum(terms: readonly WeightedTerm[]): string {
+	return terms
+		.map(({ kind, weight, name }, index) => {
 			const size = Math.abs(weight) === 1 ? "" : `${String(Math.abs(weight))} `;
 			const sign = weight < 0 ? "- " : index === 0 ? "" : "+ ";
-			return `${sign}${size}${place(name)}`;
+			const target = kind === "handler" ? `[${name.text}]` : place(name);
+			return `${sign}${size}${target}`;
 		})
 		.join(" ");
 }

@@ -7,39 +7,15 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { equal } from "@earendil-works/pi-schema";
 import type { PendingOp } from "@petrus/drivers";
-import { bindLoweredNet, createDefaultDriverRegistry, scriptedAgentPort } from "@petrus/drivers";
-import type { PetrusHost, SetTimer } from "@petrus/host";
-import type { Net } from "@petrus/petri-net";
-import { definitionOrder, placeId } from "@petrus/petri-net";
-import type { Clock, NetInstanceState } from "@petrus/runtime";
-import { createRuntime } from "@petrus/runtime";
-import { replay } from "@petrus/runtime-replay";
+import type { InstanceSnapshot, PetrusHost, SetTimer } from "@petrus/host";
+import { transitionId } from "@petrus/petri-net";
+import type { Clock } from "@petrus/runtime";
+import { frameFromSnapshot } from "@petrus/runtime-replay";
 import { expect } from "vitest";
-import { loadReadinessLoweredNet, loadReadinessManifest, readinessPaths } from "../src/manifest.ts";
+import { loadReadinessLoweredNet } from "../src/manifest.ts";
 
 /** Shared background context used across tests. */
 export const ctx: Context = BACKGROUND_CONTEXT;
-
-/** Expanded runtime net for `nets/workflow.pnet`, used by `runtime-replay` assertions. */
-function buildExpandedWorkflowNet(): Net {
-	const lowered = loadReadinessLoweredNet(readinessPaths.workflowNet);
-	const manifest = loadReadinessManifest({ includeGitIngress: false });
-	const bound = bindLoweredNet(lowered, manifest.bindings, createDefaultDriverRegistry(), {
-		clock: { now: () => 0 },
-		agentPort: scriptedAgentPort({ prefix: "replay" }),
-		shellRunner: { run: () => Promise.resolve({ exitCode: 0, stdout: "", stderr: "" }) },
-	});
-	const runtime = createRuntime({
-		name: "pr-readiness-replay",
-		nonce: "replay",
-		net: bound.net,
-		executions: bound.executions,
-		policy: definitionOrder,
-		clock: { now: () => 0 },
-		startLimit: 500,
-	});
-	return runtime.net;
-}
 
 /** Deterministic manual clock + timer seam for offline workflow tests. */
 export type TestClock = Clock & {
@@ -130,18 +106,18 @@ export async function waitForCondition(check: () => Promise<boolean>, maxAttempt
 	throw new Error("timed out waiting for condition");
 }
 
-/** Enqueues one commit sequence number into `(review.commits)` under a deterministic request id. */
-export async function enqueueCommit(
+/** Fires the same source as the Git sensor, with a deterministic delivery key. */
+export async function deliverCommit(
 	host: PetrusHost,
 	instanceId: ConversationId,
 	seq: number,
 	requestId = `commit:${String(seq)}`,
 ): Promise<void> {
-	await host.enqueue(
+	await host.deliver(
 		{
 			instanceId,
-			requestId,
-			tokens: { [placeId("review.commits")]: [seq] },
+			deliveryKey: requestId,
+			events: [{ transition: transitionId("review.git_commit"), result: { variant: "ok", value: seq } }],
 		},
 		ctx,
 	);
@@ -178,92 +154,35 @@ export async function waitForPendingTransition(
 	return found;
 }
 
-function sumTokens(marking: Readonly<Record<string, readonly unknown[]>>, places: readonly string[]): number {
-	return places.reduce((sum, name) => sum + (marking[name]?.length ?? 0), 0);
+type Frame = ReturnType<typeof frameFromSnapshot>;
+type Invariant = ReturnType<typeof loadReadinessLoweredNet>["invariants"][number];
+
+function checkFrame(frame: Frame, invariant: Invariant): void {
+	const tokens = Object.entries(invariant.weights).reduce(
+		(sum, [place, weight]) => sum + weight * (frame.marking[place]?.length ?? 0),
+		0,
+	);
+	const active = frame.inFlight.reduce(
+		(sum, { transition }) => sum + (invariant.handlerWeights[transitionId(transition)] ?? 0),
+		0,
+	);
+	expect(tokens + active, invariant.name).toBe(invariant.constant);
 }
 
-/** Asserts all structural `PA304` conservation invariants hold on `marking` (including runtime `:busy` places). */
-function assertStructuralInvariants(marking: Readonly<Record<string, readonly unknown[]>>): void {
-	expect(
-		sumTokens(marking, [
-			"review.current",
-			"review.adopt:busy",
-			"review.select:busy",
-			"review.classify:busy",
-			"review.withhold:busy",
-			"ci.start_ci:busy",
-			"ci.discard_stale_ci:busy",
-			"ci.ci_passed:busy",
-			"ci.ci_failed:busy",
-			"ci.budget_spent:busy",
-			"gate.join:busy",
-		]),
-	).toBe(1);
-	expect(
-		sumTokens(marking, [
-			"review.memory",
-			"review.select:busy",
-			"review.work",
-			"review.review:busy",
-			"review.reports",
-			"review.classify:busy",
-			"review.withhold:busy",
-		]),
-	).toBe(1);
-	expect(sumTokens(marking, ["review.review_ready", "review.classify:busy", "gate.join:busy"])).toBe(1);
-	expect(
-		sumTokens(marking, [
-			"ci.ci_cursor",
-			"ci.start_ci:busy",
-			"ci.ci_queue",
-			"ci.run_ci:busy",
-			"ci.ci_event",
-			"ci.discard_stale_ci:busy",
-			"ci.ci_passed:busy",
-			"ci.ci_failed:busy",
-			"ci.budget_spent:busy",
-		]),
-	).toBe(1);
-	expect(
-		sumTokens(marking, [
-			"ci.fix_budget",
-			"ci.ci_failed:busy",
-			"ci.budget_spent:busy",
-			"ci.fix_request",
-			"ci.diagnose_and_fix:busy",
-		]),
-	).toBe(1);
-	expect(sumTokens(marking, ["ci.ci_green", "ci.ci_passed:busy", "gate.join:busy"])).toBe(1);
-	expect(
-		sumTokens(marking, [
-			"gate.decided",
-			"gate.pr_aborted",
-			"gate.join:busy",
-			"gate.decision",
-			"gate.approve_action:busy",
-			"gate.outbox",
-			"gate.publish:busy",
-			"gate.escalate_ci:busy",
-		]),
-	).toBe(1);
-}
-
-function hasInitializedCurrent(marking: Readonly<Record<string, readonly unknown[]>>): boolean {
-	return sumTokens(marking, ["review.current", "review.adopt:busy"]) > 0;
-}
-
-/**
- * Replays `state.log` through `@petrus/runtime-replay` and verifies exact final marking equality
- * and structural conservation invariants at every committed frame after initialization.
- */
-export function assertReplayMatchesState(state: NetInstanceState): void {
-	const expandedNet = buildExpandedWorkflowNet();
-	const frames = replay(expandedNet, state.log);
-	expect(frames.length).toBeGreaterThan(1);
-	expect(equal(frames.at(-1)?.marking, state.marking)).toBe(true);
-	for (const frame of frames.slice(1)) {
-		if (hasInitializedCurrent(frame.marking)) {
-			assertStructuralInvariants(frame.marking);
+/** Check all declared conservation rules on each committed revision, including reservations. */
+export async function assertReplayMatchesState(host: PetrusHost, current: InstanceSnapshot): Promise<void> {
+	const { invariants } = loadReadinessLoweredNet();
+	expect(invariants).toHaveLength(7);
+	let afterSeq: number | undefined = 0;
+	let last: Frame | undefined;
+	while (afterSeq !== undefined) {
+		const page = await host.listRevisions(current.instanceId, { afterSeq, limit: 10 });
+		for (const { seq } of page.entries) {
+			const { snapshot } = await host.readRevision(current.instanceId, seq);
+			last = frameFromSnapshot(snapshot, seq);
+			for (const invariant of invariants) checkFrame(last, invariant);
 		}
+		afterSeq = page.nextAfterSeq;
 	}
+	expect(equal(last?.marking, current.state.marking)).toBe(true);
 }

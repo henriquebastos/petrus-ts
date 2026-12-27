@@ -227,7 +227,11 @@ describe("startAntigravitySidecar, openControlPanelServer and loadUiAssets", () 
 			const livePollUrl = `${base}api/poll/live/${String(started.instanceId)}`;
 			const pollLiveFirst = parseWith(
 				obj(
-					{ type: str(), instance: str(), recording: obj({ frames: arr(unknown()) }, { open: true }) },
+					{
+						type: str(),
+						instance: str(),
+						recording: obj({ frames: arr(obj({ seq: int() }, { open: true })) }, { open: true }),
+					},
 					{ open: true },
 				),
 				parseWith(envelope, await (await fetch(livePollUrl)).json()).value,
@@ -236,10 +240,17 @@ describe("startAntigravitySidecar, openControlPanelServer and loadUiAssets", () 
 			const liveCursorParams = new URLSearchParams({
 				instance: pollLiveFirst.instance,
 				from: String(pollLiveFirst.recording.frames.length),
+				seq: String(pollLiveFirst.recording.frames.at(-1)?.seq),
 			});
 			expect(
 				parseWith(envelope, await (await fetch(`${livePollUrl}?${liveCursorParams.toString()}`)).json()).value,
 			).toBeNull();
+			const stale = new URLSearchParams(liveCursorParams);
+			stale.set("seq", "0");
+			expect(
+				parseWith(envelope, await (await fetch(`${livePollUrl}?${stale.toString()}`)).json()).value,
+			).toMatchObject({ type: "recording" });
+			await checkRevisionPaging(base, started.instanceId);
 			expect((await fetch(`${base}api/poll/live/bad`)).status).toBe(500);
 
 			// Non-GET requires the sidecar UI token; disallowed methods return 404.
@@ -447,7 +458,7 @@ describe("startAntigravitySidecar, openControlPanelServer and loadUiAssets", () 
 			});
 			const started = await sidecar.host.start({ workflowId: loaded.manifest.workflowId });
 			const reviewOp1 = await waitForPendingOp(sidecar.host, "review.review");
-			expect(agentCalls[0]?.args).toContain("--profile=pr-reviewer");
+			await expect.poll(() => agentCalls[0]?.args).toContain("--profile=pr-reviewer");
 
 			// 1b2: while commit 1 is under review, real Git commits 2 and 3 arrive via git.local -> commit 2 is skipped;
 			// after settling commit 1 with a finding, commit 3's review prompt carries commit 1's finding,
@@ -466,6 +477,7 @@ describe("startAntigravitySidecar, openControlPanelServer and loadUiAssets", () 
 				result: { variant: "reviewed", summary: "FINDING-A: null check missing in parser.ts" },
 			});
 			const reviewOp3 = await waitForNextPendingOp(sidecar.host, "review.review", reviewOp1.operationId);
+			await expect.poll(() => agentCalls[1]).toBeDefined();
 			const secondPrompt = requireDefined(agentCalls[1], "second agent dispatch").args.at(-1) ?? "";
 			expect(secondPrompt).toContain("FINDING-A: null check missing in parser.ts");
 			expect(secondPrompt).toContain("Prior settled results for review.review:");
@@ -597,4 +609,31 @@ async function waitForFile(path: string): Promise<void> {
 		await new Promise((resolveWait) => setTimeout(resolveWait, 25));
 	}
 	throw new Error(`timed out waiting for file ${path}`);
+}
+
+async function checkRevisionPaging(base: string, instanceId: number): Promise<void> {
+	async function call(method: string, args: Record<string, number>): Promise<unknown> {
+		const response = await fetch(`${base}api/rpc/${method}`, {
+			method: "POST",
+			headers: { "x-sidecar-token": "ui-secret-token" },
+			body: JSON.stringify({ instanceId: String(instanceId), ...args }),
+		});
+		expect(response.status).toBe(200);
+		return parseWith(envelope, await response.json()).value;
+	}
+	const page = parseWith(
+		obj({ entries: arr(obj({ seq: int() }, { open: true })), nextAfterSeq: int() }),
+		await call("listRevisions", { limit: 1 }),
+	);
+	expect(page.entries).toHaveLength(1);
+	const next = await call("listRevisions", { afterSeq: page.nextAfterSeq, limit: 1 });
+	expect(next).not.toMatchObject({ entries: page.entries });
+	expect(await call("readFrame", { seq: page.nextAfterSeq })).toMatchObject({
+		seq: page.nextAfterSeq,
+		kind: "initial",
+	});
+	expect(await call("readRevision", { seq: page.nextAfterSeq })).toMatchObject({
+		seq: page.nextAfterSeq,
+		snapshot: { initialized: true },
+	});
 }

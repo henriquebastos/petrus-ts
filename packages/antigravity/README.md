@@ -1,84 +1,132 @@
 # @petrus/antigravity
 
-Antigravity integration for Petrus TS: an `AgentPort` over Antigravity's `ConversationService` and `agentapi`, a
-Control Panel Web UI built on `@petrus/net-viewer-react`, a thin stdio MCP server validated with
-`@earendil-works/pi-schema`, a fail-open `Stop` hook, and a plugin bundle generator with Custom Agent validation and
-doctor checks.
+The Petrus plugin runs a [host](../host/README.md) in an Antigravity sidecar. The sidecar keeps workflows
+in SQLite and serves the Control Panel on loopback HTTP. The MCP server, the `Stop` hook and the `petrus`
+CLI connect to the host over a Unix socket.
 
-## 1 Agent dispatch (`createAntigravityAgentPort`)
+## 1 Install and check the plugin
 
-- Without `profile`, `spawn` calls `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/CreateConversation`
-  with tags `petrus:op:<operationId>` and `petrus:instance:<instanceId>`, `projectId`, `model`, `title`, and a prompt
-  carrying `petrus_settle` instructions. `findByOperationId` queries `ListConversations` by tags first (then by title
-  marker) so a crash before the dispatch checkpoint reuses the existing conversation.
-- With `profile`, `spawn` invokes `agentapi new-conversation --profile=<profile> --title="[petrus:op:<id>] ..."`.
-- Continuations (`send`) invoke `agentapi send-message --as-user "<convId>" "<prompt>"`.
-- When `ANTIGRAVITY_LS_ADDRESS` or `ANTIGRAVITY_CSRF_TOKEN` is absent, the port falls back to `agentapi` and relies on
-  `petrus_settle` idempotency. All HTTP and CLI calls sit behind injected seams and redact secrets from errors.
+Build the panel from the repository root with `pnpm --filter @petrus/antigravity build:ui`.
+`petrus-antigravity install` writes the plugin manifest, sidecar settings, MCP configuration, `Stop` hook,
+`petrus-architect` skill and two Custom Agents: `pr-reviewer` and `ci-fixer`. Use `--target` to choose the
+plugin directory. `--mcp-auto-start <db>` lets the MCP server open a local host if the sidecar does not answer.
 
-Tests: `test/agent-port.test.ts`
-"creates a tagged conversation in the project with the model, title and settle instructions",
-"finds the conversation of an operation by its tags after a crash before the dispatch checkpoint",
-"starts a Custom Agent with agentapi --profile and finds it again by its title",
-"wakes a conversation with agentapi send-message --as-user",
-"falls back to agentapi new-conversation and relies on petrus_settle idempotency",
-and "never repeats the CSRF token from a failed answer, a network error or agentapi stderr".
+`petrus-antigravity doctor` checks the installation, sidecar configuration, project ID, agents and host health.
+`validateCustomAgentFrontmatter` rejects unknown settings and tool names in Custom Agent files.
 
-## 2 Control Panel Web UI and sidecar server
+Test: `test/plugin-and-doctor.test.ts` "passes every check on a complete, enabled, running installation".
 
-- `ControlPanel` (`src/ui/control-panel.tsx`) renders **Needs You** (human decisions with typed variant buttons and
-  notes, agent operations with **Open Chat**, faulted operations with resolve/abort, paused budgets with raise start
-  limit, and Stop-hook alerts), **Instances** (live list, in-flight operations, **Open Chat**, **Open .pnet**, archive),
-  and **Live Canvas** (`Viewer` from `@petrus/net-viewer-react` fed by SSE frames and ELK layout).
-- `ui/main.tsx` binds `window.sidecar?.fetch ?? fetch` and `window.sidecar?.ui` so the same bundle runs inside
-  Antigravity's `AUX_PANE` and standalone in a browser.
-- `startAntigravitySidecar` (`src/sidecar.ts`) opens `@petrus/host` on SQLite with `AntigravityAgentPort`, serves IPC
-  on the Unix socket, and serves the Control Panel + SSE + token-gated RPC via `openControlPanelServer`
-  (`src/control-panel-server.ts`).
+## 2 Use the MCP tools
 
-Tests: `test/ui/control-panel.test.tsx`
-"a human decision sends the chosen variant with its trimmed note, and an empty note is left out",
-"the instances list opens the selected instance's in-flight chat and .pnet file, and archives it",
-and "standalone, with no bridge, the panel hides Open Chat and Open .pnet";
-`test/ui/live-canvas.test.tsx`
-"the canvas shows the net of the instance's live feed and follows its frames"
-and "the canvas's controls decide, abort, resolve, raise the start limit and open the chat of this instance";
-`test/sidecar-and-panel-server.test.ts`
-"serves Control Panel assets, preload, API, SSE, RPC with sidecar token and IPC over SQLite".
+`createPetrusMcpServer` and `serveMcpLines` expose six tools over standard input and output. The server
+validates arguments with `pi-schema` before it calls the host.
 
-## 3 Thin MCP server and `Stop` hook
+- `petrus_check` checks a net. `petrus_play` runs a scenario against it. Give `netFile` or `pnetSource`.
+- `petrus_deploy` accepts `manifestFile` or a net with `workflowId` and driver bindings. Set `start: true`
+  to start the deployed version. `initialTokens` supplements the initial marking only at startup.
+- `petrus_deliver` fires an ordered batch of sources on an existing instance.
+- `petrus_settle` reports the result of one pending agent operation. It does not fire a source.
+- `petrus_status` with `instanceId` returns a snapshot, including active firings, pending operations,
+  scheduling and budget. Without an ID it returns the inbox and instance list. If listing fails, the reply
+  still includes the inbox and `instanceListError`.
 
-- `createPetrusMcpServer` (`src/mcp-server.ts`) and `serveMcpLines` expose six tools (`petrus_check`, `petrus_play`,
-  `petrus_deploy`, `petrus_enqueue`, `petrus_settle`, `petrus_status`) over stdio JSON-RPC 2.0, validated strictly with
-  `@earendil-works/pi-schema`, proxying to the sidecar socket with optional local-host fallback (`connectToPetrus`).
-- `handleStopHook` (`src/stop-hook.ts`) checks pending agent operations for `conversationId` within a `150ms` IPC
-  timeout (strictly fail-open). On the first `NO_TOOL_CALL` stop with pending work it returns
-  `{"decision":"continue","reason":"..."}`; on a second stop (`continuationActive: true`) it appends an alert via
-  `openAlertLog` and allows the stop.
+Test: `test/mcp-and-connect.test.ts` "status returns the inbox when a broken instance prevents listing".
 
-Tests: `test/antigravity-loop.test.ts`
-"dispatches a tagged conversation, holds its Stop once, alerts on the second, and settles exactly once";
-`test/stop-hook.test.ts`
-"fails open on malformed input, IPC errors, unexpected inbox shapes and timeouts"
-and "allows stop on non-NO_TOOL_CALL termination reasons and records an alert on a second stop".
+### Deliver a source event
 
-## 4 Plugin bundle, Custom Agents, and doctor
+A source has no consuming inputs. Do not bind it to a driver. To fire a `submit` source whose `done`
+variant accepts `null`, pass these arguments to `petrus_deliver`:
 
-- `writeAntigravityPlugin` (`src/plugin-bundle.ts`) generates the plugin manifest, `sidecars/petrus/sidecar.json`
-  (`has_web_ui: true`, `SIDECAR_UI_ENTRYPOINT_AUX_PANE`, `restart_policy: "always"`, `agent_permissions`), MCP config
-  with `${PLUGIN_ROOT}` and `${PLUGIN_DATA}`, `Stop` hook config (2 s timeout), `skills/petrus-architect/SKILL.md`, and
-  the `agents/pr-reviewer.md` and `agents/ci-fixer.md` Custom Agents.
-- `validateCustomAgentFrontmatter` (`src/custom-agents.ts`) checks YAML frontmatter and rejects unmapped Antigravity
-  tool names; `runAntigravityDoctor` (`src/doctor.ts`) verifies installation, sidecar configuration, `projectId`,
-  agents, and host health.
+```json
+{
+  "instanceId": "42",
+  "deliveryKey": "ticket-87",
+  "events": [{ "transition": "submit" }]
+}
+```
 
-Tests: `test/plugin-and-doctor.test.ts`
-"writes the full Antigravity plugin bundle with valid manifests, hooks, skill and Custom Agents",
-"rejects missing frontmatter, unknown keys, bad enums and unknown Antigravity tools",
-and "passes every check on a complete, enabled, running installation".
+For a typed result, supply `result` with `variant` and `value` on the event. Include `binding` if needed.
+The host commits all events together or none. Acceptance requests scheduling, not completion of downstream work.
+After a lost reply, retry the same ordered events with the same key. The receipt belongs to this instance and
+the `antigravity.mcp` integration. A different payload or order conflicts. Sending the same key through
+`petrus emit` uses a different integration and can fire the source again.
 
-## 5 Limits
+## 3 Dispatch an agent task
 
-- All clocks, timers, nonces, HTTP clients, command runners, and browser APIs in `src/` are injected seams; only the
-  composition roots in `bin/` and `ui/main.tsx` bind process or browser globals.
-- See [api/antigravity.api.md](api/antigravity.api.md) for the complete public API surface.
+A consuming `handler` with the `agent` driver runs as a worker owned by that firing's coordinator.
+The worker creates a dispatch task and waits for a result. The sidecar can include summaries of prior
+results for the same instance and transition in the prompt.
+
+`createAntigravityAgentPort` uses the language server when both `ANTIGRAVITY_LS_ADDRESS` and
+`ANTIGRAVITY_CSRF_TOKEN` are available. Before dispatch, `findByOperationId` checks the project for tags
+`petrus:op:<operationId>` and `petrus:instance:<instanceId>`. If no tags match, it checks up to 100 titles
+for the operation marker and instance ID. This can recover a conversation after a crash before checkpointing.
+
+- With the language server and no profile, the port calls `CreateConversation` with the project, model, tags,
+  title and prompt.
+- With a Custom Agent profile it runs `agentapi new-conversation --profile=<profile>`.
+- Without the language server it uses `agentapi` and cannot look up prior dispatches. A retry can create a
+  second conversation. The host accepts only one result for the operation.
+- To continue an existing conversation, `send` uses `agentapi send-message --as-user`.
+
+Call `petrus_settle` with the prompt's `instanceId`, `operationId` and an allowed `variant`. Supply the
+matching JSON `value` if the variant requires one. You can include `summary` and `artifactId`. Acceptance
+signals the worker. The coordinator publishes the outputs only after the worker reaches terminal state.
+
+### If the agent stops early
+
+`handleStopHook` checks the inbox for agent operations in the current conversation without an accepted signal.
+On `NO_TOOL_CALL` with pending work, it asks the agent to continue and call `petrus_settle`. If work remains
+when the continuation stops, the hook records an alert and allows the stop. It also allows the stop on bad
+input, an invalid reply, a connection error or a host timeout (150 ms by default).
+
+Test: `test/antigravity-loop.test.ts`
+"dispatches a tagged conversation, holds its Stop once, alerts on the second, and settles exactly once".
+
+## 4 Operate the Control Panel
+
+`startAntigravitySidecar` serves the panel in the auxiliary pane or a standalone browser. The panel uses
+`window.sidecar.fetch` when available. It polls the inbox and live frames with short HTTP requests so cached
+panes do not hold open browser connections. The server also supports server-sent events. When configured,
+the sidecar token is required for RPC requests.
+
+**Needs You** shows pending decisions, agent work, faults, budget pauses, broken instances and `Stop` alerts.
+The host reads a consistent inbox for each instance, not one snapshot across all instances. The panel keeps
+notes and values separate even when two instances have the same operation ID.
+
+- For a decision that needs a value, enter JSON here. A rejected decision keeps the value and note.
+- For a paused budget, raise the absolute start limit. Ordinary routes and sinks also spend start credit.
+- For a faulted scheduler, fix the cause before choosing **Retry scheduling**. The host checks the displayed
+  task ID before replacing the task. A blocked task needs its definition restored, not a replacement.
+- **Abort** requests cancellation. **Resolve** supplies a result for an unresolved firing after its tasks end.
+  It does not run the worker again.
+
+**Instances** lists workflow instances and shows the selected instance's active firings. Archive an idle instance here.
+**Open Chat** and **Open .pnet** require the Antigravity bridge. The standalone panel hides those buttons.
+
+Test: `test/ui/control-panel.test.tsx` "only a faulted scheduler offers retry, fenced by the displayed task ID".
+
+## 5 Inspect a revision
+
+**Live Canvas** follows the selected instance on one graph. A source batch, an internal reservation step and
+a completion each have their own revision. A completion records the original inputs and actual outputs, so
+the panel can display it without replaying earlier firings.
+
+1. Choose **List revisions**. Use **Next revisions** to page through stored sequence numbers.
+2. Select a sequence or enter one directly. Sequences can have gaps.
+3. Choose **Go to revision**. The panel fetches only that frame and checks its sequence and graph version.
+4. Choose **Back to live** to return to the current view.
+
+While you inspect a revision, the live feed continues separately. The historical canvas omits live actions,
+pending operations and live notes. A reconnect does not replace the selected frame with a startup placeholder.
+
+On the live canvas, operation cards and badges use the graph ID of the transition or handler.
+A place with the same name gets no badge. If the transition is missing, the canvas omits the operation.
+**Needs You** still lists the host's requests.
+
+Tests: `test/ui/live-canvas.test.tsx`
+"pending, running and faulted operations select only their transition or handler, never a namesake place",
+"a missing transition leaves the decision in Needs You without a canvas target",
+"seeking outside the live window reads only the chosen revision and keeps following separately" and
+"a reconnect placeholder does not replace the selected revision".
+See the [Antigravity API](api/antigravity.api.md).

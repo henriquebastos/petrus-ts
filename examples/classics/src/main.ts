@@ -27,9 +27,9 @@ for (const scenario of ["skip-b", "arrival-first", "selection-first"] as const) 
 		new URL(`pr-${scenario}.json`, directory),
 		JSON.stringify({ ...review, source: `${review.source}; ${source}` }),
 	);
-	console.log(`${scenarios[scenario]}: ${String(review.frames.length - 1)} log entries`);
+	console.log(`${scenarios[scenario]}: ${String(review.frames.length)} revisions`);
 }
-console.log(`Recorded ${String(recording.frames.length - 1)} log entries through Petrus TS and Pi Durable.`);
+console.log(`Recorded ${String(recording.frames.length)} revisions through Petrus TS and Pi Durable.`);
 console.log(`Replay matches committed marking: ${JSON.stringify(recording.committedMarking)}`);
 console.log(`Dining replay matches committed marking: ${JSON.stringify(dining.committedMarking)}`);
 console.log(source);

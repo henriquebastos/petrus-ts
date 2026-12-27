@@ -1,220 +1,308 @@
-import type { Marking, Net } from "@petrus/petri-net";
-import { tokenKey } from "@petrus/petri-net";
-import type { HandlerVariants, LiveMessage, Recording, ViewFrame, ViewMarking } from "@petrus/net-view-model";
+import type { Net } from "@petrus/petri-net";
+import type { LiveMessage, Recording, ViewFrame } from "@petrus/net-view-model";
 import { projectNet } from "@petrus/net-view-model";
-import type { NetInstanceState } from "@petrus/runtime";
-import { replay, replayFrom } from "./replay.ts";
+import type { SnapshotRevision } from "./replay.ts";
+import { checkSnapshotGraphVersion, frameFromSnapshot } from "./replay.ts";
+
+/** Default bounded live frame window kept in memory by a follower. */
+export const DEFAULT_MAX_LIVE_FRAMES = 500;
 
 /** What a follower needs of the host of a running net instance. */
 export type FollowOptions = {
-	/** The net that the instance runs. The replay looks up in it the transition of each occurrence of the log. */
 	readonly net: Net;
-	/** Declared handler variants in `.pnet` order, attached to transition nodes for authored projections. */
-	readonly handlerVariants?: HandlerVariants;
-	/** Names the net instance over restarts of its host, and differs between instances. */
 	readonly instance: string;
 	readonly title: string;
 	readonly source: string;
-	/** The committed state of the instance. */
-	readonly read: () => Promise<NetInstanceState>;
+	readonly graphVersion?: string | undefined;
+	/** Maximum number of frames retained in live memory. Defaults to 500. */
+	readonly maxFrames?: number | undefined;
+	/** Reads the latest committed snapshot (and optional exact revision sequence). */
+	readonly read: () => Promise<SnapshotRevision>;
 	/**
-	 * Calls `wake` after each commit that can have changed the instance, and returns the function that ends this.
-	 * The host may call `wake` where it must not block or read, as inside the commit itself.
+	 * Optional revision pager returning all persisted revisions strictly after `afterSeq` (or initial revisions when
+	 * `afterSeq` is `undefined`). Every returned revision must carry a numeric `seq`.
 	 */
+	readonly readSince?:
+		| ((afterSeq: number | undefined) => Promise<readonly (SnapshotRevision & { readonly seq: number })[]>)
+		| undefined;
+	/** Calls `wake` after each commit that may have changed the instance; returns unsubscribe. */
 	readonly subscribe: (wake: () => void) => () => void;
-	/** Gets each message for the displays that follow now. */
 	readonly emit: (message: LiveMessage) => void;
-	/** Gets the error of each failure, once. */
 	readonly report: (error: unknown) => void;
 };
 
-/**
- * `snapshot` is what a display gets first: the recording so far, or the failure. `stop` ends the following: a read
- * that still runs emits nothing and reports nothing, also when it rejects.
- */
-export type Follower = { readonly snapshot: () => LiveMessage; readonly stop: () => void };
-
-function messageOf(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
-}
-
-/**
- * One text for a marking: the sorted keys of the tokens of each place that holds one. Two markings have the same
- * text when they are equal as multisets, whatever the order of their tokens.
- */
-function multisetKey(marking: Marking): string {
-	const places = Object.entries(marking)
-		.filter(([, tokens]) => tokens.length > 0)
-		.map(([place, tokens]) => [place, tokens.map(tokenKey).sort()] as const)
-		.sort(([first], [second]) => (first < second ? -1 : 1));
-	return JSON.stringify(places);
-}
-
-function viewMarking(marking: Marking): ViewMarking {
-	return Object.fromEntries(Object.entries(marking).map(([place, tokens]) => [place, [...tokens]]));
-}
-
-/**
- * The replay of a log that a read has checked. `frames` are those of `replay` for that log, so one more than its
- * entries, and `marking` is the replayed marking after the last. At that read it was the committed marking,
- * `committed`, as multisets.
- */
-type CheckedReplay = {
-	readonly frames: readonly ViewFrame[];
-	readonly marking: Marking;
-	readonly committed: ViewMarking;
+/** Snapshot and lifecycle handle of a live instance follower. */
+export type Follower = {
+	readonly snapshot: () => LiveMessage;
+	readonly refresh: () => void;
+	readonly stop: () => void;
 };
 
+function makePlaceholderInitial(): ViewFrame {
+	return {
+		kind: "initial",
+		label: "Initial marking",
+		at: null,
+		binding: {},
+		marking: {},
+		enabled: [],
+		inFlight: [],
+	};
+}
+
+function messageOf(error: unknown): string {
+	try {
+		if (error instanceof Error) {
+			const msg: unknown = error.message;
+			return typeof msg === "string" ? msg : "error without string message";
+		}
+		return typeof error === "string" ? error : String(error);
+	} catch {
+		return "unprintable error";
+	}
+}
+
+function swallowRejectedThenable(outcome: unknown): void {
+	if (outcome !== undefined) {
+		Promise.resolve(outcome).then(
+			() => undefined,
+			() => undefined,
+		);
+	}
+}
+
 /**
- * Follows the log of a running net instance. Each wake asks for one read of the committed state; reads run one at
- * a time, after the wake has returned, and wakes during a read give one more read. A read replays only the log
- * entries after the ones that a read before it has checked, and emits their frames when the replayed marking is
- * the committed one.
- *
- * It emits no frame that it could not check, and it keeps none: a frame is kept, and reaches a display, only
- * from a read whose replay ended at the committed marking. The one frame that no read checks is the first: until
- * a read has agreed, `snapshot` gives the recording of an empty log, which is the frame of the empty marking
- * with an empty committed marking.
- *
- * When a read rejects, the replay throws, or the replayed marking differs from the committed one (as after an
- * edit of the net's code between two starts of its host), it emits `failed` once and reports the error. It
- * keeps nothing of that read: the next read replays again from the last one that agreed, and when it agrees it
- * emits a whole recording. After a read that rejected, that is the next read that succeeds. A replay that threw
- * throws again at the same entry, and one that differed differs again, while the log and the net stay as they
- * are: as a rule those two failures last until the host starts again. Nothing it does throws into the host, and
- * it leaves no rejection unhandled.
+ * Follows a running net instance using self-contained revision snapshots without replaying a log or calling net
+ * expressions. Pages intervening revisions via `readSince` when supplied, verifies pinned `graphVersion`, keeps live
+ * memory bounded to `maxFrames`, and resyncs via full `recording` messages after errors or window trimming.
  */
-export function followLog(options: FollowOptions): Follower {
-	const { net } = options;
-	const graph = projectNet(net, options.handlerVariants);
-	// Replaced only by a read that agreed. Until one has, it is the replay of an empty log, which no read checked.
-	let checked: CheckedReplay = { frames: replay(net, []), marking: {}, committed: {} };
+export function followInstance(options: FollowOptions): Follower {
+	const graph = projectNet(options.net);
+	const maxFrames = Math.max(1, options.maxFrames ?? DEFAULT_MAX_LIVE_FRAMES);
+	let pinnedGraphVersion = options.graphVersion;
+	let placeholder = true;
+	let frames: ViewFrame[] = [makePlaceholderInitial()];
+	let lastKey: string | undefined;
+	let lastSeq: number | undefined;
+	let livePosition = 0;
 	let failed: string | null = null;
 	let pending = false;
 	let reading = false;
 	let stopped = false;
 
-	/** The host's callbacks are not this module's code: a throw of one must not end the following. */
-	function safely(call: () => void): void {
+	function invokeCallback<T>(fn: (arg: T) => unknown, arg: T): void {
 		try {
-			call();
+			swallowRejectedThenable(fn(arg));
 		} catch {
-			// The throw is dropped, of `emit` as of `report`. It is an error of the host's code and no failure of
-			// the replay, and for a throw of `report` no callback is left to tell it to.
+			// Host callback errors must not break the follower loop.
 		}
 	}
 
-	function recording(): Recording {
+	function safely(call: () => unknown): void {
+		try {
+			swallowRejectedThenable(call());
+		} catch {
+			// Host callback errors must not break the follower loop.
+		}
+	}
+
+	function recordingFor(window: readonly ViewFrame[], version: string | undefined): Recording {
+		const last = window.at(-1) ?? makePlaceholderInitial();
 		return {
-			format: "petrus-recording-1",
+			format: "petrus-recording-2",
 			title: options.title,
 			source: options.source,
+			...(version === undefined ? {} : { graphVersion: version }),
 			...graph,
-			frames: checked.frames,
-			committedMarking: checked.committed,
+			frames: window,
+			committedMarking: last.marking,
+			committedInFlight: last.inFlight,
 		};
+	}
+
+	function fullRecording(window: readonly ViewFrame[], version: string | undefined): LiveMessage {
+		return structuredClone({
+			type: "recording",
+			instance: options.instance,
+			recording: recordingFor(window, version),
+		});
 	}
 
 	function snapshot(): LiveMessage {
-		return failed === null
-			? { type: "recording", instance: options.instance, recording: recording() }
-			: { type: "failed", message: failed };
+		return failed === null ? fullRecording(frames, pinnedGraphVersion) : { type: "failed", message: failed };
 	}
 
-	/**
-	 * The checked replay after one read of the committed state: the entries after the checked ones, replayed from
-	 * the checked marking. It throws when the read cannot be checked or does not agree, and `checked` then stays.
-	 */
-	function checkedAfter(state: NetInstanceState): CheckedReplay {
-		// The first frame is of no entry.
-		const entries = checked.frames.length - 1;
-		if (state.log.length < entries) throw new Error("The log is shorter than the part already replayed");
-		const added = replayFrom(net, checked.marking, state.log.slice(entries));
-		if (multisetKey(added.marking) !== multisetKey(state.marking)) {
-			throw new Error("Replay differs from the committed marking");
+	function recordFailure(error: unknown): void {
+		const message = messageOf(error);
+		if (failed === message) return;
+		failed = message;
+		invokeCallback(options.report, error);
+		invokeCallback(options.emit, { type: "failed", message });
+	}
+
+	function validatePagedSeq(seq: number | undefined, prev: number): number {
+		if (seq === undefined || !Number.isSafeInteger(seq) || seq < 1) {
+			throw new Error(`readSince returned invalid revision seq ${String(seq)}`);
 		}
-		// `concat` and no call that takes the frames as arguments: one read may add more than a call takes.
-		return {
-			frames: checked.frames.concat(added.frames),
-			marking: added.marking,
-			committed: viewMarking(state.marking),
-		};
+		if (seq <= prev) {
+			throw new Error(`readSince returned non-advancing revision seq ${String(seq)} after ${String(prev)}`);
+		}
+		return seq;
 	}
 
-	/** A read that ends after `stop` is no failure: its host is closing, and nobody follows. */
-	function fail(error: unknown): void {
-		if (failed !== null || stopped) return;
-		failed = messageOf(error);
-		const update: LiveMessage = { type: "failed", message: failed };
-		safely(() => {
-			options.emit(update);
-		});
-		safely(() => {
-			options.report(error);
-		});
+	function nextPinnedVersion(current: string | undefined, rev: SnapshotRevision): string | undefined {
+		checkSnapshotGraphVersion(rev.snapshot, current);
+		return current === undefined && rev.snapshot.graphVersion !== "" ? rev.snapshot.graphVersion : current;
 	}
 
-	/**
-	 * Ends a failure after a read that agrees. The displays hold no frame that they may show, so they get the whole
-	 * recording.
-	 */
-	function recover(): LiveMessage {
+	function validateBatch(batch: readonly SnapshotRevision[], requireSeq: boolean): string | undefined {
+		let prev = lastSeq ?? 0;
+		let candidateVersion = pinnedGraphVersion;
+		for (const rev of batch) {
+			if (requireSeq) {
+				prev = validatePagedSeq(rev.seq, prev);
+			}
+			candidateVersion = nextPinnedVersion(candidateVersion, rev);
+		}
+		return candidateVersion;
+	}
+
+	function repeated(seq: number | undefined, key: string | undefined): boolean {
+		if (key === undefined) return false;
+		if (seq !== undefined && lastSeq !== undefined) return seq === lastSeq;
+		return key === lastKey;
+	}
+
+	function applyRevisions(batch: readonly SnapshotRevision[], requireSeq: boolean): void {
+		const nextVersion = validateBatch(batch, requireSeq);
+		const newest = batch.at(-1);
+		if (newest === undefined) {
+			recoverWithoutNewFrame();
+			return;
+		}
+		const key = requireSeq ? undefined : JSON.stringify(newest.snapshot);
+		if (repeated(newest.seq, key)) {
+			recoverWithoutNewFrame(newest.seq);
+			return;
+		}
+		const added = batch.map(({ snapshot: snap, seq }, index) => {
+			const frame = frameFromSnapshot(snap, seq);
+			return requireSeq ? frame : { ...frame, livePosition: livePosition + index + 1 };
+		});
+		const window = nextWindow(added);
+		// A subscriber copy can fail even for a valid frame. Publish the window and cursor together only after it succeeds.
+		const message = prepareMessage(window, added, nextVersion);
+		lastSeq = newest.seq;
+		lastKey = key;
+		livePosition += added.length;
+		frames = window;
+		placeholder = false;
 		failed = null;
-		return snapshot();
+		pinnedGraphVersion = nextVersion;
+		invokeCallback(options.emit, message);
 	}
 
-	/** The frames that a read added, for displays that hold the ones before `from`. Nothing when it added none. */
-	function framesMessage(from: number): LiveMessage | undefined {
-		const added = checked.frames.slice(from);
-		return added.length === 0
-			? undefined
-			: { type: "frames", from, frames: added, committedMarking: checked.committed };
+	function nextWindow(added: readonly ViewFrame[]): ViewFrame[] {
+		return placeholder ? added.slice(-maxFrames) : [...frames, ...added].slice(-maxFrames);
 	}
 
-	/** Replays what one read of the committed state adds to the log, checks it, and emits it. */
-	function replayRead(state: NetInstanceState): void {
-		const from = checked.frames.length;
-		checked = checkedAfter(state);
-		const update = failed === null ? framesMessage(from) : recover();
-		if (update !== undefined) {
-			safely(() => {
-				options.emit(update);
-			});
+	function prepareMessage(
+		window: readonly ViewFrame[],
+		added: readonly ViewFrame[],
+		version: string | undefined,
+	): LiveMessage {
+		const last = added.at(-1);
+		if (placeholder || failed !== null || frames.length + added.length > maxFrames || last === undefined) {
+			return fullRecording(window, version);
+		}
+		return structuredClone({
+			type: "frames",
+			from: frames.length,
+			frames: added,
+			committedMarking: last.marking,
+			committedInFlight: last.inFlight,
+		});
+	}
+
+	function withRecoveredSequence(seq: number | undefined): ViewFrame[] {
+		const tail = frames.at(-1);
+		if (seq === undefined || lastSeq !== undefined || tail === undefined) return frames;
+		return [...frames.slice(0, -1), { ...tail, seq }];
+	}
+
+	function recoverWithoutNewFrame(seq?: number): void {
+		const window = withRecoveredSequence(seq);
+		if (window === frames && failed === null) return;
+		const message = fullRecording(window, pinnedGraphVersion);
+		frames = window;
+		lastSeq = seq ?? lastSeq;
+		failed = null;
+		invokeCallback(options.emit, message);
+	}
+
+	function isStopped(): boolean {
+		return stopped;
+	}
+
+	async function drainPagedRevisions(readSince: NonNullable<FollowOptions["readSince"]>): Promise<void> {
+		while (!isStopped()) {
+			const beforeSeq = lastSeq;
+			const batch = await readSince(beforeSeq);
+			if (isStopped()) return;
+			applyRevisions(batch, true);
+			if (batch.length === 0 || lastSeq === beforeSeq) return;
 		}
 	}
 
 	async function readOnce(): Promise<void> {
 		try {
-			const state = await options.read();
-			if (!stopped) replayRead(state);
+			if (options.readSince !== undefined) {
+				await drainPagedRevisions(options.readSince);
+				return;
+			}
+			const revision = await options.read();
+			if (!stopped) applyRevisions([revision], false);
 		} catch (error) {
-			fail(error);
+			if (!stopped) recordFailure(error);
 		}
 	}
 
 	async function drain(): Promise<void> {
-		while (pending && !stopped) {
-			pending = false;
-			await readOnce();
+		reading = true;
+		try {
+			while (pending && !stopped) {
+				pending = false;
+				await readOnce();
+			}
+		} finally {
+			reading = false;
 		}
-		reading = false;
 	}
 
 	function wake(): void {
+		if (stopped) return;
 		pending = true;
-		if (reading || stopped) return;
-		reading = true;
-		// The read starts in a microtask, after the caller of this wake has returned. `drain` cannot reject.
-		void Promise.resolve().then(drain);
+		if (!reading) {
+			queueMicrotask(() => {
+				if (!stopped && pending && !reading) {
+					void drain();
+				}
+			});
+		}
 	}
 
 	const unsubscribe = options.subscribe(wake);
 	wake();
+
 	return {
 		snapshot,
+		refresh: () => {
+			wake();
+		},
 		stop: () => {
+			if (stopped) return;
 			stopped = true;
-			unsubscribe();
+			safely(unsubscribe);
 		},
 	};
 }

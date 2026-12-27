@@ -9,11 +9,10 @@ import { operationId } from "@petrus/drivers";
 import type { LiveMessage } from "@petrus/net-view-model";
 import { applyLive } from "@petrus/net-view-model";
 import { placeId, transitionId } from "@petrus/petri-net";
-import type { Committed } from "@petrus/runtime";
 import { describe, expect, test } from "vitest";
 import { currentTestScope } from "../../../test/test-scope.ts";
 import { runBin } from "../bin/petrus.ts";
-import type { CliEnv, CommandRunner, IngressEmit, WatchDirectory } from "../src/index.ts";
+import type { CliEnv, CommandRunner, IngressEmit, ScopedDeliveryResult, WatchDirectory } from "../src/index.ts";
 import {
 	advanceLiveBaseline,
 	canonicalizeSqlitePath,
@@ -72,6 +71,8 @@ colour Sha = "sha-1" | "sha-2"
 colour Base = "" | "sha-1"
 colour Commit = { seq: Seq, sha: Sha, base: Base }
 place (Commits): Commit
+handler [git_commit]
+  variant ok(c: Commit): -c-> (Commits)
 `;
 
 const webhookPnet = `
@@ -79,10 +80,19 @@ net webhook_flow
 colour Status = "ok"
 colour Event = { status: Status }
 place (Events): Event
+handler [webhook_in]
+  variant ok(e: Event): -e-> (Events)
 `;
 
-function fakeCommitted(requestId: string): Committed {
-	return { ingress: { kind: "ingress", requestId, tokens: {}, at: 0 }, fired: [] };
+const batchFileTokenSchema = obj({ file: opt(str()), seq: int() });
+
+function extractFileToken(event: Parameters<IngressEmit>[0]): string {
+	const raw = event.events[0]?.result?.value ?? {};
+	return parseWith(batchFileTokenSchema, raw).file ?? "";
+}
+
+function fakeCommitted(_deliveryKey: string): ScopedDeliveryResult {
+	return { kind: "applied", at: 0, firingIds: [] };
 }
 
 async function flushMicrotasks(turns = 8): Promise<void> {
@@ -198,7 +208,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 		);
 		piPort.attach(host.harness);
 		try {
-			// 1c: Simulate a crash right after ensurePiBinding committed (submitted: false):
+			// 1c: Simulate a crash right after ensurePiBinding committed (submissionId: null):
 			// findByOperationId returns undefined, and retrying spawn reuses the exact same conversationId.
 			const ac = new AbortController();
 			const crashReq = {
@@ -215,7 +225,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 				const key = `${String(ROOT_CONVERSATION_ID)}::op-crash`;
 				const cur = doc.bindings[key];
 				if (cur !== undefined) {
-					doc.bindings[key] = { ...cur, submitted: false };
+					doc.bindings[key] = { ...cur, submissionId: null };
 				}
 			}, ctx);
 			expect(
@@ -329,10 +339,10 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 			// 1h: start with invalid initial tokens (unknown place / bad colour) leaves ZERO active instances!
 			await expect(
 				host.start({ workflowId: "wf-a", initialTokens: { [placeId("nonexistent")]: ["ord-1"] } }),
-			).rejects.toThrow("unknown place");
+			).rejects.toThrow("is not in the net");
 			await expect(
 				host.start({ workflowId: "wf-a", initialTokens: { [placeId("pending")]: ["invalid-colour"] } }),
-			).rejects.toThrow("not valid for place");
+			).rejects.toThrow("is not in Item");
 			expect(await host.listInstances({ includeArchived: true })).toHaveLength(0);
 
 			// 2h: cannot archive an active instance with pending operations until settled!
@@ -385,7 +395,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 				{
 					id: "g1",
 					kind: "git.local",
-					place: "Commits",
+					source: "git_commit",
 					config: { repoPath: "/tmp/r", repoId: "r", pollIntervalMs: 1000 },
 				},
 			],
@@ -437,7 +447,12 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 				pnetSource: webhookPnet,
 				bindings: {},
 				ingress: [
-					{ id: "w1", kind: "webhook.http", place: "Events", config: { path: "/hooks/auto", secret: "s3cr3t" } },
+					{
+						id: "w1",
+						kind: "webhook.http",
+						source: "webhook_in",
+						config: { path: "/hooks/auto", secret: "s3cr3t" },
+					},
 				],
 			});
 			const whInst = await host2.start({ workflowId: "wh-wf" });
@@ -471,20 +486,32 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 			type: "recording",
 			instance: "1",
 			recording: {
-				format: "petrus-recording-1",
+				format: "petrus-recording-2",
 				title: "t",
 				source: "",
 				nodes: [],
 				arcs: [],
 				committedMarking: {},
-				frames: [{ kind: "initial", label: "init", at: null, binding: {}, marking: {}, enabled: [] }],
+				committedInFlight: [],
+				frames: [{ kind: "initial", label: "init", at: null, binding: {}, marking: {}, enabled: [], inFlight: [] }],
 			},
 		};
 		const delta: LiveMessage = {
 			type: "frames",
 			from: 1,
 			committedMarking: { p: ["b", "a"] },
-			frames: [{ kind: "ingress", label: "in", at: 10, binding: {}, marking: { p: ["a", "b"] }, enabled: [] }],
+			committedInFlight: [],
+			frames: [
+				{
+					kind: "external",
+					label: "in",
+					at: 10,
+					binding: {},
+					marking: { p: ["a", "b"] },
+					enabled: [],
+					inFlight: [],
+				},
+			],
 		};
 		const merged = advanceLiveBaseline(initial, delta);
 		expect(merged.type).toBe("recording");
@@ -510,13 +537,11 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 			fireChange = onChange;
 			return () => undefined;
 		};
-		const fileTokenSchema = obj({ file: opt(str()), seq: int() });
 		const emittedFiles: string[] = [];
 		const errors: unknown[] = [];
 		let releaseA: (() => void) | undefined;
 		const emit: IngressEmit = async (event) => {
-			const token = parseWith(fileTokenSchema, event.tokens[placeId("Saves")]?.[0] ?? {});
-			emittedFiles.push(token.file ?? "");
+			emittedFiles.push(extractFileToken(event));
 			if (emittedFiles.length === 1) {
 				await new Promise<void>((r) => {
 					releaseA = r;
@@ -524,7 +549,7 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 			}
 			return fakeCommitted(event.requestId);
 		};
-		const handle = await fsWatchIngress.start({ directory: "/tmp/abc", place: "Saves", settleMs: 100 }, emit, {
+		const handle = await fsWatchIngress.start({ directory: "/tmp/abc", source: "fs_save", settleMs: 100 }, emit, {
 			clock,
 			setTimer: clock.setTimer,
 			bootId: "abc",
@@ -697,13 +722,13 @@ describe("Stage 3 review regressions (Section 1 & Section 2)", () => {
 			createClient: () => ({
 				health: () => Promise.resolve({ ok: true }),
 				call: (_m, args) => {
-					emittedReqs.push(String(args.requestId));
+					emittedReqs.push(String(args.deliveryKey));
 					return Promise.resolve({ ok: true });
 				},
 			}),
 		};
-		await runCli(["emit", "1", "--place", "pending", "--token", '"ord-1"'], emitEnv);
-		await runCli(["emit", "1", "--place", "pending", "--token", '"ord-2"'], emitEnv);
+		await runCli(["emit", "1", "--source", "arrive", "--value", '"ord-1"'], emitEnv);
+		await runCli(["emit", "1", "--source", "arrive", "--value", '"ord-2"'], emitEnv);
 		expect(emittedReqs[0]).not.toBe(emittedReqs[1]);
 
 		// 2i: server startup error closes opened host cleanly (no leaked lock)

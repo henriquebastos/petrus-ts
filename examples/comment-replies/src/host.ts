@@ -1,22 +1,31 @@
 import type { Context } from "@earendil-works/chord/context";
-import type { NetInstance, Occurrence } from "@petrus/runtime";
+import type { Harness } from "@earendil-works/pi-durable";
+import { deliverScopedInTx, hostIntegrationScope } from "@petrus/host";
+import type { NetInstance } from "@petrus/runtime";
 import type { Delivery } from "./deliveries.ts";
 import { toBatch } from "./deliveries.ts";
 
 export type Handled =
-	| { readonly kind: "handled"; readonly requestId: string; readonly fired: readonly Occurrence[] }
+	| { readonly kind: "handled"; readonly requestId: string; readonly status: "applied" | "repeated" }
 	| { readonly kind: "ignored"; readonly reason: string };
 
-/**
- * Adds a delivery's batch. The enqueue steps the net until nothing fires, in the commit that adds the batch, and
- * `fired` is what those steps fired. It is safe to call again with the same delivery, for example after a crash or a
- * lost reply: the enqueue adds nothing and fires nothing.
- */
-export async function handleDelivery(instance: NetInstance, delivery: Delivery, context: Context): Promise<Handled> {
+type Host = { readonly instance: NetInstance; readonly harness: Harness };
+
+/** Commit the GitHub receipt and the source firing together. Durable tasks answer comments later. */
+export async function handleDelivery(
+	{ harness, instance }: Host,
+	delivery: Delivery,
+	context: Context,
+): Promise<Handled> {
 	const translated = toBatch(delivery);
 	if (translated.kind === "ignored") {
 		return translated;
 	}
-	const { fired } = await instance.enqueue(translated.batch, context);
-	return { kind: "handled", requestId: translated.batch.requestId, fired };
+	const { requestId, events } = translated.batch;
+	const request = { integration: hostIntegrationScope("github"), deliveryKey: requestId, events };
+	const receipt = await harness.commit(
+		(tx) => deliverScopedInTx(tx, instance.conversationId, instance, request),
+		context,
+	);
+	return { kind: "handled", requestId, status: receipt.kind };
 }

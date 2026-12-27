@@ -1,4 +1,6 @@
 export type {
+	DeliveryReceipt,
+	DeliveryReceiptsState,
 	ExternalAgentBindingsState,
 	SensorCursorsState,
 	StoredInstanceRecord,
@@ -10,6 +12,7 @@ export {
 	archiveInstanceInTx,
 	collectActiveVersionIds,
 	computeWorkflowHash,
+	DeliveryReceiptsDoc,
 	ExternalAgentBindingsDoc,
 	markInstanceInitializedInTx,
 	recordInstanceInTx,
@@ -19,6 +22,20 @@ export {
 	upsertWorkflowVersion,
 	WorkflowCatalogDoc,
 } from "./catalog.ts";
+export type { ScopedCursorUpdate, ScopedDeliveryRequest, ScopedDeliveryResult } from "./delivery.ts";
+export {
+	canonicalDeliveryFingerprint,
+	commitScopedDelivery,
+	deliverScopedInTx,
+	detachScopedDeliveryRequest,
+	detachSourceEvent,
+	hostIntegrationScope,
+	lookupArchivedDeliveryReceipt,
+	scopedCursorKey,
+	scopedMetadataKey,
+	scopedReceiptKey,
+	sensorIntegrationScope,
+} from "./delivery.ts";
 export type { ParsedCliArgs } from "./cli-args.ts";
 export { boolFlag, intFlag, parseCliArgs, portFlag, stringFlag } from "./cli-args.ts";
 export type {
@@ -60,11 +77,12 @@ export {
 } from "./facet.ts";
 export type {
 	AbortInput,
+	BrokenInstanceItem,
 	CheckWorkflowInput,
 	DecideInput,
+	DeliverInput,
 	DeployWorkflowInput,
 	DeployWorkflowResult,
-	EnqueueInput,
 	FaultedOperationItem,
 	InboxPendingItem,
 	InboxSnapshot,
@@ -77,6 +95,8 @@ export type {
 	PlayWorkflowInput,
 	RaiseStartLimitInput,
 	ResolveInput,
+	RetrySchedulingInput,
+	SchedulingFaultItem,
 	SettleInput,
 	StartInstanceInput,
 	StartInstanceResult,
@@ -88,6 +108,7 @@ export type {
 	IngressDefinition,
 	IngressEmit,
 	IngressEnv,
+	IngressEvent,
 	IngressExtension,
 	IngressHandle,
 	IngressRegistry,
@@ -110,23 +131,28 @@ export { createAntigravityCliAgentPort, createCmdAgentPort, createNodeShellRunne
 export type { PiAgentBinding, PiAgentBindingsState, PiAgentPort, PiAgentPortOptions } from "./pi-agent-port.ts";
 export {
 	createPiAgentPort,
-	piAgentBridgeExtension,
 	PiAgentBindingsDoc,
 	piSubmissionRequestId,
 } from "./pi-agent-port.ts";
+export { followInbox } from "./projection-refresher.ts";
+export type { MaterializedRevision, RevisionEntry, RevisionPage, RevisionStore } from "./revision-store.ts";
+export { createSqliteRevisionStore } from "./revision-store.ts";
 export {
 	abortRpcArgsSchema,
 	checkRpcArgsSchema,
 	decideRpcArgsSchema,
+	deliverRpcArgsSchema,
 	deployRpcArgsSchema,
 	emptyRpcArgsSchema,
-	enqueueRpcArgsSchema,
 	instanceIdRpcArgsSchema,
 	jsonValueSchema,
 	listInstancesRpcArgsSchema,
+	listRevisionsRpcArgsSchema,
 	playRpcArgsSchema,
 	raiseStartLimitRpcArgsSchema,
+	readRevisionRpcArgsSchema,
 	resolveRpcArgsSchema,
+	retrySchedulingRpcArgsSchema,
 	rpcResponseSchema,
 	rpcValidators,
 	settleRpcArgsSchema,
@@ -148,7 +174,15 @@ export { builtinIngressSensors, createDefaultIngressRegistry } from "./sensors/b
 export type { FsWatchSensorConfig } from "./sensors/fs-watch.ts";
 export { fsWatchConfigSchema, fsWatchIngress, nodeWatchDirectory } from "./sensors/fs-watch.ts";
 export type { GitCursorState, GitLocalSensorConfig, GitPendingCommit } from "./sensors/git-local.ts";
-export { gitLocalConfigSchema, gitLocalIngress, nodeCommandRunner } from "./sensors/git-local.ts";
+export {
+	gitCommitMetadataKey,
+	gitCommitRequestId,
+	gitCursorKey,
+	gitLocalConfigSchema,
+	gitLocalIngress,
+	gitSensorScopeKey,
+	nodeCommandRunner,
+} from "./sensors/git-local.ts";
 export type { WebhookHttpSensorConfig } from "./sensors/webhook-http.ts";
 export { signWebhookPayload, webhookHttpConfigSchema, webhookHttpIngress } from "./sensors/webhook-http.ts";
 export type { PetrusClient, PetrusClientTarget, PetrusServer, PetrusServerOptions, UiAsset } from "./server.ts";

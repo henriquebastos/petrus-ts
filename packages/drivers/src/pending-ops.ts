@@ -2,6 +2,8 @@ import type { Context } from "@earendil-works/chord/context";
 import { copyJson } from "@earendil-works/chord/json";
 import type { ConversationDocToken, ConversationId, Harness, JsonObject, TaskId, Tx } from "@earendil-works/pi-durable";
 import { defineDoc } from "@earendil-works/pi-durable";
+import { arr, bool, compile, int, map, num, obj, opt, str, unknown } from "@earendil-works/pi-schema";
+import { BrokenNetInstance } from "@petrus/runtime";
 import type { TransitionId } from "@petrus/petri-net";
 import type { ArtifactId } from "./artifacts.ts";
 
@@ -77,6 +79,7 @@ type StoredPendingOp = Omit<
 	"options" | "allowedVariants" | "nullAcceptedVariants" | "variantColourNames"
 > & {
 	readonly options?: DecisionOption[];
+	readonly workerKind?: string;
 	readonly allowedVariants: string[];
 	readonly nullAcceptedVariants?: string[];
 	readonly variantColourNames?: Record<string, string>;
@@ -100,6 +103,45 @@ export type PendingOpsState = {
 	readonly settledMeta?: Readonly<Record<string, SettledOperationMeta>>;
 };
 
+const pendingEntries = compile(
+	map(
+		obj({
+			operationId: str({ minLength: 1 }),
+			workerKind: opt(str({ minLength: 1 })),
+			taskId: int({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+			instanceId: int(),
+			transition: str(),
+			kind: str(),
+			prompt: opt(str()),
+			options: opt(arr(obj({ variant: str(), label: str(), description: opt(str()) }))),
+			allowedVariants: arr(str()),
+			nullAcceptedVariants: opt(arr(str())),
+			variantColourNames: opt(map(str())),
+			variantSchemas: opt(map(map(unknown()))),
+			binding: opt(map(unknown())),
+			delivered: opt(bool()),
+			dispatched: opt(bool()),
+			dispatchFailed: opt(bool()),
+			conversationId: opt(str()),
+			targetConversationId: opt(str()),
+			profile: opt(str()),
+			createdAt: num(),
+			deadlineAt: opt(num()),
+		}),
+	),
+);
+
+export function checkPendingEntries(state: PendingOpsState, conversationId: ConversationId): void {
+	if (!pendingEntries.check(state.ops)) {
+		throw new BrokenNetInstance("invalid stored pending operations");
+	}
+	for (const [key, op] of Object.entries(state.ops)) {
+		if (op.instanceId !== conversationId || op.operationId !== key) {
+			throw new BrokenNetInstance("stored pending operation does not match its instance or key");
+		}
+	}
+}
+
 /** Reader surface used to inspect active pending operations while reconciling terminal/faulted tasks. */
 export type PendingOpsReader = Pick<Harness, "snapshot" | "getTask">;
 
@@ -119,9 +161,14 @@ export const PendingOpsDoc: ConversationDocToken<PendingOpsState> = defineDoc<Pe
 });
 
 /** Records or updates an active pending operation inside a Pi Durable transaction. */
-export async function recordPendingOp(tx: Tx, conversationId: ConversationId, op: PendingOp): Promise<void> {
+export async function recordPendingOp(
+	tx: Tx,
+	conversationId: ConversationId,
+	op: PendingOp,
+	workerKind?: string,
+): Promise<void> {
 	const draft = await tx.doc(PendingOpsDoc, conversationId);
-	draft.ops[op.operationId] = clonePendingOp(op);
+	draft.ops[op.operationId] = { ...clonePendingOp(op), ...(workerKind === undefined ? {} : { workerKind }) };
 }
 
 /** Branded identifiers passed to `updatePendingOpConversation` so operation and agent conversation IDs cannot be swapped. */
@@ -210,9 +257,10 @@ export async function listPendingOps(
 	if (state === undefined) {
 		return [];
 	}
+	checkPendingEntries(state, conversationId);
 	const live: PendingOp[] = [];
 	for (const op of Object.values(state.ops)) {
-		if (await isTaskLive(host, op.taskId, context)) {
+		if (await isTaskLive(host, op, context)) {
 			live.push(clonePendingOp(op));
 		}
 	}
@@ -245,11 +293,33 @@ export async function findPendingOpByConversation(
 	return matches.length === 1 ? matches[0] : undefined;
 }
 
-async function isTaskLive(host: PendingOpsReader, taskId: TaskId, context: Context): Promise<boolean> {
-	const task = await host.getTask(taskId, context);
+const worker = compile(obj({ id: str(), transition: str() }, { open: true }));
+
+type IndexedOp = PendingOp & { readonly workerKind?: string };
+
+function matchesWorker(op: IndexedOp, input: unknown): boolean {
+	const parsed = worker.validate(input);
+	return parsed.ok && parsed.value.id === op.operationId && parsed.value.transition === op.transition;
+}
+
+export function checkPendingWorker(
+	op: IndexedOp,
+	task: { readonly conversationId: ConversationId; readonly input: unknown; readonly kind: string },
+): void {
+	if (task.conversationId !== op.instanceId)
+		throw new BrokenNetInstance("pending operation references a task in another instance");
+	if (op.workerKind === undefined) return;
+	if (op.workerKind !== task.kind || !matchesWorker(op, task.input)) {
+		throw new BrokenNetInstance("pending operation references another firing");
+	}
+}
+
+async function isTaskLive(host: PendingOpsReader, op: PendingOp, context: Context): Promise<boolean> {
+	const task = await host.getTask(op.taskId, context);
 	if (task === undefined) {
 		return false;
 	}
+	checkPendingWorker(op, task);
 	return task.state.status !== "terminal" && task.state.status !== "completing";
 }
 

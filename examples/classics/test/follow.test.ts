@@ -1,14 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createModels } from "@earendil-works/pi-ai";
-import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import { openDemoStorage } from "@petrus/example-pr-review/demo-storage";
 import { fc, test } from "@fast-check/vitest";
 import type { LiveMessage, LiveView } from "@petrus/net-view-model";
 import { applyLive } from "@petrus/net-view-model";
 import { definitionOrder } from "@petrus/petri-net";
-import type { NetInstance, Runtime } from "@petrus/runtime";
 import { createRuntime } from "@petrus/runtime";
-import { followLog, replay } from "@petrus/runtime-replay";
+import { followInstance } from "@petrus/runtime-replay";
 import { expect } from "vitest";
 import { initialMarking, producerConsumer, producerConsumerHandlers } from "../src/producer-consumer.ts";
 
@@ -26,12 +24,7 @@ function viewOf(messages: readonly LiveMessage[]): LiveView {
 	return view;
 }
 
-/** The bounded buffer on a real Harness over memory storage, with a clock of logical ticks. */
-async function openRun(): Promise<{
-	readonly runtime: Runtime;
-	readonly harness: Harness;
-	readonly instance: NetInstance;
-}> {
+async function openRun(): ReturnType<typeof openDemoStorage> {
 	let time = 0;
 	const clock = { now: () => time++ };
 	const runtime = createRuntime({
@@ -46,42 +39,27 @@ async function openRun(): Promise<{
 		clock,
 		startLimit: 100,
 	});
-	const registry = createRegistry();
-	registry.install(runtime.extension);
-	const harness = await Harness.open(
-		new MemoryStorage(),
-		{ models: createModels(), registry, now: clock.now },
-		context,
-	);
-	return { runtime, harness, instance: runtime.instance(harness, (await harness.root(context)).id) };
+	return openDemoStorage(runtime, { now: clock.now });
 }
 
 /** A display that connects gets the snapshot of that moment, and then the messages emitted after it. */
 type Connection = { readonly snapshot: LiveMessage; readonly emittedBefore: number };
 
-/** Waits until the follower has emitted the frames of the whole log: its last read comes after the run is idle. */
-async function caughtUp(emitted: readonly LiveMessage[], frames: number): Promise<void> {
-	const sent = (): number =>
-		emitted.reduce((count, message) => count + (message.type === "frames" ? message.frames.length : 0), 1);
-	for (let turn = 0; sent() < frames; turn += 1) {
-		if (turn === 1_000) throw new Error("the follower did not reach the end of the log");
-		await new Promise((resolve) => setImmediate(resolve));
-	}
-}
-
 test.prop([fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 3 })], { numRuns: 20 })(
-	"a display that connects at any commit of a real run ends with the replay of the committed log and the committed marking",
+	"a display that connects at any commit of a real run ends with all committed revisions and the committed marking",
 	async (orders, capacity) => {
-		const { runtime, harness, instance } = await openRun();
+		const session = await openRun();
+		const { harness, instance, readSince } = session;
 		const emitted: LiveMessage[] = [];
 		const reported: unknown[] = [];
 		const connections: Connection[] = [];
-		const follower = followLog({
-			net: runtime.net,
+		const follower = followInstance({
+			net: producerConsumer,
 			instance: "run",
 			title: "Producer & consumer",
 			source: "test",
-			read: () => instance.state(context),
+			read: async () => ({ snapshot: await instance.state(context) }),
+			readSince,
 			// Durable calls this inside its commit, so the follower must not read there; a display connects here.
 			subscribe: (wake) => {
 				const observation = harness.observeCommits({
@@ -100,14 +78,15 @@ test.prop([fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 3 })], { nu
 		});
 		connections.push({ snapshot: follower.snapshot(), emittedBefore: 0 });
 		try {
-			await instance.enqueue({ requestId: "initial", tokens: initialMarking(orders, capacity) }, context);
+			await instance.initialize(initialMarking(orders, capacity), context);
+			harness.resume();
 			await harness.waitForIdle(context);
 			const state = await instance.state(context);
-			const whole = replay(runtime.net, state.log);
-			await caughtUp(emitted, whole.length);
+			const whole = (await session.recording("Producer & consumer", "test")).frames;
+			await expect.poll(() => viewOf([follower.snapshot()]).recording?.frames.length).toBe(whole.length);
 			follower.stop();
 			expect(reported).toStrictEqual([]);
-			expect(emitted.at(-1)).toMatchObject({ type: "frames", committedMarking: state.marking });
+			expect(viewOf(emitted).recording?.committedMarking).toStrictEqual(state.marking);
 			expect(connections.length).toBeGreaterThan(orders * 4);
 			for (const { snapshot, emittedBefore } of connections) {
 				const view = viewOf([snapshot, ...emitted.slice(emittedBefore)]);
@@ -116,7 +95,8 @@ test.prop([fc.integer({ min: 1, max: 4 }), fc.integer({ min: 1, max: 3 })], { nu
 				expect(view.recording?.committedMarking).toStrictEqual(state.marking);
 			}
 		} finally {
-			await harness.close(context);
+			follower.stop();
+			await session.close();
 		}
 	},
 );

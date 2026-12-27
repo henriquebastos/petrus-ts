@@ -58,6 +58,5 @@ handler [diagnose_and_fix]
 marking initial (ci_cursor) <- 0
 marking initial (fix_budget) <- 1
 marking initial (ci_green) <- 0
-invariant "one ci run" (ci_cursor) + (ci_queue) + (run_ci:busy) + (ci_event) = 1
-invariant "one fix budget" (fix_budget) + (fix_request) + (diagnose_and_fix:busy) = 1
-invariant "one ci green" (ci_green) = 1
+invariant "one ci run" (ci_cursor) + (ci_queue) + [start_ci] + [run_ci] + (ci_event) + [discard_stale_ci] + [ci_passed] + [ci_failed] + [budget_spent] = 1
+invariant "one fix budget" (fix_budget) + (fix_request) + [ci_failed] + [budget_spent] + [diagnose_and_fix] = 1

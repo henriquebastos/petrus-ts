@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import { activeWaitLabels, createIsolatedScope, createResourceLifecycle } from "../../../test/test-scope.ts";
 import { createRuntime } from "../src/index.ts";
-import { jobsBatch, work, workOptions } from "./abort-properties.ts";
+import { jobsEvents, work, workOptions } from "./abort-properties.ts";
 import { context, createClock, createDisk, inProcess } from "./disk.ts";
 import { immediateExecution } from "./native-execution.ts";
 
@@ -33,7 +33,7 @@ describe("per-test teardown scope and stuck-wait diagnostics in runtime tests", 
 					releaseGate();
 				});
 				const instance = runtime.instance(proc.harness, (await proc.harness.root(context)).id);
-				await instance.enqueue(jobsBatch(["j1"], 1), context);
+				await instance.deliver(jobsEvents(["j1"], 1), context);
 				proc.harness.resume();
 				await started;
 				throw new Error("prompt-assertion-failure");

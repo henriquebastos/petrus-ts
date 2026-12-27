@@ -14,7 +14,7 @@ import type {
 import { openPetrusHost } from "@petrus/host";
 import { definitionOrder } from "@petrus/petri-net";
 import type { Clock } from "@petrus/runtime";
-import { createReadinessIngressRegistry, readCommitMetadata } from "./ingress.ts";
+import { readCommitMetadata } from "./ingress.ts";
 import type { ReadinessManifestOptions } from "./manifest.ts";
 import { loadReadinessManifest } from "./manifest.ts";
 import { createReviewMemoryAgentPort, parseReviewWorkBinding, saveReviewFindings } from "./review-memory.ts";
@@ -142,7 +142,6 @@ export async function openReadinessHost(
 			policy: definitionOrder,
 			agentPort,
 			shellRunner: buildShellRunner(options, holder),
-			ingressRegistry: createReadinessIngressRegistry(),
 		},
 		context,
 	);

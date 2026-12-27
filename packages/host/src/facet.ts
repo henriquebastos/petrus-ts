@@ -21,20 +21,24 @@ import { compile } from "@earendil-works/pi-schema";
 import { artifactId } from "@petrus/drivers";
 import type { LiveMessage } from "@petrus/net-view-model";
 import type { Marking } from "@petrus/petri-net";
-import { placeId } from "@petrus/petri-net";
+import { placeId, transitionId } from "@petrus/petri-net";
+import { createProjectionRefresher } from "./projection-refresher.ts";
 import type { InboxSnapshot, InstanceSummary, PetrusHost } from "./host-engine.ts";
 import {
 	abortRpcArgsSchema,
 	checkRpcArgsSchema,
 	decideRpcArgsSchema,
+	deliverRpcArgsSchema,
 	deployRpcArgsSchema,
-	enqueueRpcArgsSchema,
 	instanceIdRpcArgsSchema,
 	jsonValueSchema,
 	listInstancesRpcArgsSchema,
+	listRevisionsRpcArgsSchema,
 	playRpcArgsSchema,
 	raiseStartLimitRpcArgsSchema,
+	readRevisionRpcArgsSchema,
 	resolveRpcArgsSchema,
+	retrySchedulingRpcArgsSchema,
 	rpcValidators,
 	settleRpcArgsSchema,
 	startRpcArgsSchema,
@@ -54,7 +58,10 @@ type PetrusHostMethodMap = {
 	readonly play: Method<typeof playRpcArgsSchema>;
 	readonly deploy: Method<typeof deployRpcArgsSchema>;
 	readonly start: Method<typeof startRpcArgsSchema>;
-	readonly enqueue: Method<typeof enqueueRpcArgsSchema>;
+	readonly deliver: Method<typeof deliverRpcArgsSchema>;
+	readonly retryScheduling: Method<typeof retrySchedulingRpcArgsSchema>;
+	readonly listRevisions: Method<typeof listRevisionsRpcArgsSchema>;
+	readonly readRevision: Method<typeof readRevisionRpcArgsSchema>;
 	readonly settle: Method<typeof settleRpcArgsSchema>;
 	readonly decide: Method<typeof decideRpcArgsSchema>;
 	readonly abort: Method<typeof abortRpcArgsSchema>;
@@ -73,7 +80,10 @@ const hostMethods: PetrusHostMethodMap = {
 	play: method(playRpcArgsSchema, unknown()),
 	deploy: method(deployRpcArgsSchema, unknown()),
 	start: method(startRpcArgsSchema, unknown()),
-	enqueue: method(enqueueRpcArgsSchema, unknown()),
+	deliver: method(deliverRpcArgsSchema, unknown()),
+	retryScheduling: method(retrySchedulingRpcArgsSchema, unknown()),
+	listRevisions: method(listRevisionsRpcArgsSchema, unknown()),
+	readRevision: method(readRevisionRpcArgsSchema, unknown()),
 	settle: method(settleRpcArgsSchema, unknown()),
 	decide: method(decideRpcArgsSchema, unknown()),
 	abort: method(abortRpcArgsSchema, unknown()),
@@ -89,7 +99,7 @@ const hostMethods: PetrusHostMethodMap = {
 /**
  * Chord v2 remote contract for the headless Petrus host command/query surface.
  * Exposes watchable `inboxState` and `instancesState` projections plus the canonical command/query methods
- * (`check`, `play`, `deploy`, `start`, `enqueue`, `settle`, `decide`, `abort`, `resolve`, `raiseStartLimit`,
+ * (`check`, `play`, `deploy`, `start`, `deliver`, `retryScheduling`, `listRevisions`, `readRevision`, `settle`, `decide`, `abort`, `resolve`, `raiseStartLimit`,
  * `archive`, `listInstances`, `listVersions`, `inbox`, `snapshot`).
  */
 export const PetrusHostContract: Contract<{
@@ -126,7 +136,7 @@ export const PetrusHostContract: Contract<{
 });
 
 /**
- * Chord v2 remote contract streaming on-demand `followLog` frames for one viewed instance.
+ * Chord v2 remote contract streaming on-demand `followInstance` frames for one viewed instance.
  * `latest` always maintains a complete baseline (`recording` / `starting` / `failed`) so newly attached viewers
  * initialize cleanly with `applyLive(null, value)`, while `frame` emits incremental deltas.
  */
@@ -206,6 +216,7 @@ function mergeFramesIntoBaseline(
 			...current.recording,
 			frames: merged,
 			committedMarking: delta.committedMarking,
+			committedInFlight: delta.committedInFlight,
 		},
 	};
 }
@@ -215,19 +226,24 @@ function serveHostObject<P extends Principal>(
 	self: Self<P>,
 	options: CreatePetrusFacetOptions,
 ): Implementation<typeof PetrusHostContract> {
-	const inboxWritable = self.writable<InboxSnapshot>({ pendingOps: [], faultedOps: [], pausedBudgets: [] });
+	const inboxWritable = self.writable<InboxSnapshot>({
+		pendingOps: [],
+		faultedOps: [],
+		pausedBudgets: [],
+		schedulingFaults: [],
+		brokenInstances: [],
+	});
 	const instancesWritable = self.writable<readonly InstanceSummary[]>([]);
-	const refresh = (): void => {
-		void refreshProjections(engine, inboxWritable, instancesWritable, options.onRefreshError);
-	};
+	const refresher = createProjectionRefresher(engine, inboxWritable, instancesWritable, options.onRefreshError);
 	self.open(
 		async () => {
 			// Subscribe BEFORE initial refresh so commits racing with startup are never lost.
-			const unsubscribe = engine.watchChanges(refresh);
-			await refreshProjections(engine, inboxWritable, instancesWritable, options.onRefreshError);
+			const unsubscribe = engine.watchChanges(refresher.schedule);
+			await refresher.refreshNow();
 			return unsubscribe;
 		},
 		(unsubscribe) => {
+			refresher.stop();
 			unsubscribe();
 		},
 	);
@@ -264,21 +280,6 @@ function serveLiveObject<P extends Principal>(
 	};
 }
 
-async function refreshProjections(
-	engine: PetrusHost,
-	inboxState: { readonly set: (value: InboxSnapshot) => void },
-	instancesState: { readonly set: (value: readonly InstanceSummary[]) => void },
-	onError?: (error: unknown) => void,
-): Promise<void> {
-	try {
-		const [inbox, instances] = await Promise.all([engine.inbox(), engine.listInstances()]);
-		inboxState.set(inbox);
-		instancesState.set(instances);
-	} catch (error) {
-		onError?.(error);
-	}
-}
-
 function buildHostMembers(
 	engine: PetrusHost,
 	inboxWatchable: Watchable<unknown>,
@@ -292,7 +293,10 @@ function buildHostMembers(
 		play: (args, ctx) => invokeKnownRpc(engine, "play", args, ctx),
 		deploy: (args, ctx) => invokeKnownRpc(engine, "deploy", args, ctx),
 		start: (args, ctx) => invokeKnownRpc(engine, "start", args, ctx),
-		enqueue: (args, ctx) => invokeKnownRpc(engine, "enqueue", args, ctx),
+		deliver: (args, ctx) => invokeKnownRpc(engine, "deliver", args, ctx),
+		retryScheduling: (args, ctx) => invokeKnownRpc(engine, "retryScheduling", args, ctx),
+		listRevisions: (args, ctx) => invokeKnownRpc(engine, "listRevisions", args, ctx),
+		readRevision: (args, ctx) => invokeKnownRpc(engine, "readRevision", args, ctx),
 		settle: (args, ctx) => invokeKnownRpc(engine, "settle", args, ctx),
 		decide: (args, ctx) => invokeKnownRpc(engine, "decide", args, ctx),
 		abort: (args, ctx) => invokeKnownRpc(engine, "abort", args, ctx),
@@ -363,18 +367,60 @@ async function dispatchStartOrEnqueue(
 	if (methodName === "start") {
 		return dispatchStart(host, requireValid(rpcValidators.start, rawArgs), context);
 	}
-	if (methodName === "enqueue") {
-		const args = requireValid(rpcValidators.enqueue, rawArgs);
+	if (methodName === "deliver") {
+		return dispatchDeliver(host, rawArgs, context);
+	}
+	return dispatchSchedulingOrRevision(host, methodName, rawArgs, context);
+}
+
+async function dispatchDeliver(host: PetrusHost, rawArgs: unknown, context: Context): Promise<JsonValue> {
+	const args = requireValid(rpcValidators.deliver, rawArgs);
+	return serializeJson(
+		await host.deliver(
+			{
+				instanceId: asConversationId(args.instanceId),
+				integration: args.integration,
+				deliveryKey: args.deliveryKey,
+				events: args.events.map((event) => ({
+					transition: transitionId(event.transition),
+					...(event.binding !== undefined ? { binding: event.binding } : {}),
+					...(event.result !== undefined ? { result: event.result } : {}),
+				})),
+				...(args.contentKey !== undefined ? { contentKey: args.contentKey } : {}),
+			},
+			context,
+		),
+	);
+}
+
+async function dispatchSchedulingOrRevision(
+	host: PetrusHost,
+	methodName: string,
+	rawArgs: unknown,
+	context: Context,
+): Promise<JsonValue | undefined> {
+	if (methodName === "retryScheduling") {
+		const args = requireValid(rpcValidators.retryScheduling, rawArgs);
 		return serializeJson(
-			await host.enqueue(
-				{
-					instanceId: asConversationId(args.instanceId),
-					requestId: args.requestId,
-					tokens: toMarking(args.tokens),
-				},
+			await host.retryScheduling(
+				{ instanceId: asConversationId(args.instanceId), expectedTaskId: args.expectedTaskId },
 				context,
 			),
 		);
+	}
+	if (methodName === "listRevisions") {
+		const args = requireValid(rpcValidators.listRevisions, rawArgs);
+		return serializeJson(
+			await host.listRevisions(
+				asConversationId(args.instanceId),
+				{ afterSeq: args.afterSeq, limit: args.limit },
+				context,
+			),
+		);
+	}
+	if (methodName === "readRevision") {
+		const args = requireValid(rpcValidators.readRevision, rawArgs);
+		return serializeJson(await host.readRevision(asConversationId(args.instanceId), args.seq, context));
 	}
 	return undefined;
 }
@@ -567,8 +613,26 @@ async function invokeChordStartOrEnqueue(
 	if (methodName === "start") {
 		return { value: await proxy.start(requireValid(rpcValidators.start, rawArgs), context) };
 	}
-	if (methodName === "enqueue") {
-		return { value: await proxy.enqueue(requireValid(rpcValidators.enqueue, rawArgs), context) };
+	if (methodName === "deliver") {
+		return { value: await proxy.deliver(requireValid(rpcValidators.deliver, rawArgs), context) };
+	}
+	return invokeChordSchedulingOrRevision(proxy, methodName, rawArgs, context);
+}
+
+async function invokeChordSchedulingOrRevision(
+	proxy: Reference<typeof PetrusHostContract>,
+	methodName: string,
+	rawArgs: unknown,
+	context: Context,
+): Promise<MatchedCall | undefined> {
+	if (methodName === "retryScheduling") {
+		return { value: await proxy.retryScheduling(requireValid(rpcValidators.retryScheduling, rawArgs), context) };
+	}
+	if (methodName === "listRevisions") {
+		return { value: await proxy.listRevisions(requireValid(rpcValidators.listRevisions, rawArgs), context) };
+	}
+	if (methodName === "readRevision") {
+		return { value: await proxy.readRevision(requireValid(rpcValidators.readRevision, rawArgs), context) };
 	}
 	return undefined;
 }

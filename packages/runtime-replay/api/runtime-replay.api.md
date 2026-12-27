@@ -4,47 +4,59 @@
 
 ```ts
 
-import type { HandlerVariants } from '@petrus/net-view-model';
 import type { LiveMessage } from '@petrus/net-view-model';
-import type { LogEntry } from '@petrus/runtime';
-import type { Marking } from '@petrus/petri-net';
 import type { Net } from '@petrus/petri-net';
-import type { NetInstanceState } from '@petrus/runtime';
+import type { NetInstanceSnapshot } from '@petrus/runtime';
+import type { Recording } from '@petrus/net-view-model';
 import type { ViewFrame } from '@petrus/net-view-model';
+
+// @public
+export const DEFAULT_MAX_LIVE_FRAMES = 500;
 
 // @public
 export type Follower = {
     readonly snapshot: () => LiveMessage;
+    readonly refresh: () => void;
     readonly stop: () => void;
 };
 
 // @public
-export function followLog(options: FollowOptions): Follower;
+export function followInstance(options: FollowOptions): Follower;
 
 // @public
 export type FollowOptions = {
     readonly net: Net;
-    readonly handlerVariants?: HandlerVariants;
     readonly instance: string;
     readonly title: string;
     readonly source: string;
-    readonly read: () => Promise<NetInstanceState>;
+    readonly graphVersion?: string | undefined;
+    readonly maxFrames?: number | undefined;
+    readonly read: () => Promise<SnapshotRevision>;
+    readonly readSince?: ((afterSeq: number | undefined) => Promise<readonly (SnapshotRevision & {
+        readonly seq: number;
+    })[]>) | undefined;
     readonly subscribe: (wake: () => void) => () => void;
     readonly emit: (message: LiveMessage) => void;
     readonly report: (error: unknown) => void;
 };
 
 // @public
-export function replay(net: Net, log: readonly LogEntry[]): readonly ViewFrame[];
+export function frameFromSnapshot(snapshot: NetInstanceSnapshot, seq?: number): ViewFrame;
 
 // @public
-export type Replayed = {
-    readonly marking: Marking;
-    readonly frame: ViewFrame;
+export function recordingFromSnapshots(options: {
+    readonly net: Net;
+    readonly title: string;
+    readonly source: string;
+    readonly graphVersion?: string | undefined;
+    readonly snapshots: readonly SnapshotRevision[];
+}): Recording;
+
+// @public
+export type SnapshotRevision = {
+    readonly snapshot: NetInstanceSnapshot;
+    readonly seq?: number | undefined;
 };
-
-// @public
-export function replayEntry(net: Net, before: Marking, entry: LogEntry): Replayed;
 
 // (No @packageDocumentation comment for this package)
 

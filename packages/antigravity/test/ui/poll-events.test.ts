@@ -121,12 +121,20 @@ test("live polling hydrates a cold 1-frame recording quickly, tracks cursors, an
 		() =>
 			Promise.resolve({
 				ok: true,
-				value: { type: "recording", instance: "sync@1", recording: { frames: [{ at: 0 }] } },
+				value: { type: "recording", instance: "sync@1", recording: { frames: [{ at: 0, seq: 11 }] } },
 			}),
 		() =>
 			Promise.resolve({
 				ok: true,
-				value: { type: "frames", from: 1, frames: [{ at: 1 }, { at: 2 }], committedMarking: {} },
+				value: {
+					type: "frames",
+					from: 1,
+					frames: [
+						{ at: 1, seq: 24 },
+						{ at: 2, seq: 35 },
+					],
+					committedMarking: {},
+				},
 			}),
 		() => Promise.resolve({ ok: true, value: null }),
 		() =>
@@ -158,13 +166,13 @@ test("live polling hydrates a cold 1-frame recording quickly, tracks cursors, an
 
 	timers.fireLast();
 	await flushMicrotasks();
-	expect(urls.at(-1)).toBe("api/poll/live/313?instance=sync%401&from=1");
+	expect(urls.at(-1)).toBe("api/poll/live/313?instance=sync%401&from=1&seq=11");
 	expect(messages).toHaveLength(2);
 	expect(timers.timers.at(-1)?.delayMs).toBe(1_000);
 
 	timers.fireLast();
 	await flushMicrotasks();
-	expect(urls.at(-1)).toBe("api/poll/live/313?instance=sync%401&from=3");
+	expect(urls.at(-1)).toBe("api/poll/live/313?instance=sync%401&from=3&seq=35");
 	expect(messages).toHaveLength(2);
 
 	// Close while a request is in flight: resolving later must not call listener or schedule another timer.

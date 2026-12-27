@@ -3,7 +3,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Conversation, Cursor } from "@earendil-works/pi-durable";
 import { defineEntry } from "@earendil-works/pi-durable";
 import type { ViewNote } from "@petrus/net-view-model";
-import { compile, int, num, obj, str } from "@earendil-works/pi-schema";
+import { compile, int, num, obj, opt, str } from "@earendil-works/pi-schema";
 
 /** What the notes need of a Durable conversation: to append an entry in a commit, and to read its entries. */
 export type NoteConversation = Pick<Conversation, "id" | "commit" | "entries">;
@@ -17,6 +17,7 @@ const NoteEntry = defineEntry<ViewNote>("petrus.markdown-chat.note");
 /** The data of a note's entry. An entry of the kind is read from the storage, so its data is checked. */
 const StoredNote = obj({
 	position: int({ minimum: 0 }),
+	revisionSeq: opt(int({ minimum: 1 })),
 	at: num(),
 	source: str(),
 	text: str(),

@@ -6,3 +6,5 @@ use review = "./modules/review.pnet"
 
 marking initial (review.commits) <- 1, 2, 3
 final (review.current) + (review.memory) + (review.review_ready)
+invariant "review.one current" (review.current) + [review.adopt] + [review.select] + [review.classify] + [review.withhold] = 1
+invariant "review.one review ready" (review.review_ready) + [review.classify] = 1

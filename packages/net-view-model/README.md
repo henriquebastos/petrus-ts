@@ -1,43 +1,89 @@
 # 1 Display data for Petrus
 
-`src/index.ts` exports the display contract. `projectNet` converts a Petrus net into nodes and directed arcs.
-Place IDs and transition IDs have separate prefixes. Parallel arcs keep separate IDs.
-`inspectMarking` gives a marking with the enabled bindings that Petrus finds in it. It does not fire a transition.
-`initialFrame` gives the frame of a marking that no entry of a log made.
-`viewTokens` preserves token values and multiplicity, including places with prototype names.
+`src/index.ts` exports the types and functions that hosts and viewers share. `NetGraph` describes the authored net.
+`ViewFrame` describes its state at one revision. `NetLayout` supplies positions and routes independently of both.
+None of these types requires React or stores executable expressions.
 
-`Recording` contains topology and one or more display frames. A static net needs one initial frame.
-`readRecording` validates the shape of untrusted data with pi-schema. It does not verify execution history.
-It refuses a frame whose time or binding is not that of its kind: the initial frame has no time, an ingress and
-an occurrence have one, and only an occurrence has a binding that holds values. `readLiveMessage` refuses the same.
-The host must create topology from a valid net and provide JSON-compatible tokens for serialized recordings.
-Guards and arc expressions remain in Petrus. They are not display strings that the viewer can execute.
+## 1a Projecting the graph
 
-`markingChange` gives the multiset difference of two markings per place: the tokens removed and the tokens added.
-Tokens are equal when their `tokenKey` is equal. A token that an occurrence takes and puts back is on neither side.
-`ViewNote` is one line of a host's log, with the number of frames that existed when the host wrote it.
+`projectNet(net)` creates one node per place and transition. It adds no places for active work or results.
+Node IDs start with `place:`, `transition:`, or `handler:`. A place and a transition can share a name.
+Use IDs to select nodes. Use names to look up markings and bindings.
 
-`NetLayout` is separate data: node positions, directed point lists for arc routes, and the centre of each arc's inscription.
-It contains no React objects. A host can supply saved layout data or call a layout package.
+A transition without consuming inputs has `source: true`. The host fires sources, not the scheduler.
+A handler node lists all its declared `variants`, even those without outputs.
 
-## 1a Live messages
+Each input arc and each plain output arc has its own edge. For handler outputs, the first arc to a place in
+each variant shares one edge. The second arcs to that place share a second edge, and so on.
+For example, `pass` sends two outputs to `reports`, `warn` sends one, and `drop` sends none.
+The first edge reads `pass | warn`, the second reads `pass`, and `drop` appears only on the node.
 
-`LiveMessage` is what a host sends to a display that follows a running net instance. A `recording` is a whole
-snapshot and always replaces what the display has. `frames` continues it: `from` is the number of frames the
-display must have. A `note` is one line of the host's log, numbered by `seq` from 0 in each feed. `starting`
-says that the host has not opened its net instance yet. `failed` says why the host cannot give a true picture: it could not
-check its replay, or a read failed. `readLiveMessage` validates the shape of an untrusted message.
+Use `ViewArc.id` for layout. Use `ViewArc.arcIds` to match a recorded movement to an edge.
+A grouped edge takes the first arc's ID and lists all the underlying IDs. This keeps parallel arcs distinct
+even when they carry identical tokens.
 
-`applyLive` is the pure reducer of a display. It gives the next `LiveView`, or `resync` when a message does not
-follow what the view holds: the display then opens the feed again, and its first snapshot replaces the view.
-`emptyLiveView` is the view before any message.
-A feed sends its notes again after each snapshot. A note the view holds at its `seq` changes nothing; another
-note at that `seq` starts the log again from there: it comes from a new feed of the same instance, or from a
-feed that puts other notes before its own.
-The host supplies `instance`. It names one net instance over restarts of its host.
-A snapshot keeps the notes of its instance and those that came before any snapshot, and drops those of another.
-A `starting` and a `failed` keep the recording and the notes of the view and set its `status`, which is
-`following` otherwise. The view then takes no `frames`, until a `recording` replaces what it holds.
+Test: `test/model.test.ts` "projects sources, outputless variants, grouped multi-variant edges, and distinct parallel arcs".
+Test: `../../examples/classics/test/recording.test.ts` "projection preserves parallel arcs and separates place IDs from transition IDs".
+
+## 1b Inspecting a marking
+
+For a static preview, `inspectMarking(net, marking)` calls Petrus to find enabled bindings, including enabled sources.
+`initialFrame(net, marking)` uses that inspection and sets `at` to `null` and `inFlight` to an empty list.
+Neither function fires a transition. Both can evaluate guards and input expressions.
+For playback, use the frame's stored `enabled` or `enabledError` instead.
+
+`viewTokens(marking, place)` reads only the marking's own keys. It preserves token order and duplicates.
+`markingChange(before, after)` compares the two multisets at each place by `tokenKey`.
+If a place loses a token and receives an equal one, neither copy appears in the difference.
+Use the frame's per-arc movements to inspect what a firing consumed or produced.
+
+Test: `test/model.test.ts` "displays an empty net and treats prototype names as token keys".
+Test: `test/marking-change.test.ts` "before minus removed plus added is after, and no place has an equal token on both sides".
+
+## 1c Recordings
+
+A `Recording` uses `format: "petrus-recording-2"`. It contains a title, source, graph, optional `graphVersion`,
+and at least one frame. `committedMarking` and `committedInFlight` describe the host's latest committed state.
+They need not match the historical frame that a reader selects.
+
+A frame contains `marking`, `enabled`, and `inFlight`. The optional `seq` identifies a stored revision.
+`started` lists firing IDs in order. Match them to `inFlight` by `opId` or to `completed` by `id` in that same frame.
+A completed firing includes the original binding and inputs, both timestamps, the result variant and value,
+and actual outputs. Each movement records the arc ID, place, and ordered tokens.
+See [runtime-replay](../runtime-replay/README.md) for conversion from runtime snapshots.
+
+`readRecording` and `readLiveMessage` validate parsed JSON with pi-schema and throw `TypeError` for invalid shapes.
+Both check the same frame kinds:
+
+- `initial` takes a number or `null` for `at`. All other kinds require a number.
+- `initial` and `budget` require an empty binding. `external`, `reserve`, and `complete` allow any binding.
+- `reserve` and `complete` require `opId`. A `complete` frame also requires `variant` and `value`.
+
+The readers do not verify execution history or check token colour sets. The host must supply a valid graph
+and JSON-compatible values.
+
+Tests: `test/recording.test.ts`
+"a frame whose time and binding are those of its kind is read, in a recording and in a live message" and
+"a frame whose time or binding is not that of its kind is refused, in a recording and in a live message".
+
+## 1d Live messages
+
+Start with `emptyLiveView` or `null`. Pass each `LiveMessage` to `applyLive(view, message)`.
+Keep the returned `LiveView`. If the result is `"resync"`, reopen the feed and apply its replacement snapshot.
+
+- `recording` replaces the entire recording, even when the new window is shorter. It sets the status to `following`.
+  The host supplies an `instance` name that stays the same across restarts of that instance.
+- `frames` appends frames and replaces both committed fields. `from` must equal the number of frames held,
+  not a revision sequence. A mismatch or an update before a recording returns `"resync"`.
+- `starting` and `failed` keep the recording and notes but change the status. A failure includes a message.
+  The view cannot accept more `frames` until it receives a `recording`.
+- `note` adds a host log line. `ViewNote.position` counts frames in a window. When supplied, `revisionSeq` identifies the exact revision even after the window slides. The message's `seq` counts notes from zero
+  in this feed, independently of frame sequences.
+
+A replacement recording keeps notes from the same instance and notes that arrived before the first recording.
+It drops notes from another instance. The host can resend notes after reconnecting. An identical note at the
+same sequence changes nothing. A different note replaces that note and removes all later notes.
+A gap in note sequences returns `"resync"`.
 
 Tests: `test/live.test.ts` "a snapshot and the frames after it, in any pieces, give the recording of one snapshot",
 "a starting keeps the recording and the notes and ends a failure, and the recording after it gives the view of that recording alone",
@@ -46,10 +92,3 @@ Tests: `test/live.test.ts` "a snapshot and the frames after it, in any pieces, g
 "notes sent again after a snapshot of the same instance do not repeat",
 "another note at a seq that is held starts the log again from there, as after a restart of the host" and
 "reads every message that applyLive accepts, after a trip through JSON".
-
-Tests: `test/model.test.ts` "displays an empty net and treats prototype names as token keys".
-`test/recording.test.ts`
-"a frame whose time and binding are those of its kind is read, in a recording and in a live message" and
-"a frame whose time or binding is not that of its kind is refused, in a recording and in a live message".
-`../../examples/classics/test/recording.test.ts` "projection preserves parallel arcs and separates place IDs from transition IDs".
-`test/marking-change.test.ts` "before minus removed plus added is after, and no place has an equal token on both sides".

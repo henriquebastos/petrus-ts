@@ -7,6 +7,8 @@ import type { Context } from "@earendil-works/chord/context";
 import { withoutAbortSignal } from "@earendil-works/chord/context";
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import { StoreStorage } from "@earendil-works/pi-durable/storage/store";
+import type { RevisionStore } from "./revision-store.ts";
+import { createSqliteRevisionStore } from "./revision-store.ts";
 import type { AcquireLock, HostLock } from "./seams.ts";
 import { DEFAULT_SQLITE_BUSY_TIMEOUT_MS, DEFAULT_STORE_OWNER, defaultAcquireLock } from "./seams.ts";
 
@@ -19,10 +21,11 @@ export type OpenHostStorageOptions = {
 	readonly acquireLock?: AcquireLock;
 };
 
-/** Opened SQLite-backed Pi Durable `StoreStorage` together with its Chord `Store` and release hook. */
+/** Opened SQLite-backed Pi Durable `StoreStorage` together with its Chord `Store`, read-only `RevisionStore`, and close hook. */
 export type OpenedHostStorage = {
 	readonly storage: StoreStorage;
 	readonly store: Store;
+	readonly revisionStore: RevisionStore;
 	readonly sqlitePath: string;
 	readonly lockName: string;
 	readonly close: (context: Context) => Promise<void>;
@@ -117,14 +120,22 @@ function createOpenedHandle(
 	sqlitePath: string,
 	lockName: string,
 ): OpenedHostStorage {
+	const revisionStore = createSqliteRevisionStore(sqlitePath, storage);
 	let closePromise: Promise<void> | undefined;
 	return {
 		storage,
 		store,
+		revisionStore,
 		sqlitePath,
 		lockName,
 		close: (closeContext) => {
-			closePromise ??= cleanupPartial(storage, store, undefined, lock, withoutAbortSignal(closeContext));
+			closePromise ??= (async () => {
+				try {
+					revisionStore.close();
+				} finally {
+					await cleanupPartial(storage, store, undefined, lock, withoutAbortSignal(closeContext));
+				}
+			})();
 			return closePromise;
 		},
 	};

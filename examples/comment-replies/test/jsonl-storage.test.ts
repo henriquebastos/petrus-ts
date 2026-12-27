@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openNodeJsonlStorage } from "@earendil-works/pi-durable/storage/jsonl/node";
-import type { NetInstanceState } from "@petrus/runtime";
+import type { NetInstanceSnapshot } from "@petrus/runtime";
 import { describe, expect, onTestFinished, test } from "vitest";
 import type { Delivery } from "../src/deliveries.ts";
 import { handleDelivery } from "../src/host.ts";
@@ -27,16 +27,17 @@ const opened: Delivery = {
 };
 
 /** A new Harness over the JSONL storage in `directory`, as a new process of `src/main.ts` opens it. */
-async function openOver(directory: string): Promise<Opened> {
-	return openInstance(await openNodeJsonlStorage(directory, context));
+async function openOver(directory: string, resume = true): Promise<Opened> {
+	return openInstance(await openNodeJsonlStorage(directory, context), resume);
 }
 
 /** Handles the deliveries in a first process, closes it, and returns the state it committed. */
-async function firstProcess(directory: string): Promise<NetInstanceState> {
-	const { instance, close, settle } = await openOver(directory);
+async function firstProcess(directory: string): Promise<NetInstanceSnapshot> {
+	const host = await openOver(directory);
+	const { instance, close, settle } = host;
 	try {
-		await handleDelivery(instance, opened, context);
-		await handleDelivery(instance, comment, context);
+		await handleDelivery(host, opened, context);
+		await handleDelivery(host, comment, context);
 		await settle();
 		return await instance.state(context);
 	} finally {
@@ -45,25 +46,24 @@ async function firstProcess(directory: string): Promise<NetInstanceState> {
 }
 
 describe("a Harness over JSONL storage", () => {
-	test("reopen settles an admitted reply once without resetting its start budget", async () => {
+	test("reopen preserves a scheduled reply and a duplicate delivery does not spend more credit", async () => {
 		const directory = join(mkdtempSync(join(tmpdir(), "comment-replies-")), "state");
-		const first = await openOver(directory);
-		await handleDelivery(first.instance, opened, context);
-		await handleDelivery(first.instance, comment, context);
-		expect(await first.instance.inFlight(context)).toHaveLength(1);
+		const first = await openOver(directory, false);
+		await handleDelivery(first, opened, context);
+		await handleDelivery(first, comment, context);
+		expect(await first.instance.inFlight(context)).toStrictEqual([]);
 		const admitted = await first.instance.state(context);
 		await first.close();
-		const second = await openOver(directory);
+		const second = await openOver(directory, false);
 		onTestFinished(second.close);
 		expect(await second.instance.state(context)).toStrictEqual(admitted);
-		await handleDelivery(second.instance, comment, context);
+		await handleDelivery(second, comment, context);
+		second.harness.resume();
 		await second.settle();
 		expect(await second.instance.inFlight(context)).toStrictEqual([]);
 		expect(await second.instance.budget(context)).toStrictEqual({ ceiling: 10_000, used: 1, paused: false });
 		const settled = await second.instance.state(context);
-		expect(
-			settled.log.filter((entry) => entry.kind === "ingress" && entry.requestId.startsWith("result:")),
-		).toHaveLength(1);
+		expect(settled.lastChange).toMatchObject({ kind: "complete", completed: [{ transition: "answer" }] });
 		expect(settled.marking).toStrictEqual({
 			replies: [{ repo: 4001, pr: 7, comment: 501 }],
 			free: [{ repo: 4001, pr: 7 }],
@@ -73,13 +73,7 @@ describe("a Harness over JSONL storage", () => {
 	test("a new Harness over the same JSONL directory reads what the last commit wrote", async () => {
 		const directory = join(mkdtempSync(join(tmpdir(), "comment-replies-")), "state");
 		const committed = await firstProcess(directory);
-		expect(committed.log.map((entry) => entry.kind)).toStrictEqual([
-			"ingress",
-			"ingress",
-			"occurrence",
-			"ingress",
-			"occurrence",
-		]);
+		expect(committed.lastChange).toMatchObject({ kind: "complete", completed: [{ transition: "answer" }] });
 		const { instance, close } = await openOver(directory);
 		onTestFinished(close);
 		expect(await instance.state(context)).toStrictEqual(committed);
@@ -88,12 +82,13 @@ describe("a Harness over JSONL storage", () => {
 	test("the same delivery sent again on the new Harness adds nothing", async () => {
 		const directory = join(mkdtempSync(join(tmpdir(), "comment-replies-")), "state");
 		const committed = await firstProcess(directory);
-		const { instance, close } = await openOver(directory);
+		const host = await openOver(directory);
+		const { instance, close } = host;
 		onTestFinished(close);
-		expect(await handleDelivery(instance, comment, context)).toStrictEqual({
+		expect(await handleDelivery(host, comment, context)).toStrictEqual({
 			kind: "handled",
 			requestId: "comment:501",
-			fired: [],
+			status: "repeated",
 		});
 		expect(await instance.state(context)).toStrictEqual(committed);
 	});

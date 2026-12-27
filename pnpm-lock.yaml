@@ -168,6 +168,9 @@ importers:
       '@earendil-works/pi-schema':
         specifier: 1.11.0
         version: 1.11.0
+      '@petrus/host':
+        specifier: workspace:*
+        version: link:../../packages/host
       '@petrus/petri-net':
         specifier: workspace:*
         version: link:../../packages/petri-net
@@ -189,6 +192,9 @@ importers:
       '@earendil-works/pi-schema':
         specifier: 1.11.0
         version: 1.11.0
+      '@petrus/host':
+        specifier: workspace:*
+        version: link:../../packages/host
       '@petrus/net-layout':
         specifier: workspace:*
         version: link:../../packages/net-layout
@@ -286,6 +292,9 @@ importers:
       '@earendil-works/pi-schema':
         specifier: 1.11.0
         version: 1.11.0
+      '@petrus/host':
+        specifier: workspace:*
+        version: link:../../packages/host
       '@petrus/net-view-model':
         specifier: workspace:*
         version: link:../../packages/net-view-model
@@ -325,6 +334,9 @@ importers:
       '@petrus/runtime':
         specifier: workspace:*
         version: link:../runtime
+      '@petrus/runtime-replay':
+        specifier: workspace:*
+        version: link:../runtime-replay
       '@xyflow/react':
         specifier: 12.12.1
         version: 12.12.1(@types/react-dom@19.3.0(@types/react@19.3.0))(@types/react@19.3.0)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)

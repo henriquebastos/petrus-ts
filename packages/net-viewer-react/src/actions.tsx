@@ -83,9 +83,15 @@ const statusRank: Readonly<Record<PendingOperationStatus, number>> = {
 	faulted: 4,
 };
 
-/** Whether a pending operation targets `node`, by either its display name or its graph id. */
-export function targetsNode(operation: PendingOperation, node: Pick<ViewNode, "id" | "name">): boolean {
-	return operation.node === node.name || operation.node === node.id;
+/** A graph ID takes precedence even if another node uses it as a display name. */
+export function pendingForNode(
+	operations: readonly PendingOperation[] | undefined,
+	node: Pick<ViewNode, "id" | "name">,
+	ids: ReadonlySet<string>,
+): readonly PendingOperation[] {
+	return (operations ?? []).filter(({ node: target }) =>
+		ids.has(target) ? target === node.id : target === node.name,
+	);
 }
 
 function highestStatus(
@@ -96,12 +102,11 @@ function highestStatus(
 	return statusRank[next] > statusRank[current] ? next : current;
 }
 
-/** Counts pending operations targeting `node` and picks the most urgent status among them. */
-export function pendingSummaryFor(
-	operations: readonly PendingOperation[],
-	node: Pick<ViewNode, "id" | "name">,
-): { readonly count: number; readonly status: PendingOperationStatus | undefined } {
-	const matching = operations.filter((operation) => targetsNode(operation, node));
+/** Counts a node's operations and picks the most urgent status among them. */
+export function pendingSummaryFor(matching: readonly PendingOperation[]): {
+	readonly count: number;
+	readonly status: PendingOperationStatus | undefined;
+} {
 	const status = matching.reduce<PendingOperationStatus | undefined>(
 		(best, operation) => highestStatus(best, operation.status ?? "pending"),
 		undefined,

@@ -20,18 +20,18 @@ test("runs the sample deliveries, and a second run of the same deliveries adds n
 		'{"replies":[{"repo":4001,"pr":7,"comment":501},{"repo":4001,"pr":7,"comment":502}],"free":[{"repo":4001,"pr":7}]}';
 	const ignored = "d4 ignored: issue_comment is not an opened pull request or a new pull request comment";
 	expect(run(state, deliveries)).toStrictEqual([
-		"d1 fired 0",
-		"d2 fired 1",
-		"d3 fired 1",
-		"d3 fired 0",
+		"d1 applied",
+		"d2 applied",
+		"d3 applied",
+		"d3 repeated",
 		ignored,
 		marking,
 	]);
 	expect(run(state, deliveries)).toStrictEqual([
-		"d1 fired 0",
-		"d2 fired 0",
-		"d3 fired 0",
-		"d3 fired 0",
+		"d1 repeated",
+		"d2 repeated",
+		"d3 repeated",
+		"d3 repeated",
 		ignored,
 		marking,
 	]);

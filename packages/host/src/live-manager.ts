@@ -1,20 +1,21 @@
-import type { HandlerVariants, LiveMessage } from "@petrus/net-view-model";
+import type { LiveMessage } from "@petrus/net-view-model";
 import type { Net } from "@petrus/petri-net";
-import type { NetInstanceState } from "@petrus/runtime";
-import type { Follower } from "@petrus/runtime-replay";
-import { followLog } from "@petrus/runtime-replay";
+import type { Follower, SnapshotRevision } from "@petrus/runtime-replay";
+import { followInstance } from "@petrus/runtime-replay";
 import type { SetTimer } from "./seams.ts";
 import { DEFAULT_LIVE_IDLE_MS } from "./seams.ts";
 
-/** Target metadata required to start an on-demand `followLog` session for one instance. */
+/** Target metadata required to start an on-demand `followInstance` session for one instance. */
 export type LiveFollowTarget = {
 	readonly net: Net;
-	/** Declared handler variants in `.pnet` order for authored canvas projections. */
-	readonly handlerVariants?: HandlerVariants;
 	readonly instance: string;
 	readonly title: string;
 	readonly source: string;
-	readonly read: () => Promise<NetInstanceState>;
+	readonly graphVersion?: string | undefined;
+	readonly read: () => Promise<SnapshotRevision>;
+	readonly readSince?:
+		| ((afterSeq: number | undefined) => Promise<readonly (SnapshotRevision & { readonly seq: number })[]>)
+		| undefined;
 	readonly subscribe: (wake: () => void) => () => void;
 };
 
@@ -29,26 +30,28 @@ export type LiveFrameManagerOptions = {
 /** Subscriber callback receiving live replay messages for one viewed instance. */
 export type LiveFrameListener = (message: LiveMessage) => void;
 
-/** Manages on-demand `followLog` followers per instance with idle teardown after the last subscriber leaves. */
+/** Manages on-demand `followInstance` followers per instance with idle teardown after the last subscriber leaves. */
 export type LiveFrameManager = {
 	/** Subscribes to live replay messages for `instanceId`; returns an unsubscribe function. */
 	readonly subscribe: (instanceId: string, listener: LiveFrameListener) => () => void;
 	/** Returns whether a follower is currently active (including during its idle grace window). */
 	readonly hasSession: (instanceId: string) => boolean;
-	/** Returns the number of currently active `followLog` sessions. */
+	/** Returns the number of currently active `followInstance` sessions. */
 	readonly activeCount: () => number;
 	/** Stops every active follower and cancels all pending idle timers immediately. */
 	readonly stopAll: () => void;
 };
 
+type ListenerRegistration = { readonly listener: LiveFrameListener };
+
 type ActiveSession = {
 	readonly follower: Follower;
-	readonly listeners: Set<LiveFrameListener>;
+	readonly listeners: Set<ListenerRegistration>;
 	cancelIdle: (() => void) | undefined;
 };
 
 /**
- * Creates an on-demand live-frame manager backed by `followLog`.
+ * Creates an on-demand live-frame manager backed by `followInstance`.
  * A follower starts only when the first subscriber connects to an instance and stops `idleMs` (default 30s)
  * after the last subscriber disconnects.
  */
@@ -75,14 +78,17 @@ export function createLiveFrameManager(options: LiveFrameManagerOptions): LiveFr
 		}, idleMs);
 	};
 
-	const ensureSession = (instanceId: string): ActiveSession | undefined => {
+	const ensureSession = (
+		instanceId: string,
+	): { readonly session: ActiveSession; readonly reused: boolean } | undefined => {
 		const existing = sessions.get(instanceId);
 		if (existing !== undefined) {
 			existing.cancelIdle?.();
 			existing.cancelIdle = undefined;
-			return existing;
+			return { session: existing, reused: true };
 		}
-		return startSession(instanceId);
+		const started = startSession(instanceId);
+		return started === undefined ? undefined : { session: started, reused: false };
 	};
 
 	const startSession = (instanceId: string): ActiveSession | undefined => {
@@ -90,14 +96,16 @@ export function createLiveFrameManager(options: LiveFrameManagerOptions): LiveFr
 		if (target === undefined) {
 			return undefined;
 		}
-		const listeners = new Set<LiveFrameListener>();
-		const follower = followLog({
+		const listeners = new Set<ListenerRegistration>();
+		const follower = followInstance({
 			...target,
 			emit: (message) => {
 				broadcast(listeners, message);
 			},
 			report: (error) => {
-				options.report?.(instanceId, error);
+				if (options.report !== undefined) {
+					observeRejectedListener(invokeReportRaw(options.report, instanceId, error));
+				}
 			},
 		});
 		const session: ActiveSession = { follower, listeners, cancelIdle: undefined };
@@ -110,14 +118,20 @@ export function createLiveFrameManager(options: LiveFrameManagerOptions): LiveFr
 			if (stopped) {
 				return () => undefined;
 			}
-			const session = ensureSession(instanceId);
-			if (session === undefined) {
-				listener({ type: "failed", message: `unknown instance ${instanceId}` });
+			const ensured = ensureSession(instanceId);
+			if (ensured === undefined) {
+				observeRejectedListener(
+					invokeListenerRaw(listener, { type: "failed", message: `unknown instance ${instanceId}` }),
+				);
 				return () => undefined;
 			}
-			session.listeners.add(listener);
-			listener(session.follower.snapshot());
-			return createUnsubscribe(instanceId, session, listener, scheduleIdleTeardown);
+			const { session, reused } = ensured;
+			const registration: ListenerRegistration = { listener };
+			attachInitialListener(instanceId, session, reused, registration, teardown, scheduleIdleTeardown);
+			if (reused) {
+				session.follower.refresh();
+			}
+			return createUnsubscribe(instanceId, session, registration, () => stopped, scheduleIdleTeardown);
 		},
 		hasSession: (instanceId) => sessions.has(instanceId),
 		activeCount: () => sessions.size,
@@ -156,10 +170,67 @@ function runStopStep(step: () => void, errors: unknown[]): void {
 	}
 }
 
+function invokeListenerRaw(listener: (msg: LiveMessage) => unknown, msg: LiveMessage): unknown {
+	return listener(msg);
+}
+
+function invokeReportRaw(
+	report: (instanceId: string, error: unknown) => unknown,
+	instanceId: string,
+	error: unknown,
+): unknown {
+	return report(instanceId, error);
+}
+
+function observeRejectedListener(outcome: unknown): void {
+	if (outcome !== undefined) {
+		Promise.resolve(outcome).then(
+			() => undefined,
+			() => undefined,
+		);
+	}
+}
+
+function attachInitialListener(
+	instanceId: string,
+	session: ActiveSession,
+	reused: boolean,
+	registration: ListenerRegistration,
+	teardown: (id: string) => void,
+	scheduleIdle: (id: string, active: ActiveSession) => void,
+): void {
+	session.listeners.add(registration);
+	try {
+		observeRejectedListener(invokeListenerRaw(registration.listener, structuredClone(session.follower.snapshot())));
+	} catch (error) {
+		session.listeners.delete(registration);
+		cleanupEmptySession(instanceId, session, reused, teardown, scheduleIdle);
+		throw error;
+	}
+}
+
+function cleanupEmptySession(
+	instanceId: string,
+	session: ActiveSession,
+	reused: boolean,
+	teardown: (id: string) => void,
+	scheduleIdle: (id: string, active: ActiveSession) => void,
+): void {
+	if (session.listeners.size > 0) {
+		return;
+	}
+	if (reused) {
+		scheduleIdle(instanceId, session);
+	} else {
+		teardown(instanceId);
+	}
+}
+
 function createUnsubscribe(
 	instanceId: string,
 	session: ActiveSession,
-	listener: LiveFrameListener,
+	registration: ListenerRegistration,
+	isStopped: () => boolean,
 	scheduleIdle: (id: string, active: ActiveSession) => void,
 ): () => void {
 	let active = true;
@@ -168,17 +239,17 @@ function createUnsubscribe(
 			return;
 		}
 		active = false;
-		session.listeners.delete(listener);
-		if (session.listeners.size === 0) {
+		session.listeners.delete(registration);
+		if (!isStopped() && session.listeners.size === 0) {
 			scheduleIdle(instanceId, session);
 		}
 	};
 }
 
-function broadcast(listeners: ReadonlySet<LiveFrameListener>, message: LiveMessage): void {
-	for (const listener of [...listeners]) {
+function broadcast(listeners: ReadonlySet<ListenerRegistration>, message: LiveMessage): void {
+	for (const entry of [...listeners]) {
 		try {
-			listener(message);
+			observeRejectedListener(invokeListenerRaw(entry.listener, structuredClone(message)));
 		} catch {
 			// A misbehaving subscriber must not disrupt other viewers or the follower.
 		}

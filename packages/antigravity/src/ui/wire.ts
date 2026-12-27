@@ -25,6 +25,8 @@ export type WirePendingOp = {
 	readonly prompt?: string;
 	readonly options?: readonly WireDecisionOption[];
 	readonly allowedVariants: readonly string[];
+	readonly nullAcceptedVariants?: readonly string[];
+	readonly variantColourNames?: Readonly<Record<string, string>>;
 	readonly conversationId?: string;
 	readonly createdAt: number;
 	readonly deadlineAt?: number;
@@ -54,10 +56,38 @@ export type WirePausedBudget = {
 	readonly budget: WireBudget;
 };
 
+const open = { open: true } as const;
+type WireSchedulingFault = {
+	readonly instanceId: number;
+	readonly workflowId: string;
+	readonly status:
+		| { readonly status: "blocked"; readonly taskId: number; readonly blocked: string }
+		| { readonly status: "faulted"; readonly taskId: number; readonly reason: string };
+};
+type WireBrokenInstance = { readonly instanceId: number; readonly workflowId: string; readonly message: string };
+
+const schedulingFaultSchema: Schema<WireSchedulingFault> = obj(
+	{
+		instanceId: num(),
+		workflowId: str(),
+		status: union([
+			obj({ status: lit("blocked"), taskId: num(), blocked: str() }, open),
+			obj({ status: lit("faulted"), taskId: num(), reason: str() }, open),
+		]),
+	},
+	open,
+);
+const brokenInstanceSchema: Schema<WireBrokenInstance> = obj(
+	{ instanceId: num(), workflowId: str(), message: str() },
+	open,
+);
+
 /** Everything that waits for the operator (`InboxSnapshot` of `@petrus/host`). */
 export type WireInbox = {
 	readonly pendingOps: readonly WirePendingOp[];
 	readonly faultedOps: readonly WireFaultedOp[];
+	readonly schedulingFaults: readonly WireSchedulingFault[];
+	readonly brokenInstances: readonly WireBrokenInstance[];
 	readonly pausedBudgets: readonly WirePausedBudget[];
 };
 
@@ -99,8 +129,6 @@ export type WireAlert = {
 	readonly reason: string;
 };
 
-const open = { open: true } as const;
-
 const decisionOptionSchema: Schema<WireDecisionOption> = obj(
 	{ variant: str(), label: str(), description: opt(str()) },
 	open,
@@ -116,6 +144,8 @@ const pendingOpSchema: Schema<WirePendingOp> = obj(
 		prompt: opt(str()),
 		options: opt(arr(decisionOptionSchema)),
 		allowedVariants: arr(str()),
+		nullAcceptedVariants: opt(arr(str())),
+		variantColourNames: opt(map(str())),
 		conversationId: opt(str()),
 		createdAt: num(),
 		deadlineAt: opt(num()),
@@ -144,7 +174,13 @@ const pausedBudgetSchema: Schema<WirePausedBudget> = obj(
 
 /** The schema of an `InboxSnapshot`, for the `api/inbox` answer and each message of the inbox feed. */
 export const inboxSchema: Schema<WireInbox> = obj(
-	{ pendingOps: arr(pendingOpSchema), faultedOps: arr(faultedOpSchema), pausedBudgets: arr(pausedBudgetSchema) },
+	{
+		pendingOps: arr(pendingOpSchema),
+		faultedOps: arr(faultedOpSchema),
+		pausedBudgets: arr(pausedBudgetSchema),
+		schedulingFaults: arr(schedulingFaultSchema),
+		brokenInstances: arr(brokenInstanceSchema),
+	},
 	open,
 );
 

@@ -4,6 +4,7 @@ import type { Schema, Static } from "@earendil-works/pi-schema";
 import { arr, bool, compile, int, map, obj, opt, str, union, unknown } from "@earendil-works/pi-schema";
 import type { WorkflowManifest } from "@petrus/host";
 import { parseWorkflowManifest } from "@petrus/host";
+import { messageOf } from "./secrets.ts";
 import type { PetrusCaller } from "./connect.ts";
 import type { NetFiles, ReadTextFile } from "./net-files.ts";
 import { readNetFiles } from "./net-files.ts";
@@ -222,18 +223,24 @@ const deployTool = defineTool({
 	},
 });
 
-const enqueueTool = defineTool({
-	name: "petrus_enqueue",
-	description:
-		"Add tokens to a running instance under an idempotency requestId (the same requestId never adds twice).",
-	inputSchema: obj({ instanceId: instanceIdSchema, requestId: str({ minLength: 1 }), tokens: markingSchema }),
+const deliverTool = defineTool({
+	name: "petrus_deliver",
+	description: "Fire an ordered batch of source transitions. Retry the same events with the same deliveryKey.",
+	inputSchema: obj({
+		instanceId: instanceIdSchema,
+		deliveryKey: str({ minLength: 1 }),
+		events: arr(
+			obj({
+				transition: str({ minLength: 1 }),
+				binding: opt(map(unknown())),
+				result: opt(obj({ variant: str({ minLength: 1 }), value: unknown() })),
+			}),
+			{ minItems: 1 },
+		),
+	}),
 	run: async (args, context) => {
 		const caller = await context.caller();
-		return caller.call("enqueue", {
-			instanceId: String(args.instanceId),
-			requestId: args.requestId,
-			tokens: args.tokens,
-		});
+		return caller.call("deliver", { ...args, instanceId: String(args.instanceId), integration: "antigravity.mcp" });
 	},
 });
 
@@ -266,9 +273,13 @@ const statusTool = defineTool({
 		if (args.instanceId !== undefined) {
 			return caller.call("snapshot", { instanceId: String(args.instanceId) });
 		}
-		const instances = await caller.call("listInstances", {});
 		const inbox = await caller.call("inbox", {});
-		return { instances, inbox };
+		try {
+			const instances = await caller.call("listInstances", {});
+			return { instances, inbox };
+		} catch (error) {
+			return { inbox, instanceListError: messageOf(error) };
+		}
 	},
 });
 
@@ -277,7 +288,7 @@ export const petrusTools: readonly PetrusTool[] = [
 	checkTool,
 	playTool,
 	deployTool,
-	enqueueTool,
+	deliverTool,
 	settleTool,
 	statusTool,
 ];

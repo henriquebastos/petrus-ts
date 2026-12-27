@@ -1,36 +1,34 @@
 # Example: comment replies
 
-A small host app on Petrus, and a reference for agents that build one. It reads GitHub webhook deliveries, turns
-each into a batch of tokens, and enqueues it. Native tasks produce replies after admission. It owes
-one reply to each new comment on an opened pull request. It posts nothing: the replies stay as tokens, so the
-example needs no GitHub access and no token.
+This host reads GitHub webhook deliveries from files. Each new fact fires one source, a transition
+with no inputs. The scheduler later starts `answer` for each comment on an opened pull request.
+Replies stay in the net as tokens. The example needs no GitHub access.
 
 ```sh
 node examples/comment-replies/src/main.ts /tmp/comment-replies-state examples/comment-replies/sample/*.json
 ```
 
-The first argument is a directory, where Pi Durable keeps the state as JSONL files. Each line of output names a
-delivery and how many binding elements its commit fired. The last line is the marking. Run the command again with
-the same deliveries: the state does not change. A run that fails, for example on a bad file, stops; run it again
-after the fix, and the request ids make the repeated deliveries safe.
+Pi Durable keeps JSONL files in the directory you give as the first argument. Each output line names the
+delivery and reports `applied`, `repeated`, or `ignored` with a reason. The last line shows the marking.
+If the run stops on a bad file, fix it and repeat the command. Earlier deliveries add nothing the second time.
 
 ## 1 The parts
 
-- `src/net.ts`: the net. Colour sets are pi-schema schemas, made into a `ColourSet` with `compile(schema).check`. Places:
-  `free` (one resource token per pull request), `comments`, `replies`. One transition, `answer`, takes a comment
-  and its pull request's resource token, adds a reply and gives the token back.
-- `src/deliveries.ts`: the edge. It checks the untrusted payload against a schema of only the fields it reads and
-  makes a `Batch`, or says why it ignores the delivery.
-- `src/host.ts`: `handleDelivery` enqueues the batch into a net instance and returns what its commit fired.
-- `src/main.ts`: the composition root. It is the only file that reads the system clock and the arguments. It opens
-  Durable's JSONL storage in the state directory, installs the runtime's extension in a registry, opens a Harness
-  with the same clock, takes the net instance in the root conversation, handles and settles each delivery, prints the marking
-  and closes the Harness.
+- `src/net.ts` defines all three transitions in one graph. The `opened` source puts a resource token on `free`.
+  The `commented` source puts a comment on `comments`. The `answer` guard matches both repository and pull request.
+  Each colour set uses `compile(schema).check` from pi-schema.
+- `src/deliveries.ts` checks the payload fields it reads. `toBatch` returns a request id and one source event
+  with an `ok` result, or a reason to ignore the delivery.
+- `src/host.ts` passes the batch to `deliverScopedInTx`. The host commits the GitHub receipt, source firing and
+  selection request together. `handleDelivery` reports acceptance, not completion of `answer`.
+- `src/main.ts` reads the clock and arguments, installs the runtime extension and opens a Harness on JSONL
+  storage. The runtime and Harness share a clock. The command uses the root conversation and waits for the
+  Harness to become idle after each file.
 
 ## 2 Choosing the request id
 
-The request id must name the input, not the attempt to send it. The runtime adds a batch once per request id, so
-two arrivals of one fact must get one id, and two facts must never share one.
+The host uses the request id as a delivery key within this instance and the `github` integration.
+The key must name the fact, not the attempt to send it.
 
 - GitHub keeps the `X-GitHub-Delivery` id on a redelivery
   (<https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks>). So the delivery id is
@@ -42,35 +40,38 @@ two arrivals of one fact must get one id, and two facts must never share one.
 - An id must be unique where the app runs. A comment id is unique on GitHub, but a pull request number only in its
   repository, so the id and the token hold the repository id.
   Test: `test/host.test.ts` "keeps pull requests with one number in two repositories apart".
-- The same id with other tokens is a bug in the host, and the runtime throws. So the tokens of a batch hold only
-  fields of the fact that never change: ids, not names. A login can change, so the comment token holds the author's
-  user id. Test: `test/host.test.ts` "names a batch by the fact's own ids, not by the delivery id, and keeps only ids in its tokens".
+- The host rejects a different event under the same key. A login can change, so the comment carries the author's
+  user id instead. Tests: `test/host.test.ts` "names a batch by the fact's own ids, not by the delivery id, and keeps only ids in its tokens"
+  and "rejects a changed author for a previously received comment".
 
 ## 3 What the example shows
 
-- A resource token reserves one comment while its native task runs. Enqueue returns before the reply exists.
-  Settlement publishes the reply and releases the resource for the next comment in a later commit.
-  Test: `test/host.test.ts` "holds the resource while a reply is pending and answers the next comment after settlement".
+- Two comments can arrive before `opened`. Once the resource token arrives, a separate commit reserves it and
+  the first comment for `answer`. After the default worker ends, the coordinator commits a token on `replies`
+  and returns the resource token. Only then can a later step reserve the second comment.
+  Test: `test/host.test.ts` "answers queued comments one step at a time per pull request when the resource token arrives".
 - The edge ignores what it does not read: a comment on an issue, another event, a payload that does not match.
   Test: `test/host.test.ts` "ignores a comment on an issue, another event, and a payload that does not match".
-- A new Harness over the same state directory, as in the next run of the command, reads what the last commit
-  wrote, and the same delivery sent again adds nothing. The runtime checks the stored marking against the net. It
-  does not check the log: it trusts the log that Durable stored.
-  Tests: `test/jsonl-storage.test.ts` "a new Harness over the same JSONL directory reads what the last commit wrote", "the same delivery sent again on the new Harness adds nothing".
+- If the host stops after accepting a comment but before answering, reopening resumes the scheduled reply.
+  The stored receipt prevents a repeat from adding a second token or spending another credit.
+  Tests: `test/jsonl-storage.test.ts` "reopen preserves a scheduled reply and a duplicate delivery does not spend more credit",
+  "a new Harness over the same JSONL directory reads what the last commit wrote" and
+  "the same delivery sent again on the new Harness adds nothing".
 - The command above, run twice, adds nothing the second time.
   Test: `test/main.test.ts` "runs the sample deliveries, and a second run of the same deliveries adds nothing".
-- A delivery file holds `id`, `event` and `payload`, and no other field: the app defines that format, so its schema
-  is closed, and a file with a field more stops the run with an error that names the file.
+- The delivery file schema allows only `id`, `event` and `payload`. An extra field stops the run with an error
+  that names the file.
   Test: `test/main.test.ts` "a delivery file with a field more stops the run with an error that names the file".
 
 ## 4 Limits
 
 - A comment on a pull request whose `opened` delivery never came waits: nothing gives that pull request a token.
-- The example uses a durable ceiling of 10,000 authored starts. Reopen does not reset it.
+- The example permits 10,000 starts of `answer`. Sources spend no credit. Reopen does not reset the ceiling.
   A host must inspect and explicitly raise the ceiling when more work is intended.
 - Existing old-model state directories are not migrated. Use a fresh directory for native execution.
 - One process at a time may use the state directory.
 - `src/main.ts` opens the storage with `fsync` on: Durable flushes a commit's files to the disk before it appends
   the commit's marker, so after a power loss the state holds whole commits only. Durable does not flush the marker
   before the commit returns, so a power loss can lose the last commits that it acknowledged.
-- The edge does not check the webhook signature. A real app checks `X-Hub-Signature-256` before it reads the body.
+- The edge does not check the webhook signature. A real app verifies `X-Hub-Signature-256` against the raw body
+  before accepting a delivery.

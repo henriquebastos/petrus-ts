@@ -11,7 +11,7 @@ import type {
 	TaskRuntime,
 	Tx,
 } from "@earendil-works/pi-durable";
-import { defineExtension, defineSignal, defineTask } from "@earendil-works/pi-durable";
+import { defineExtension, defineSignal, defineTask, StorageRequestError } from "@earendil-works/pi-durable";
 import type { Schema } from "@earendil-works/pi-schema";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import type { Binding, TransitionId } from "@petrus/petri-net";
@@ -202,6 +202,7 @@ export const agentDriver: DriverExtension = defineDriver<AgentDriverConfig>({
 			now,
 		);
 		const task = buildAgentTask({
+			port,
 			name: taskName,
 			transition,
 			config,
@@ -474,6 +475,7 @@ type AgentTaskParams = {
 	readonly name: string;
 	readonly transition: HandlerTransition;
 	readonly config: AgentDriverConfig;
+	readonly port: AgentPort;
 	readonly dispatchTask: Task<AgentDispatchInput, AgentDispatchCheckpoint, null, object>;
 	readonly allowed: readonly string[];
 	readonly nullAccepted: readonly string[];
@@ -485,6 +487,30 @@ type AgentTaskParams = {
 
 type AgentTaskRuntime = TaskRuntime<ExecutionInput, AgentCheckpoint, HandlerResult, object>;
 type DispatchTaskRuntime = TaskRuntime<AgentDispatchInput, AgentDispatchCheckpoint, null, object>;
+
+/** Retry a transient withdrawal failure once. A failed withdrawal must not become an abort result. */
+export async function withdrawQueuedAgent(
+	port: AgentPort | undefined,
+	instanceId: ConversationId,
+	opId: OperationId,
+): Promise<void> {
+	const withdraw = port?.withdrawQueued?.bind(port);
+	if (withdraw === undefined) return;
+	await retryWithdrawal(() => withdraw(instanceId, opId));
+}
+
+async function retryWithdrawal(withdraw: () => Promise<void>): Promise<void> {
+	try {
+		await withdraw();
+	} catch (error) {
+		if (!(error instanceof StorageRequestError)) throw error;
+		try {
+			await withdraw();
+		} catch (cause) {
+			throw new Error("Cannot withdraw queued agent submission", { cause });
+		}
+	}
+}
 
 function buildAgentTask(params: AgentTaskParams): Task<ExecutionInput, AgentCheckpoint, HandlerResult, object> {
 	const {
@@ -516,7 +542,11 @@ function buildAgentTask(params: AgentTaskParams): Task<ExecutionInput, AgentChec
 		}),
 		beforeTerminal: async (running, runtime, context) => {
 			if (running.state.checkpoint.phase === "awaitResult") {
-				await runtime.abortOwned(running.state.checkpoint.dispatchTaskId, context);
+				try {
+					await runtime.abortOwned(running.state.checkpoint.dispatchTaskId, context);
+				} finally {
+					await withdrawQueuedAgent(params.port, runtime.conversationId, operationId(running.input.id));
+				}
 			}
 		},
 		prioritizedFallback: (running, runtime, context) => readPrioritizedDispatchFailure(running, runtime, context),
@@ -553,6 +583,7 @@ function buildAgentTask(params: AgentTaskParams): Task<ExecutionInput, AgentChec
 							createdAt,
 							deadlineAt,
 						}),
+						name,
 					);
 					return {
 						status: "sleeping",

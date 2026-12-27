@@ -2,11 +2,10 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { TestContext } from "vitest";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { statePath } from "../src/command.ts";
-import { askedIn } from "./desk.ts";
+import { askedInFile } from "./desk.ts";
 import { answerTo } from "./faux-model.ts";
 import type { Running } from "./host-process.ts";
 import { endOf, kept, killProcesses, patience, startHost, timeFor } from "./host-process.ts";
@@ -142,7 +141,7 @@ async function host(): Promise<Running> {
 async function closed(running: Running): Promise<readonly string[]> {
 	running.signal("SIGTERM");
 	expect(await running.ended).toBe(0);
-	return askedIn(await openNodeSqliteStorage(statePath(file)));
+	return askedInFile(statePath(file));
 }
 
 describe("Vim and the host", () => {

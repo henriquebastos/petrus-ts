@@ -38,6 +38,8 @@ export type AgentPort = {
 		operationId: OperationId,
 		signal: Signal,
 	) => Promise<AgentDispatchHandle | undefined>;
+	/** Idempotently withdraw only this operation if still queued. Ignore absent and already placed work. */
+	readonly withdrawQueued?: (instanceId: ConversationId, operationId: OperationId) => Promise<void>;
 	/** Starts a new external agent conversation for `request`. */
 	readonly spawn: (request: AgentDispatchRequest, signal: Signal) => Promise<AgentDispatchHandle>;
 	/** Sends a message to an existing external agent conversation for `request`. */

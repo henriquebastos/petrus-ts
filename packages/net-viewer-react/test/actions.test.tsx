@@ -143,6 +143,34 @@ test("pending operations render badges and tooltips on transitions and places, p
 	expect(nodeElement("transition:produce").getAttribute("data-pending-status")).toBe("faulted");
 });
 
+test("an exact operation target takes precedence over another node's display name", () => {
+	const recording = recordingOf(2);
+	const nodes = [
+		{ id: "place:transition:produce", kind: "place" as const, name: "transition:produce", detail: "" },
+		...recording.nodes,
+	];
+	const positions = { ...layout.positions, "place:transition:produce": { x: 200, y: 100 } };
+	render(
+		<Viewer
+			recording={{ ...recording, nodes }}
+			layout={{ ...layout, positions }}
+			timer={idle}
+			feed="live"
+			clock={undefined}
+			pending={[{ ...approveOp, node: "transition:produce" }]}
+		/>,
+	);
+	fireEvent.click(screen.getByRole("tab", { name: /Pending/u }));
+	fireEvent.click(screen.getByRole("button", { name: "transition:produce" }));
+	expect(screen.getByRole("combobox")).toHaveProperty("value", "transition:produce");
+	expect(nodeElement("transition:produce").getAttribute("data-pending")).toBe("1");
+	expect(screen.getByText("Approve order")).toBeDefined();
+	const place = nodeElement("place:transition:produce");
+	fireEvent.click(place);
+	expect(place.hasAttribute("data-pending")).toBe(false);
+	expect(screen.queryByText("Approve order")).toBeNull();
+});
+
 test("human decision controls submit variant and optional note from both the Pending tab and NodeInspector", () => {
 	const decisions: DecisionSubmission[] = [];
 	const clock = (at: number): string => `${String(at)}s`;

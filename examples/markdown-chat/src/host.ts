@@ -7,7 +7,9 @@ import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import type { ViewNote } from "@petrus/net-view-model";
 import type { Net } from "@petrus/petri-net";
 import { definitionOrder } from "@petrus/petri-net";
-import type { Clock, NetInstance, NetInstanceState } from "@petrus/runtime";
+import type { RevisionStore, MaterializedRevision } from "@petrus/host";
+import { commitScopedDelivery, hostIntegrationScope } from "@petrus/host";
+import type { Clock, NetInstance, NetInstanceSnapshot } from "@petrus/runtime";
 import { createRuntime } from "@petrus/runtime";
 import type { Watch } from "./directory-watch.ts";
 import { createIfMissing, diskFile } from "./disk-file.ts";
@@ -24,13 +26,13 @@ import { createSaveReporter, saveRequestId } from "./save-reporter.ts";
  * view. It changes nothing.
  */
 export type Observation = {
-	/** The net that the instance runs, with the transitions that its log names. */
+	/** The authored net, including the save source. */
 	readonly net: Net;
 	/** The committed state of the instance. */
-	readonly read: () => Promise<NetInstanceState>;
+	readonly read: () => Promise<NetInstanceSnapshot>;
+	readonly readSince?: (afterSeq: number | undefined) => Promise<readonly MaterializedRevision[]>;
 	/**
-	 * Calls `wake` at each commit of the Harness that changes a document, as each commit that changes the instance
-	 * does, also one that leaves the instance as it is. Durable makes the call inside the commit, where `wake` must
+	 * Calls `wake` when the net document changes. Durable makes the call inside the commit, where `wake` must
 	 * neither block nor read. The function it returns ends this.
 	 */
 	readonly subscribe: (wake: () => void) => () => void;
@@ -63,12 +65,13 @@ export type HostOptions = {
 	 * host closes it at its end, also when its start fails.
 	 */
 	readonly storage: Storage;
+	readonly revisionStore?: RevisionStore;
 	/** Where the storage keeps the state, for the first line of the log. */
 	readonly state: string;
 	readonly models: Models;
 	/** The model of the assistant. It is set at each run of the host, so a new run can change it. */
 	readonly model: { readonly provider: string; readonly modelId: string };
-	/** The quiet time after a change of the file before the host enqueues a save. */
+	/** The quiet time after a change of the file before the host delivers a save. */
 	readonly settleMs: number;
 	/** How long the task of a transition waits before it runs work again that threw. */
 	readonly retryDelayMs: number;
@@ -282,32 +285,53 @@ type StartParts = {
 	readonly net: Net;
 	/** See `KeptNotes.restore`. */
 	readonly restoreNotes: () => Promise<void>;
+	readonly startWatch: () => void;
 	/** Looks whether a commit paused the instance, and fails the host then. */
 	readonly lookAfterCommit: () => void;
-	/** Enqueues one save, and fails the host when the instance is paused after it. */
-	readonly enqueueSave: (requestId: string) => Promise<void>;
+	/** Delivers one save, and fails the host when the instance is paused after it. */
+	readonly deliverSave: (requestId: string) => Promise<void>;
 	/** Tells the save reporter that the file may have changed. */
 	readonly fileChanged: () => void;
 };
 
 /**
- * The start sequence of a host whose watch runs already. It restores the notes, gives the net its first token, shows the instance to the observer, grants the starts of this run, enqueues the first
- * save and lets the tasks run. The order matters, as the comments say. A step that throws leaves the rest undone.
+ * Initialize and grant credit before arming the watcher. Otherwise the first save could initialize an empty marking.
  */
 async function start(options: HostOptions, parts: StartParts): Promise<void> {
-	const { harness, instance, net, restoreNotes, lookAfterCommit, enqueueSave, fileChanged } = parts;
+	const { harness, instance, net, restoreNotes, lookAfterCommit, deliverSave, fileChanged } = parts;
 	// First, so that the lines of this start are stored in their order, after those of the runs before.
 	await restoreNotes();
-	await instance.enqueue({ requestId: "start", tokens: initialMarking }, context);
+	await instance.initialize(initialMarking, context);
+	const revisions = options.revisionStore;
 	await options.observe?.({
 		net,
 		read: () => instance.state(context),
+		...(revisions === undefined
+			? {}
+			: {
+					readSince: async (afterSeq: number | undefined) =>
+						revisions.readRevisionsSince(
+							instance.conversationId,
+							afterSeq,
+							100,
+							await instance.budget(context),
+							context,
+						),
+				}),
 		subscribe: (wake) => {
 			// The instance is a Durable document, so a commit that changes no document, as the commit of a note or of
 			// a task alone, leaves it as it is.
 			const observation = harness.observeCommits({
 				advance: ({ changes }) => {
-					if (changes.some(({ type }) => type === "document")) wake();
+					if (
+						changes.some(
+							(change) =>
+								change.type === "document" &&
+								change.kind === "change" &&
+								change.record.kind === "petrus.net-instance",
+						)
+					)
+						wake();
 				},
 				end: () => undefined,
 			});
@@ -319,7 +343,8 @@ async function start(options: HostOptions, parts: StartParts): Promise<void> {
 	await grantStarts(instance, options.startLimit);
 	// Not before the grant: until then the instance may still be paused by the run before this one.
 	harness.observeCommits({ advance: lookAfterCommit, end: () => undefined });
-	await enqueueSave(saveRequestId(options.bootId, 0));
+	parts.startWatch();
+	await deliverSave(saveRequestId(options.bootId, 0));
 	harness.resume();
 	// The system arms its watch a moment after it starts, and reports no change before that. So the start of the
 	// host counts as a change: a save made in that moment is read one quiet time later.
@@ -328,7 +353,7 @@ async function start(options: HostOptions, parts: StartParts): Promise<void> {
 
 /**
  * Starts the host of one chat file. It creates a missing file, opens the Harness, gives the net its first token
- * (the request id `start` adds it once for a net instance), and enqueues one save, so every run of the host reads
+ * (initialization adds it only once), and delivers one save, so every run of the host reads
  * the file. Then each change of the file, after the quiet time, is one more save.
  */
 export async function openHost(options: HostOptions): Promise<Host> {
@@ -386,18 +411,24 @@ export async function openHost(options: HostOptions): Promise<Host> {
 		}
 	};
 	// The runtime pauses an instance that has made all the starts of this run of the host: it takes the saves and
-	// starts nothing for them. The host asks after each save that it enqueues, and after each commit (below).
+	// starts nothing for them. The host asks after each save that it delivers, and after each commit (below).
 	const failWhenPaused = async (): Promise<void> => {
 		if ((await instance.budget(context)).paused) {
 			const reached = `the net reached the limit of ${String(options.startLimit)} transition starts for one run of the host`;
 			fail("start limit", new Error(`${reached}; start the host again to go on`));
 		}
 	};
-	const enqueueSave = async (requestId: string): Promise<void> => {
-		await instance.enqueue({ requestId, tokens: oneSave }, context);
+	const deliverSave = async (requestId: string): Promise<void> => {
+		await commitScopedDelivery(
+			harness,
+			instance.conversationId,
+			instance,
+			{ integration: hostIntegrationScope("file"), deliveryKey: requestId, events: [oneSave] },
+			context,
+		);
 		await failWhenPaused();
 	};
-	// The commit of the end of a transition can pause the instance too: the end of `read` puts a message that
+	// The scheduler can pause the instance after a completion: the end of `read` puts a message that
 	// `answer` may not start, and then no save follows. Durable makes this call inside the commit, where the host
 	// must not read, so the look at the budget runs in a later microtask. It says nothing while the host closes,
 	// and nothing of a read that fails: a storage or a Harness that fails ends the host by itself.
@@ -410,18 +441,29 @@ export async function openHost(options: HostOptions): Promise<Host> {
 		bootId: options.bootId,
 		settleMs: options.settleMs,
 		setTimer: options.setTimer,
-		enqueue: enqueueSave,
-		enqueueFailed: (error) => {
+		deliver: deliverSave,
+		deliveryFailed: (error) => {
 			log.report("save", error);
 		},
 	});
 	const { fileChanged } = reporter;
-	try {
+	const startWatch = (): void => {
 		endWatch = options.watch(dirname(options.file), onChangeOf(options.file, fileChanged), (error) => {
 			fail("watch", error);
 		});
+	};
+	try {
 		const { restore: restoreNotes } = notes;
-		await start(options, { harness, instance, net, restoreNotes, lookAfterCommit, enqueueSave, fileChanged });
+		await start(options, {
+			harness,
+			instance,
+			net,
+			startWatch,
+			restoreNotes,
+			lookAfterCommit,
+			deliverSave,
+			fileChanged,
+		});
 	} catch (error) {
 		await closeHarness();
 		await ended;

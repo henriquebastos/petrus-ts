@@ -128,10 +128,9 @@ const undo: HandlerTransition<"s" | "b"> = {
 	variants: { undone: { value: order, outputs: [{ place: done, expression: (_binding, c) => [[c, "cancelled"]] }] } },
 };
 
-/** The net without its handler transitions; the runtime adds them from `orderProcessHandlers`. */
 export const orderProcess: Net = {
 	places: [received, toCheck, toCharge, stocked, billed, done],
-	transitions: [split, ship],
+	transitions: [split, ship, checkStock, charge, undo],
 };
 
 /** The orders to process, on `Received`. */

@@ -4,7 +4,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 import type { Delivery } from "../src/deliveries.ts";
 import { toBatch } from "../src/deliveries.ts";
 import { handleDelivery } from "../src/host.ts";
-import { comments, free, net, replies } from "../src/net.ts";
+import { free, net, replies } from "../src/net.ts";
 import { context, openInstance } from "./harness.ts";
 import type { Opened } from "./harness.ts";
 
@@ -43,45 +43,67 @@ const commented = (id: string, { pr, comment, login = "ana", repository = repo }
 
 describe("handleDelivery", () => {
 	test("answers a comment on an opened pull request and gives the resource token back", async () => {
-		const { instance, settle } = await memoryInstance();
-		await handleDelivery(instance, opened("d1", 7), context);
-		const handled = await handleDelivery(instance, commented("d2", { pr: 7, comment: 501 }), context);
-		expect(handled).toMatchObject({ kind: "handled", requestId: "comment:501", fired: [{ transition: "answer" }] });
-		expect((await instance.state(context)).marking[replies.id]).toBeUndefined();
-		await settle();
+		const host = await memoryInstance();
+		const { instance } = host;
+		await handleDelivery(host, opened("d1", 7), context);
+		const handled = await handleDelivery(host, commented("d2", { pr: 7, comment: 501 }), context);
+		expect(handled).toMatchObject({ kind: "handled", requestId: "comment:501", status: "applied" });
+		await host.settle();
 		expect((await instance.state(context)).marking).toStrictEqual({
 			[free.id]: [{ repo, pr: 7 }],
 			[replies.id]: [{ repo, pr: 7, comment: 501 }],
 		});
 	});
 
-	test("holds the resource while a reply is pending and answers the next comment after settlement", async () => {
-		const { instance, settle } = await memoryInstance();
-		await handleDelivery(instance, commented("d1", { pr: 7, comment: 501 }), context);
-		await handleDelivery(instance, commented("d2", { pr: 7, comment: 502 }), context);
+	test("answers queued comments one step at a time per pull request when the resource token arrives", async () => {
+		const host = await memoryInstance();
+		const { instance } = host;
+		await handleDelivery(host, commented("d1", { pr: 7, comment: 501 }), context);
+		await handleDelivery(host, commented("d2", { pr: 7, comment: 502 }), context);
 		const waiting = (await instance.state(context)).marking;
 		const pull = { repo, pr: 7 };
 		expect(fireStep(net, { ...waiting, [free.id]: [pull] }, definitionOrder).fired).toStrictEqual([
 			{ transition: "answer", binding: { c: { repo, pr: 7, comment: 501, author: 91 }, p: pull } },
 		]);
-		const handled = await handleDelivery(instance, opened("d3", 7), context);
-		expect(handled).toMatchObject({
-			fired: [{ binding: { c: { comment: 501 } } }],
+		await handleDelivery(host, opened("d3", 7), context);
+		await host.settle();
+		expect((await instance.state(context)).marking).toStrictEqual({
+			[free.id]: [pull],
+			[replies.id]: [
+				{ repo, pr: 7, comment: 501 },
+				{ repo, pr: 7, comment: 502 },
+			],
 		});
-		expect((await instance.state(context)).marking[free.id]).toBeUndefined();
-		await settle();
-		expect((await instance.state(context)).marking[replies.id]).toStrictEqual([
-			{ repo, pr: 7, comment: 501 },
-			{ repo, pr: 7, comment: 502 },
-		]);
+	});
+
+	test("rejects a changed author for a previously received comment", async () => {
+		const host = await memoryInstance();
+		await handleDelivery(host, commented("first", { pr: 7, comment: 501 }), context);
+		const changed = commented("changed", { pr: 7, comment: 501 });
+		await expect(
+			handleDelivery(
+				host,
+				{
+					...changed,
+					payload: {
+						action: "created",
+						repository: { id: repo },
+						issue: { number: 7, pull_request: {} },
+						comment: { id: 501, user: { id: 92 } },
+					},
+				},
+				context,
+			),
+		).rejects.toThrow(/different|conflict/u);
 	});
 
 	test("keeps pull requests with one number in two repositories apart", async () => {
-		const { instance, settle } = await memoryInstance();
-		await handleDelivery(instance, opened("d1", 7, 4001), context);
-		await handleDelivery(instance, opened("d2", 7, 4002), context);
-		await handleDelivery(instance, commented("d3", { pr: 7, comment: 501, repository: 4002 }), context);
-		await settle();
+		const host = await memoryInstance();
+		const { instance } = host;
+		await handleDelivery(host, opened("d1", 7, 4001), context);
+		await handleDelivery(host, opened("d2", 7, 4002), context);
+		await handleDelivery(host, commented("d3", { pr: 7, comment: 501, repository: 4002 }), context);
+		await host.settle();
 		const { marking } = await instance.state(context);
 		expect(marking[replies.id]).toStrictEqual([{ repo: 4002, pr: 7, comment: 501 }]);
 		expect(marking[free.id]).toStrictEqual([
@@ -91,35 +113,31 @@ describe("handleDelivery", () => {
 	});
 
 	test("commits nothing for a delivery the app ignores", async () => {
-		const { instance } = await memoryInstance();
-		const handled = await handleDelivery(instance, { id: "d1", event: "push", payload: {} }, context);
+		const host = await memoryInstance();
+		const { instance } = host;
+		const handled = await handleDelivery(host, { id: "d1", event: "push", payload: {} }, context);
 		expect(handled.kind).toBe("ignored");
-		expect(await instance.state(context)).toStrictEqual({ marking: {}, log: [] });
+		expect(await instance.state(context)).toMatchObject({ marking: {}, initialized: false });
 	});
 
 	test("adds a fact once, whether it comes again as a redelivery or as a new delivery", async () => {
-		const { instance, settle } = await memoryInstance();
-		await handleDelivery(instance, opened("d1", 7), context);
-		await handleDelivery(instance, commented("d2", { pr: 7, comment: 501 }), context);
-		const redelivered = await handleDelivery(instance, commented("d2", { pr: 7, comment: 501 }), context);
+		const host = await memoryInstance();
+		const { instance } = host;
+		await handleDelivery(host, opened("d1", 7), context);
+		await handleDelivery(host, commented("d2", { pr: 7, comment: 501 }), context);
+		const redelivered = await handleDelivery(host, commented("d2", { pr: 7, comment: 501 }), context);
 		const polledAfterRename = await handleDelivery(
-			instance,
+			host,
 			commented("poll-9", { pr: 7, comment: 501, login: "ana2" }),
 			context,
 		);
 		expect([redelivered, polledAfterRename]).toStrictEqual([
-			{ kind: "handled", requestId: "comment:501", fired: [] },
-			{ kind: "handled", requestId: "comment:501", fired: [] },
+			{ kind: "handled", requestId: "comment:501", status: "repeated" },
+			{ kind: "handled", requestId: "comment:501", status: "repeated" },
 		]);
-		await settle();
-		const { log, marking } = await instance.state(context);
-		expect(log.map((entry) => entry.kind)).toStrictEqual([
-			"ingress",
-			"ingress",
-			"occurrence",
-			"ingress",
-			"occurrence",
-		]);
+		await host.settle();
+		const { budget, marking } = await instance.state(context);
+		expect(budget.used).toBe(1);
 		expect(marking[replies.id]).toStrictEqual([{ repo, pr: 7, comment: 501 }]);
 	});
 });
@@ -128,11 +146,19 @@ describe("toBatch", () => {
 	test("names a batch by the fact's own ids, not by the delivery id, and keeps only ids in its tokens", () => {
 		expect(toBatch(opened("d1", 7))).toStrictEqual({
 			kind: "batch",
-			batch: { requestId: "pull-request:4001/7", tokens: { [free.id]: [{ repo, pr: 7 }] } },
+			batch: {
+				requestId: "pull-request:4001/7",
+				events: [{ transition: "opened", result: { variant: "ok", value: { repo, pr: 7 } } }],
+			},
 		});
 		expect(toBatch(commented("d2", { pr: 7, comment: 501 }))).toStrictEqual({
 			kind: "batch",
-			batch: { requestId: "comment:501", tokens: { [comments.id]: [{ repo, pr: 7, comment: 501, author: 91 }] } },
+			batch: {
+				requestId: "comment:501",
+				events: [
+					{ transition: "commented", result: { variant: "ok", value: { repo, pr: 7, comment: 501, author: 91 } } },
+				],
+			},
 		});
 	});
 

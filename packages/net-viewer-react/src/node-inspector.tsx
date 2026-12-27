@@ -2,19 +2,9 @@ import type { ReactElement, ReactNode } from "react";
 import type { ViewFrame, Recording } from "@petrus/net-view-model";
 import { viewTokens } from "@petrus/net-view-model";
 import type { NodeActionContext, PendingOperation, ViewerActions } from "./actions.tsx";
-import { PendingOperationList, targetsNode, TokenInjectForm } from "./actions.tsx";
+import { pendingForNode, PendingOperationList, TokenInjectForm } from "./actions.tsx";
 import type { ClockText } from "./clock-text.ts";
 import { tickText } from "./clock-text.ts";
-
-const noPending: readonly PendingOperation[] = [];
-
-function pendingForNode(
-	pending: readonly PendingOperation[] | undefined,
-	node: Recording["nodes"][number] | undefined,
-): readonly PendingOperation[] {
-	if (node === undefined || pending === undefined) return noPending;
-	return pending.filter((operation) => targetsNode(operation, node));
-}
 
 function NodeChoice({
 	nodes,
@@ -77,25 +67,39 @@ export function NodeInspector({
 				<NodeDetails
 					node={node}
 					frame={frame}
-					pending={pendingForNode(pending, node)}
+					pending={pendingForNode(pending, node, new Set(recording.nodes.map(({ id }) => id)))}
 					actions={actions}
 					clock={clock}
 					nodeActions={nodeActions}
 				/>
 			)}
-			<details className="provenance">
-				<summary>About this recording</summary>
-				<p className="muted">
-					The host supplies the marking and enabled bindings. A frame does not identify a concurrent step or commit
-					boundary.
-				</p>
-				<code>{recording.source}</code>
-				<h3 id="committed-marking">Committed marking</h3>
-				<figure aria-labelledby="committed-marking">
-					<pre>{JSON.stringify(recording.committedMarking, null, 2)}</pre>
-				</figure>
-			</details>
+			<ProvenanceDetails recording={recording} />
 		</aside>
+	);
+}
+
+function ProvenanceDetails({ recording }: { readonly recording: Recording }): ReactElement {
+	return (
+		<details className="provenance">
+			<summary>About this recording</summary>
+			<p className="muted">
+				The host supplies the marking and enabled bindings. Each frame shows one committed revision. A reservation
+				can start several firings.
+			</p>
+			<code>{recording.source}</code>
+			<h3 id="committed-marking">Committed marking</h3>
+			<figure aria-labelledby="committed-marking">
+				<pre>{JSON.stringify(recording.committedMarking, null, 2)}</pre>
+			</figure>
+			{recording.committedInFlight.length > 0 && (
+				<>
+					<h3 id="committed-in-flight">Committed in-flight</h3>
+					<figure aria-labelledby="committed-in-flight">
+						<pre>{JSON.stringify(recording.committedInFlight, null, 2)}</pre>
+					</figure>
+				</>
+			)}
+		</details>
 	);
 }
 
@@ -177,20 +181,24 @@ function VariantsSection({ variants }: { readonly variants: readonly string[] | 
 	);
 }
 
-function InFlightTokens({ tokens }: { readonly tokens: readonly unknown[] }): ReactElement | null {
-	if (tokens.length === 0) return null;
+function InFlightSection({ nodeName, frame }: { readonly nodeName: string; readonly frame: ViewFrame }): ReactElement {
+	const active = frame.inFlight.filter(({ transition }) => transition === nodeName);
 	return (
 		<>
 			<h3>
-				In-flight <span className="count">{tokens.length}</span>
+				In-flight activations <span className="count">{active.length}</span>
 			</h3>
-			<ol className="tokens" aria-label="In-flight bindings">
-				{tokens.map((token, index) => (
-					<li key={index}>
-						<pre>{JSON.stringify(token, null, 2)}</pre>
-					</li>
-				))}
-			</ol>
+			{active.length === 0 ? (
+				<p className="empty">No in-flight activations.</p>
+			) : (
+				<ol className="tokens" aria-label="In-flight activations">
+					{active.map((op) => (
+						<li key={op.opId}>
+							<pre>{JSON.stringify({ opId: op.opId, binding: op.binding }, null, 2)}</pre>
+						</li>
+					))}
+				</ol>
+			)}
 		</>
 	);
 }
@@ -202,20 +210,24 @@ function TransitionBody({
 	readonly node: Recording["nodes"][number];
 	readonly frame: ViewFrame;
 }): ReactElement {
-	const inFlight = frame.busy === undefined ? [] : viewTokens(frame.busy, node.name);
 	return (
 		<>
+			{node.source === true && <p className="muted">Environment transition (fired from outside the net).</p>}
 			<VariantsSection variants={node.variants} />
-			<InFlightTokens tokens={inFlight} />
+			{node.source !== true && <InFlightSection nodeName={node.name} frame={frame} />}
 			<h3>Enabled bindings</h3>
 			<p className="muted">Computed by Petrus TS at this frame. Enabled does not mean selected to fire.</p>
-			<pre className="json">
-				{JSON.stringify(
-					frame.enabled.filter(({ transition }) => transition === node.name).map(({ binding }) => binding),
-					null,
-					2,
-				)}
-			</pre>
+			{frame.enabledError !== undefined ? (
+				<p className="empty">{frame.enabledError}</p>
+			) : (
+				<pre className="json">
+					{JSON.stringify(
+						frame.enabled.filter(({ transition }) => transition === node.name).map(({ binding }) => binding),
+						null,
+						2,
+					)}
+				</pre>
+			)}
 			<p className="muted">Guards and arc expressions remain executable TypeScript.</p>
 		</>
 	);

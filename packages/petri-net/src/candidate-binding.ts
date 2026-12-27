@@ -1,12 +1,12 @@
 import { bindingProblems } from "./binding.ts";
-import { demandByPlace } from "./fire.ts";
+import { inputMovements, isSourceTransition } from "./fire.ts";
 import type { PlaceId } from "./ids.ts";
 import type { Binding, Transition } from "./net.ts";
 import type { PlaceIndex } from "./place-index.ts";
 import { frontAt } from "./place-index.ts";
 import type { BindingElement } from "./step.ts";
 import type { Token } from "./token.ts";
-import { countKeys, keyedTokens } from "./token.ts";
+import { keyedTokens } from "./token.ts";
 
 export type Domain = {
 	readonly variable: string;
@@ -17,10 +17,22 @@ export type Domain = {
 	readonly join: ((value: Token) => string) | undefined;
 };
 
+export type EvaluatedArc = {
+	readonly arcId: string;
+	readonly place: PlaceId;
+	readonly keys: readonly string[];
+};
+
+export type EvaluatedDemand = {
+	readonly arcs: readonly EvaluatedArc[];
+	readonly counts: ReadonlyMap<PlaceId, ReadonlyMap<string, number>>;
+};
+
 export type Candidate = {
 	readonly owner: TransitionIndex;
 	readonly keys: readonly string[];
 	readonly binding: Binding;
+	readonly arcs: readonly EvaluatedArc[] | undefined;
 	readonly demand: ReadonlyMap<PlaceId, ReadonlyMap<string, number>> | undefined;
 };
 
@@ -133,15 +145,34 @@ export function bindingFor(owner: TransitionIndex, keys: readonly string[]): Bin
 
 export function candidateFor(owner: TransitionIndex, keys: readonly string[]): Candidate {
 	const binding = bindingFor(owner, keys);
-	const demand =
-		bindingProblems(owner.transition, binding).length === 0 ? countsFor(owner.transition, binding) : undefined;
-	return { owner, keys, binding, demand };
+	const evaluated = validDemand(owner.transition, binding);
+	return { owner, keys, binding, arcs: evaluated?.arcs, demand: evaluated?.counts };
 }
 
-export function countsFor(transition: Transition, binding: Binding): ReadonlyMap<PlaceId, ReadonlyMap<string, number>> {
-	return new Map(
-		[...demandByPlace(transition, binding)].map(([place, tokens]) => [place, countKeys(keyedTokens(tokens))]),
-	);
+export function validDemand(transition: Transition, binding: Binding): EvaluatedDemand | undefined {
+	if (bindingProblems(transition, binding).length > 0) {
+		return undefined;
+	}
+	const movements = inputMovements(transition, binding);
+	if (!isSourceTransition(transition) && movements.length === 0) {
+		return undefined;
+	}
+	const arcs: EvaluatedArc[] = [];
+	const counts = new Map<PlaceId, Map<string, number>>();
+	for (const movement of movements) {
+		const keys = keyedTokens(movement.tokens).map(({ key }) => key);
+		arcs.push({ arcId: movement.arcId, place: movement.place, keys });
+		addCounts(counts, movement.place, keys);
+	}
+	return { arcs, counts };
+}
+
+function addCounts(counts: Map<PlaceId, Map<string, number>>, place: PlaceId, keys: readonly string[]): void {
+	const placeCounts = counts.get(place) ?? new Map<string, number>();
+	for (const key of keys) {
+		placeCounts.set(key, (placeCounts.get(key) ?? 0) + 1);
+	}
+	counts.set(place, placeCounts);
 }
 
 export function compareCandidates(left: Candidate, right: Candidate, places: ReadonlyMap<PlaceId, PlaceIndex>): number {

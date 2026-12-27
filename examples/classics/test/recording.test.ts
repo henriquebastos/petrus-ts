@@ -7,9 +7,8 @@ import { recordDiningPhilosophers } from "../src/record-dining-philosophers.ts";
 import { recordRun } from "../src/record-run.ts";
 import { initialMarking, orderProcess, orderProcessHandlers } from "../src/order-process.ts";
 import { readRecording, projectNet } from "@petrus/net-view-model";
-import { replay } from "@petrus/runtime-replay";
 
-test("records plain authored transitions through the runtime's expanded start and end net", async () => {
+test("records plain transitions and handlers as separate reservation and completion revisions", async () => {
 	const recording = await recordRun(
 		"Order",
 		orderProcess,
@@ -22,12 +21,24 @@ test("records plain authored transitions through the runtime's expanded start an
 		{ now: () => 0 },
 	);
 	expect(recording.committedMarking).toStrictEqual({ Done: [["o1", "shipped"]] });
+	expect(recording.committedInFlight).toStrictEqual([]);
 	expect(recording.frames.at(-1)?.marking).toStrictEqual(recording.committedMarking);
-	expect(recording.nodes.map(({ name }) => name)).toEqual(
-		expect.arrayContaining(["Split:busy", "Ship:busy", "Split:done", "Ship:done"]),
+	expect(recording.nodes.some(({ name }) => name.includes(":"))).toBe(false);
+	expect(recording.nodes.filter(({ kind }) => kind === "transition").map(({ name }) => name)).toStrictEqual([
+		"Split",
+		"Ship",
+	]);
+	expect(recording.nodes.filter(({ kind }) => kind === "handler").map(({ name }) => name)).toStrictEqual([
+		"CheckStock",
+		"Charge",
+		"Undo",
+	]);
+	expect(recording.frames.flatMap((frame) => frame.started ?? [])).toHaveLength(4);
+	expect(recording.frames.filter(({ kind }) => kind === "reserve")).toHaveLength(3);
+	expect(recording.frames.filter(({ kind }) => kind === "complete")).toHaveLength(4);
+	expect(recording.frames.some((frame) => frame.inFlight.some(({ transition }) => transition === "CheckStock"))).toBe(
+		true,
 	);
-	expect(recording.frames.filter(({ kind }) => kind === "occurrence")).toHaveLength(8);
-	expect(recording.frames.some((frame) => frame.marking["Split:busy"]?.length === 1)).toBe(true);
 });
 
 test("records dining philosophers through the same replay contract", async () => {
@@ -36,8 +47,10 @@ test("records dining philosophers through the same replay contract", async () =>
 	expect(recording.frames.at(-1)?.marking).toStrictEqual(recording.committedMarking);
 	expect(recording.committedMarking.fed?.slice().sort()).toStrictEqual(["p0", "p1", "p2", "p3", "p4"]);
 	expect(recording.committedMarking.forks?.slice().sort()).toStrictEqual(["f0", "f1", "f2", "f3", "f4"]);
-	expect(recording.frames.filter(({ kind }) => kind === "occurrence")).toHaveLength(10);
-	expect(recording.nodes.map(({ name }) => name)).toContain("eat:busy");
+	expect(recording.frames.flatMap((frame) => frame.started ?? [])).toHaveLength(5);
+	expect(recording.frames.filter(({ kind }) => kind === "complete")).toHaveLength(5);
+	expect(recording.nodes.some(({ name }) => name.includes(":"))).toBe(false);
+	expect(recording.nodes.find(({ name }) => name === "eat")?.kind).toBe("handler");
 });
 
 test("records real handler runs with conserved slots and the committed final tokens", async () => {
@@ -46,10 +59,12 @@ test("records real handler runs with conserved slots and the committed final tok
 			let time = 0;
 			const recording = await recordProducerConsumer(orders, capacity, { now: () => time++ });
 			expect(readRecording(JSON.parse(JSON.stringify(recording)))).toStrictEqual(recording);
-			expect(recording.nodes.filter(({ kind }) => kind === "place")).toHaveLength(8);
-			expect(recording.nodes.filter(({ kind }) => kind === "transition")).toHaveLength(4);
-			expect(recording.frames.filter(({ kind }) => kind === "occurrence")).toHaveLength(orders * 4);
-			expect(recording.frames.filter(({ kind }) => kind === "ingress")).toHaveLength(orders * 2 + 1);
+			expect(recording.nodes.filter(({ kind }) => kind === "place")).toHaveLength(4);
+			expect(recording.nodes.filter(({ kind }) => kind === "transition")).toHaveLength(0);
+			expect(recording.nodes.filter(({ kind }) => kind === "handler")).toHaveLength(2);
+			expect(recording.frames.flatMap((frame) => frame.started ?? [])).toHaveLength(orders * 2);
+			expect(recording.frames.filter(({ kind }) => kind === "complete")).toHaveLength(orders * 2);
+			expect(recording.frames.filter(({ kind }) => kind === "initial")).toHaveLength(1);
 			const final = {
 				free: Array.from({ length: capacity }, () => "slot"),
 				used: Array.from({ length: orders }, (_, index) => `item ${String(index + 1)}`),
@@ -58,10 +73,12 @@ test("records real handler runs with conserved slots and the committed final tok
 			expect(recording.frames.at(-1)?.marking).toStrictEqual(final);
 			for (const frame of recording.frames.slice(1)) {
 				const count = (place: string): number => frame.marking[place]?.length ?? 0;
-				expect(count("free") + count("produce:busy") + count("buffer") + count("consume:busy")).toBe(capacity);
-				expect(
-					count("orders") + count("produce:busy") + count("buffer") + count("consume:busy") + count("used"),
-				).toBe(orders);
+				const inFlight = (handler: string): number =>
+					frame.inFlight.filter(({ transition }) => transition === handler).length;
+				expect(count("free") + inFlight("produce") + count("buffer") + inFlight("consume")).toBe(capacity);
+				expect(count("orders") + inFlight("produce") + count("buffer") + inFlight("consume") + count("used")).toBe(
+					orders,
+				);
 			}
 		}),
 		{ numRuns: 12 },
@@ -76,9 +93,13 @@ const transition: Transition<"x"> = {
 	inputs: [{ place, variables: ["x"] }],
 	outputs: [{ place, expression: ({ x }) => [{ previous: x }] }],
 };
-const net: Net = { places: [place], transitions: [transition] };
+const permit = { id: placeId("permit"), colourSet: place.colourSet };
+const net: Net = {
+	places: [place, permit],
+	transitions: [{ ...transition, inputs: [...transition.inputs, { place: permit, expression: () => [null] }] }],
+};
 
-test("replay preserves duplicate token values and equal-count replacements", () => {
+test("replay preserves duplicate token values and equal-count replacements", async () => {
 	const token = fc.oneof(
 		fc.string(),
 		fc.integer(),
@@ -87,16 +108,21 @@ test("replay preserves duplicate token values and equal-count replacements", () 
 		fc.array(fc.integer()),
 		fc.record({ left: fc.integer(), right: fc.array(fc.string()) }),
 	);
-	fc.assert(
-		fc.property(token, (value) => {
-			const frames = replay(net, [
-				{ kind: "ingress", requestId: "start", tokens: { [place.id]: [value, value] }, at: 0 },
-				{ kind: "occurrence", transition: transition.id, binding: { x: value }, at: 0 },
-			]);
-			expect(frames[1]?.marking.same).toStrictEqual([value, value]);
-			expect(frames[2]?.marking.same).toStrictEqual([value, { previous: value }]);
-			expect(frames[2]?.binding).toStrictEqual({ x: value });
+	await fc.assert(
+		fc.asyncProperty(token, async (value) => {
+			const { frames } = await recordRun(
+				"Replace",
+				net,
+				[],
+				{ [place.id]: [value, value], [permit.id]: [null] },
+				{ now: () => 0 },
+			);
+			expect(frames[0]?.marking.same).toEqual([value, value]);
+			expect(frames[1]?.marking.same).toEqual([value]);
+			expect(frames[2]?.marking.same).toEqual([value, { previous: value }]);
+			expect(frames[2]?.binding).toEqual({ x: value });
 		}),
+		{ numRuns: 20 },
 	);
 });
 
@@ -112,11 +138,19 @@ test("projection preserves parallel arcs and separates place IDs from transition
 	expect(projected.arcs.every(({ source, target }) => ids.includes(source) && ids.includes(target))).toBe(true);
 });
 
-test("replay rejects an unknown transition or a firing without its required tokens", () => {
-	expect(() => replay(net, [{ kind: "occurrence", transition: transitionId("missing"), binding: {}, at: 0 }])).toThrow(
-		"Unknown transition",
-	);
-	expect(() =>
-		replay(net, [{ kind: "occurrence", transition: transition.id, binding: { x: "absent" }, at: 0 }]),
-	).toThrow("Cannot replay");
+test("a cold completion carries the consumed tokens without an earlier frame", async () => {
+	const run = await recordRun("Cold", net, [], { [place.id]: ["first"], [permit.id]: [null] }, { now: () => 0 });
+	const last = run.frames.at(-1);
+	if (last === undefined) throw new Error("missing completion");
+	const cold = readRecording({ ...run, frames: [last] });
+	expect(cold.frames[0]?.completed).toMatchObject([
+		{
+			transition: "same",
+			inputs: [
+				{ place: "same", tokens: ["first"] },
+				{ place: "permit", tokens: [null] },
+			],
+			outputs: [{ place: "same", tokens: [{ previous: "first" }] }],
+		},
+	]);
 });

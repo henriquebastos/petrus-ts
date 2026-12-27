@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import type { ColourSet, Net, Place, Transition } from "../src/index.ts";
+import type { ColourSet, Net, Place, PlainTransition, Transition } from "../src/index.ts";
 import { markingProblems, netProblems, placeId, transitionId } from "../src/index.ts";
 
 const number: ColourSet = { name: "Number", contains: (token) => typeof token === "number" };
@@ -7,7 +7,7 @@ const text: ColourSet = { name: "Text", contains: (token) => typeof token === "s
 const a: Place = { id: placeId("a"), colourSet: number };
 const b: Place = { id: placeId("b"), colourSet: text };
 
-function move(id: string): Transition<"x"> {
+function move(id: string): PlainTransition<"x"> {
 	return {
 		id: transitionId(id),
 		variables: { x: number },

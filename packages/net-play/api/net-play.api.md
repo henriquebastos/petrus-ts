@@ -4,6 +4,7 @@
 
 ```ts
 
+import type { Binding } from '@petrus/petri-net';
 import type { BindingElement } from '@petrus/petri-net';
 import type { Diagnostic } from '@petrus/net-text';
 import type { Literal } from '@petrus/net-text';
@@ -13,6 +14,8 @@ import type { Name } from '@petrus/net-text';
 import type { PlaceId } from '@petrus/petri-net';
 import type { Span } from '@petrus/net-text';
 import type { Term } from '@petrus/net-text';
+import type { Token } from '@petrus/petri-net';
+import type { TransitionId } from '@petrus/petri-net';
 
 // @public
 export type BindingTerm = {
@@ -33,6 +36,13 @@ export type Condition = {
     readonly place: Name;
     readonly count: number;
 } | {
+    readonly kind: "in-flight-empty";
+    readonly handler: Name;
+} | {
+    readonly kind: "in-flight-count";
+    readonly handler: Name;
+    readonly count: number;
+} | {
     readonly kind: "enabled";
     readonly transitions: readonly Name[];
 } | {
@@ -45,8 +55,9 @@ export type Condition = {
 // @public
 export type Counterexample = {
     readonly net: string | undefined;
-    readonly path: readonly BindingElement[];
+    readonly path: readonly PlayStepElement[];
     readonly marking: Marking;
+    readonly inFlight?: readonly PlayInFlight[] | undefined;
     readonly quiescent: boolean;
     readonly empty: readonly PlaceId[];
 };
@@ -82,6 +93,12 @@ export type PlayDocument = {
 };
 
 // @public
+export type PlayInFlight = {
+    readonly transition: TransitionId;
+    readonly binding: Binding;
+};
+
+// @public
 export type PlayReport = {
     readonly passed: boolean;
     readonly played: number;
@@ -101,6 +118,26 @@ export type PlayStatement = {
 } | Step;
 
 // @public
+export type PlayStepElement = {
+    readonly kind: "fire";
+    readonly transition: TransitionId;
+    readonly binding: Binding;
+} | {
+    readonly kind: "reserve";
+    readonly transition: TransitionId;
+    readonly binding: Binding;
+} | {
+    readonly kind: "complete";
+    readonly transition: TransitionId;
+    readonly binding: Binding;
+    readonly variant: string;
+    readonly value: Token;
+};
+
+// @public
+export function playStepText(step: PlayStepElement): string;
+
+// @public
 export function printPlay(document: PlayDocument): string;
 
 // @public
@@ -114,6 +151,18 @@ export type Step = {
     readonly kind: "fire";
     readonly transition: Name;
     readonly binding: readonly BindingTerm[];
+    readonly span: Span;
+} | {
+    readonly kind: "reserve";
+    readonly transition: Name;
+    readonly binding: readonly BindingTerm[];
+    readonly span: Span;
+} | {
+    readonly kind: "complete";
+    readonly transition: Name;
+    readonly variant: Name;
+    readonly binding: readonly BindingTerm[];
+    readonly value: Literal | undefined;
     readonly span: Span;
 } | {
     readonly kind: "inject";

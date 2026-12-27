@@ -1,430 +1,276 @@
-import type { Marking, Net, Place, Transition } from "@petrus/petri-net";
-import { placeId, transitionId } from "@petrus/petri-net";
-import type { LiveMessage, LiveView } from "@petrus/net-view-model";
-import { applyLive } from "@petrus/net-view-model";
-import type { LogEntry, NetInstanceState } from "@petrus/runtime";
 import { describe, expect, test } from "vitest";
-import type { Follower } from "../src/index.ts";
-import { followLog, replay, replayEntry } from "../src/index.ts";
+import type { ColourSet, Net, Place, PlainTransition } from "@petrus/petri-net";
+import { placeId, transitionId } from "@petrus/petri-net";
+import type { LiveMessage } from "@petrus/net-view-model";
+import { applyLive, emptyLiveView, readLiveMessage } from "@petrus/net-view-model";
+import type { NetInstanceSnapshot } from "@petrus/runtime";
+import { followInstance } from "../src/index.ts";
 
-const item = { name: "Item", contains: (token: unknown): boolean => typeof token === "string" };
-const todo: Place = { id: placeId("todo"), colourSet: item };
-const done: Place = { id: placeId("done"), colourSet: item };
-const work: Transition<"i"> = {
+const text: ColourSet = { name: "Text", contains: (v) => typeof v === "string" };
+const todo: Place = { id: placeId("todo"), colourSet: text };
+const done: Place = { id: placeId("done"), colourSet: text };
+const work: PlainTransition<"i"> = {
 	id: transitionId("work"),
-	variables: { i: item },
+	variables: { i: text },
 	guard: () => true,
 	inputs: [{ place: todo, variables: ["i"] }],
 	outputs: [{ place: done, expression: ({ i }) => [i] }],
 };
 const net: Net = { places: [todo, done], transitions: [work] };
 
-function ingress(requestId: string, tokens: readonly string[]): LogEntry {
-	return { kind: "ingress", requestId, tokens: { [todo.id]: tokens }, at: 0 };
-}
+const flush = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 10));
 
-function worked(token: string): LogEntry {
-	return { kind: "occurrence", transition: work.id, binding: { i: token }, at: 1 };
-}
-
-/** The state after a log, as the runtime would have committed it. */
-function committed(log: readonly LogEntry[]): NetInstanceState {
-	const marking = log.reduce<Marking>((before, entry) => replayEntry(net, before, entry).marking, {});
-	return { marking, log };
-}
-
-/** Lets the promises that are settled run their continuations. No test here arms a timer. */
-async function flush(): Promise<void> {
-	for (let turn = 0; turn < 50; turn += 1) {
-		await Promise.resolve();
-	}
-}
-
-/**
- * A host with one net instance. `commit` sets the committed state and wakes the subscribers from inside the commit,
- * where a read is forbidden: `readsInsideCommit` counts the reads that started there.
- */
-function fakeHost(first: NetInstanceState = committed([])): {
-	readonly follower: Follower;
-	readonly commit: (state: NetInstanceState) => void;
-	/** The next read waits until the function it returns is called. */
-	readonly holdRead: () => () => void;
-	/** The next read rejects with this error. */
-	readonly failRead: (error: Error) => void;
-	readonly emitted: LiveMessage[];
-	readonly reported: unknown[];
-	readonly reads: () => number;
-	readonly readsInsideCommit: () => number;
-	readonly subscribers: () => number;
-} {
-	let state = first;
-	let insideCommit = false;
-	let reads = 0;
-	let readsInsideCommit = 0;
-	let hold: Promise<void> | undefined;
-	let failure: Error | undefined;
-	const wakes = new Set<() => void>();
-	const emitted: LiveMessage[] = [];
-	const reported: unknown[] = [];
-	const read = async (): Promise<NetInstanceState> => {
-		reads += 1;
-		readsInsideCommit += insideCommit ? 1 : 0;
-		const read = state;
-		const [held, rejected] = [hold, failure];
-		hold = undefined;
-		failure = undefined;
-		await held;
-		if (rejected !== undefined) throw rejected;
-		return read;
-	};
-	const follower = followLog({
-		net,
-		instance: "instance",
-		title: "Work",
-		source: "test",
-		read,
-		subscribe: (wake) => {
-			wakes.add(wake);
-			return () => wakes.delete(wake);
-		},
-		emit: (message) => emitted.push(message),
-		report: (error) => reported.push(error),
-	});
+function makeSnapshot(seq: number, label: string): NetInstanceSnapshot {
 	return {
-		follower,
-		commit: (next) => {
-			state = next;
-			insideCommit = true;
-			for (const wake of wakes) wake();
-			insideCommit = false;
+		net: "demo",
+		graphVersion: "v1",
+		initialized: true,
+		marking: { [done.id]: [label] },
+		enabled: { kind: "ok", elements: [] },
+		activeFirings: {},
+		budget: { ceiling: 10, used: seq, paused: false },
+		lastChange: {
+			kind: "external",
+			at: seq * 10,
+			started: [`ev/${String(seq)}`],
+			completed: [
+				{
+					id: `ev/${String(seq)}`,
+					transition: transitionId("ev"),
+					binding: {},
+					startedAt: seq * 10,
+					completedAt: seq * 10,
+					inputs: [],
+					tests: [],
+					variant: "ok",
+					value: label,
+					outputs: [{ arcId: "output:ev:ok:0", place: done.id, tokens: [label] }],
+				},
+			],
 		},
-		holdRead: () => {
-			const gate = Promise.withResolvers<undefined>();
-			hold = gate.promise.then(() => undefined);
-			return () => {
-				gate.resolve(undefined);
-			};
-		},
-		failRead: (error) => {
-			failure = error;
-		},
-		emitted,
-		reported,
-		reads: () => reads,
-		readsInsideCommit: () => readsInsideCommit,
-		subscribers: () => wakes.size,
 	};
 }
 
-function recordingOf(log: readonly LogEntry[]): LiveMessage {
-	const state = committed(log);
-	return {
-		type: "recording",
-		instance: "instance",
-		recording: {
-			format: "petrus-recording-1",
-			title: "Work",
+describe("followInstance", () => {
+	test("retries a malformed page from the last displayed sequence", () =>
+		checkPageRetry({
+			...makeSnapshot(17, "third"),
+			lastChange: { kind: "complete", at: 170, started: [], completed: [] },
+		}));
+	test("a frame that cannot be cloned for a subscriber does not advance the page", () =>
+		checkPageRetry({ ...makeSnapshot(17, "third"), marking: { [done.id]: [new Proxy({ order: "third" }, {})] } }));
+	async function checkPageRetry(bad: NetInstanceSnapshot): Promise<void> {
+		const cursors: (number | undefined)[] = [];
+		const first = { seq: 4, snapshot: makeSnapshot(4, "first") };
+		const second = { seq: 9, snapshot: makeSnapshot(9, "second") };
+		const third = makeSnapshot(17, "third");
+		let latest = bad;
+		const emitted: LiveMessage[] = [];
+		const follower = followInstance({
+			net,
+			instance: "orders",
+			title: "Orders",
 			source: "test",
-			nodes: [
-				{ id: "place:todo", kind: "place", name: "todo", detail: "Item" },
-				{ id: "place:done", kind: "place", name: "done", detail: "Item" },
-				{ id: "transition:work", kind: "transition", name: "work", detail: "i" },
-			],
-			arcs: [
-				{ id: "work:input:0", source: "place:todo", target: "transition:work", label: "i" },
-				{ id: "work:output:0", source: "transition:work", target: "place:done", label: "expression" },
-			],
-			frames: replay(net, log),
-			committedMarking: state.marking,
-		},
-	};
-}
-
-const log = [ingress("first", ["a", "b"]), worked("a"), worked("b")];
-
-describe("replayEntry", () => {
-	test("replay is the fold of replayEntry over the log, after the frame of the empty instance", () => {
-		let marking: Marking = {};
-		const frames = log.map((entry) => {
-			const next = replayEntry(net, marking, entry);
-			marking = next.marking;
-			return next.frame;
+			read: () => Promise.reject(new Error("expected a paged read")),
+			readSince: (after) => {
+				cursors.push(after);
+				if (after === undefined) return Promise.resolve([first]);
+				return Promise.resolve(after === 4 ? [second, { seq: 17, snapshot: latest }] : []);
+			},
+			subscribe: () => () => undefined,
+			emit: (message) => emitted.push(message),
+			report: () => undefined,
 		});
-		expect(replay(net, log).slice(1)).toStrictEqual(frames);
-		expect(marking).toStrictEqual({ [done.id]: ["a", "b"] });
-		expect(() => replayEntry(net, {}, worked("a"))).toThrow("Cannot replay work");
+		try {
+			await flush();
+			expect(emitted.map(({ type }) => type)).toStrictEqual(["recording", "failed"]);
+			latest = third;
+			follower.refresh();
+			await flush();
+			expect(cursors).toStrictEqual([undefined, 4, 4, 17]);
+			expect(emitted.at(-1)).toMatchObject({
+				type: "recording",
+				recording: { frames: [{ seq: 4 }, { seq: 9 }, { seq: 17 }] },
+			});
+		} finally {
+			follower.stop();
+		}
+	}
+
+	test("emits incremental frames, bounds live window with resync recording, and recovers after read failures", async () => {
+		let currentSeq = 1;
+		let failNext = false;
+		let wakeFn: (() => void) | undefined;
+		const emitted: LiveMessage[] = [];
+		const reported: unknown[] = [];
+
+		const follower = followInstance({
+			net,
+			instance: "inst-1",
+			title: "Demo",
+			source: "test",
+			graphVersion: "v1",
+			maxFrames: 3,
+			read: () => {
+				if (failNext) {
+					failNext = false;
+					return Promise.reject(new Error("transient read error"));
+				}
+				return Promise.resolve({
+					snapshot: makeSnapshot(currentSeq, `item-${String(currentSeq)}`),
+					seq: currentSeq,
+				});
+			},
+			subscribe: (wake) => {
+				wakeFn = wake;
+				return () => {
+					wakeFn = undefined;
+				};
+			},
+			emit: (msg) => emitted.push(readLiveMessage(JSON.parse(JSON.stringify(msg)))),
+			report: (err) => reported.push(err),
+		});
+
+		const trigger = async (): Promise<void> => {
+			wakeFn?.();
+			await flush();
+		};
+		await flush();
+		expect(emitted.at(-1)?.type).toBe("recording");
+
+		const countAfterFirst = emitted.length;
+		await trigger();
+		expect(emitted.length).toBe(countAfterFirst);
+
+		failNext = true;
+		await trigger();
+		expect(reported).toHaveLength(1);
+		expect(emitted.at(-1)).toStrictEqual({ type: "failed", message: "transient read error" });
+
+		currentSeq = 2;
+		await trigger();
+		expect(emitted.at(-1)?.type).toBe("recording");
+
+		currentSeq = 3;
+		await trigger();
+		currentSeq = 4;
+		await trigger();
+		assertTrimmedSnapshot(follower.snapshot());
+		follower.stop();
 	});
 });
 
-describe("followLog", () => {
-	test("a display that comes before the first read gets the empty instance, and the first read emits the frames of the log so far", async () => {
-		const host = fakeHost(committed(log.slice(0, 2)));
-		expect(host.follower.snapshot()).toStrictEqual(recordingOf([]));
-		expect(host.reads()).toBe(0);
-		await flush();
-		expect(host.emitted).toStrictEqual([
-			{
-				type: "frames",
-				from: 1,
-				frames: replay(net, log.slice(0, 2)).slice(1),
-				committedMarking: { [todo.id]: ["b"], [done.id]: ["a"] },
-			},
-		]);
-		expect(host.follower.snapshot()).toStrictEqual(recordingOf(log.slice(0, 2)));
-		expect(host.reported).toStrictEqual([]);
+function assertTrimmedSnapshot(latest: LiveMessage): void {
+	expect(latest.type).toBe("recording");
+	if (latest.type !== "recording") return;
+	expect(latest.recording.frames).toHaveLength(3);
+	expect(latest.recording.frames.map((frame) => frame.seq)).toStrictEqual([2, 3, 4]);
+	const applied = applyLive(emptyLiveView, latest);
+	expect(applied).not.toBe("resync");
+	if (applied !== "resync") {
+		expect(applied.recording?.frames).toHaveLength(3);
+	}
+}
+
+test("a one-frame live window advances without inventing a persisted sequence", async () => {
+	const emitted: LiveMessage[] = [];
+	let snapshot = makeSnapshot(1, "first");
+	let exact: { readonly seq?: number } = {};
+	const follower = followInstance({
+		net,
+		instance: "chat",
+		title: "chat",
+		source: "test",
+		maxFrames: 1,
+		read: () => Promise.resolve({ snapshot, ...exact }),
+		subscribe: () => () => undefined,
+		emit: (msg) => emitted.push(readLiveMessage(JSON.parse(JSON.stringify(msg)))),
+		report: () => undefined,
 	});
-
-	test("a wake reads nothing itself: the read runs after it has returned, one at a time, and wakes during a read give one more read", async () => {
-		const host = fakeHost();
+	try {
 		await flush();
-		expect(host.reads()).toBe(1);
-		const release = host.holdRead();
-		host.commit(committed(log.slice(0, 1)));
-		expect(host.reads()).toBe(1);
+		follower.refresh();
 		await flush();
-		expect(host.reads()).toBe(2);
-		host.commit(committed(log.slice(0, 2)));
-		host.commit(committed(log));
-		host.commit(committed(log));
+		snapshot = makeSnapshot(2, "second");
+		exact = { seq: 13 };
+		follower.refresh();
 		await flush();
-		expect(host.reads()).toBe(2);
-		release();
+		snapshot = makeSnapshot(3, "third");
+		exact = {};
+		follower.refresh();
 		await flush();
-		expect(host.reads()).toBe(3);
-		expect(host.readsInsideCommit()).toBe(0);
-		// The read that was held saw one entry, and the one more read saw the other two.
-		expect(
-			host.emitted.map((message) => (message.type === "frames" ? [message.from, message.frames.length] : message)),
-		).toStrictEqual([
-			[1, 1],
-			[2, 2],
-		]);
-		expect(host.follower.snapshot()).toStrictEqual(recordingOf(log));
-	});
-
-	test("a read whose log is as long as the one already seen emits nothing, and a longer log emits only its new frames", async () => {
-		const host = fakeHost(committed(log.slice(0, 2)));
-		await flush();
-		host.commit(committed(log.slice(0, 2)));
-		await flush();
-		expect(host.reads()).toBe(2);
-		expect(host.emitted).toHaveLength(1);
-		host.commit(committed(log));
-		await flush();
-		expect(host.emitted.slice(1)).toStrictEqual([
-			{
-				type: "frames",
-				from: 3,
-				frames: replay(net, log).slice(3),
-				committedMarking: { [done.id]: ["a", "b"] },
-			},
-		]);
-	});
-
-	test("a committed marking with the same tokens in another order, or with no entry for an empty place, agrees with the replay", async () => {
-		const host = fakeHost({ marking: { [done.id]: ["b", "a"] }, log });
-		await flush();
-		expect(host.reported).toStrictEqual([]);
-		expect(host.emitted.map(({ type }) => type)).toStrictEqual(["frames"]);
-	});
-
-	test("a replayed marking that differs from the committed one emits failed once, reports it, and emits no frames; the next read that agrees emits a whole recording", async () => {
-		const host = fakeHost(committed(log.slice(0, 1)));
-		await flush();
-		const differs = new Error("Replay differs from the committed marking");
-		host.commit({ marking: { [todo.id]: ["b"], [done.id]: ["a", "a"] }, log: log.slice(0, 2) });
-		await flush();
-		host.commit({ marking: { [todo.id]: ["b"], [done.id]: ["a", "a"] }, log: log.slice(0, 2) });
-		await flush();
-		expect(host.emitted.slice(1)).toStrictEqual([{ type: "failed", message: differs.message }]);
-		expect(host.reported).toStrictEqual([differs]);
-		expect(host.follower.snapshot()).toStrictEqual({ type: "failed", message: differs.message });
-		host.commit(committed(log));
-		await flush();
-		expect(host.emitted.slice(2)).toStrictEqual([recordingOf(log)]);
-		expect(host.follower.snapshot()).toStrictEqual(recordingOf(log));
-		expect(host.reported).toHaveLength(1);
-	});
-
-	test.each([
-		["another entry in the place of one of that read", [...log.slice(0, 1), ingress("second", ["c"]), worked("a")]],
-		["other entries after the ones that agreed", log],
-		["fewer entries than that read", log.slice(0, 1)],
-	])(
-		"after a read that disagrees, a later read that agrees emits a whole recording whose frames are the replay of the log as it then is: %s",
-		async (_case, later) => {
-			const host = fakeHost(committed(log.slice(0, 1)));
-			await flush();
-			// A read that is not to be trusted: its marking is not the one of its log, and no later log has its second entry.
-			host.commit({ marking: {}, log: [...log.slice(0, 1), ingress("other", ["c"])] });
-			await flush();
-			expect(host.emitted.slice(1)).toStrictEqual([
-				{ type: "failed", message: "Replay differs from the committed marking" },
-			]);
-			host.commit(committed(later));
-			await flush();
-			expect(host.emitted.slice(2)).toStrictEqual([recordingOf(later)]);
-			expect(host.follower.snapshot()).toStrictEqual(recordingOf(later));
-		},
-	);
-
-	test.each([
-		[
-			"a read that rejects",
-			(host: ReturnType<typeof fakeHost>): void => {
-				host.failRead(new Error("the storage is away"));
-				host.commit(committed(log.slice(0, 1)));
-			},
-			"the storage is away",
-		],
-		[
-			"a log that cannot be replayed",
-			(host: ReturnType<typeof fakeHost>): void => {
-				host.commit({ marking: {}, log: [...log.slice(0, 1), worked("c")] });
-			},
-			"Cannot replay work: ",
-		],
-		[
-			"a log that is shorter than the part already replayed",
-			(host: ReturnType<typeof fakeHost>): void => {
-				host.commit(committed([]));
-			},
-			"The log is shorter than the part already replayed",
-		],
-	])(
-		"%s emits failed once and reports it, and the next read that agrees emits a whole recording",
-		async (_case, breakIt, message) => {
-			const host = fakeHost(committed(log.slice(0, 1)));
-			await flush();
-			breakIt(host);
-			await flush();
-			breakIt(host);
-			await flush();
-			const failure = host.emitted[1];
-			expect(host.emitted.slice(1)).toHaveLength(1);
-			expect(failure?.type === "failed" && failure.message.startsWith(message)).toBe(true);
-			expect(host.reported.map((error) => String(error).startsWith(`Error: ${message}`))).toStrictEqual([true]);
-			expect(host.follower.snapshot()).toStrictEqual(failure);
-			host.commit(committed(log));
-			await flush();
-			expect(host.emitted.slice(2)).toStrictEqual([recordingOf(log)]);
-		},
-	);
-
-	test("the messages of a follower, applied in order after a snapshot taken at any time, give the recording of the log", async () => {
-		const host = fakeHost();
-		const snapshots = [host.follower.snapshot()];
-		for (let length = 1; length <= log.length; length += 1) {
-			host.commit(committed(log.slice(0, length)));
-			await flush();
-			snapshots.push(host.follower.snapshot());
+		expect(emitted).toHaveLength(3);
+		for (const [index, message] of emitted.entries()) {
+			if (message.type !== "recording") throw new Error("expected full window");
+			expect(message.recording.frames).toHaveLength(1);
+			const [frame] = message.recording.frames;
+			if (frame === undefined) throw new Error("expected a frame");
+			expect(frame.livePosition).toBe(index + 1);
+			expect(frame.seq).toBe(index === 1 ? 13 : undefined);
 		}
-		expect(host.emitted).toHaveLength(log.length);
-		for (const [taken, snapshot] of snapshots.entries()) {
-			const view = [snapshot, ...host.emitted.slice(taken)].reduce<LiveView | "resync" | null>(
-				(held, message) => (held === "resync" ? held : applyLive(held, message)),
-				null,
-			);
-			expect(view).toStrictEqual(applyLive(null, recordingOf(log)));
-		}
-	});
-
-	test("a throw of the host's emit or report does not end the following", async () => {
-		const emitted: LiveMessage[] = [];
-		let state = committed(log.slice(0, 1));
-		let wake = (): void => undefined;
-		followLog({
-			net,
-			instance: "instance",
-			title: "Work",
-			source: "test",
-			read: () => Promise.resolve(state),
-			subscribe: (woken) => {
-				wake = woken;
-				return () => undefined;
-			},
-			emit: (message) => {
-				emitted.push(message);
-				throw new Error("a display broke");
-			},
-			report: () => {
-				throw new Error("the log broke");
-			},
-		});
-		await flush();
-		state = { marking: {}, log };
-		wake();
-		await flush();
-		state = committed(log);
-		wake();
-		await flush();
-		expect(emitted.map(({ type }) => type)).toStrictEqual(["frames", "failed", "recording"]);
-	});
-
-	test("stop ends the subscription, and a read that runs then emits nothing", async () => {
-		const host = fakeHost();
-		await flush();
-		const release = host.holdRead();
-		host.commit(committed(log));
-		await flush();
-		host.follower.stop();
-		expect(host.subscribers()).toBe(0);
-		release();
-		await flush();
-		expect(host.emitted).toStrictEqual([]);
-		expect(host.reported).toStrictEqual([]);
-	});
-
-	test("one read of a log of 130,000 entries emits a frame for each, and no failure", async () => {
-		// More entries than a function call takes arguments. An ingress with no token is the cheapest entry to replay.
-		const entries = Array.from(
-			{ length: 130_000 },
-			(_, index): LogEntry => ({ kind: "ingress", requestId: `request ${String(index)}`, tokens: {}, at: 0 }),
-		);
-		const host = fakeHost({ marking: {}, log: entries });
-		await flush();
-		expect(host.reported).toStrictEqual([]);
-		expect(
-			host.emitted.map((message) =>
-				message.type === "frames" ? [message.type, message.from, message.frames.length] : [message.type],
-			),
-		).toStrictEqual([["frames", 1, 130_000]]);
-		const last = host.follower.snapshot();
-		expect(last.type === "recording" ? last.recording.frames.length : last.type).toBe(130_001);
-	});
-
-	test("a read that rejects after stop emits no failure and reports nothing", async () => {
-		const host = fakeHost();
-		await flush();
-		const release = host.holdRead();
-		host.failRead(new Error("The session is closed"));
-		host.commit(committed(log));
-		await flush();
-		host.follower.stop();
-		release();
-		await flush();
-		expect(host.reads()).toBe(2);
-		expect(host.emitted).toStrictEqual([]);
-		expect(host.reported).toStrictEqual([]);
-	});
-
-	test("attaches declared handlerVariants to transition nodes in the recording snapshot", () => {
-		const follower = followLog({
-			net,
-			handlerVariants: { [work.id]: ["ok", "err"] },
-			instance: "i",
-			title: "Work",
-			source: "test",
-			read: () => Promise.resolve({ marking: {}, log: [] }),
-			subscribe: () => () => undefined,
-			emit: () => undefined,
-			report: () => undefined,
-		});
-		const snap = follower.snapshot();
-		expect(snap.type).toBe("recording");
-		if (snap.type === "recording") {
-			expect(snap.recording.nodes.find((node) => node.name === work.id)?.variants).toStrictEqual(["ok", "err"]);
-		}
+	} finally {
 		follower.stop();
+	}
+});
+
+test("losing and recovering a sequence never duplicates the same source firing", async () => {
+	const emitted: LiveMessage[] = [];
+	let exact: { seq?: number } = { seq: 13 };
+	const follower = followInstance({
+		net,
+		instance: "orders",
+		title: "Orders",
+		source: "test",
+		read: () => Promise.resolve({ snapshot: makeSnapshot(1, "first"), ...exact }),
+		subscribe: () => () => undefined,
+		emit: (message) => emitted.push(message),
+		report: () => undefined,
 	});
+	try {
+		await flush();
+		for (const revision of [{}, { seq: 13 }, {}, { seq: 13 }]) {
+			exact = revision;
+			follower.refresh();
+			await flush();
+		}
+		expect(emitted.map((m) => m.type)).toStrictEqual(["recording"]);
+		exact = { seq: 16 };
+		follower.refresh();
+		await flush();
+		expect(emitted.at(-1)).toMatchObject({ type: "frames", frames: [{ seq: 16, livePosition: 2 }] });
+	} finally {
+		follower.stop();
+	}
+});
+
+test("recovering the exact sequence replaces the live tail without appending it", async () => {
+	let revision: { seq?: number } = {};
+	const messages: LiveMessage[] = [];
+	const follower = followInstance({
+		net,
+		instance: "mixed",
+		title: "Mixed",
+		source: "test",
+		read: () => Promise.resolve({ snapshot: makeSnapshot(2, "pay"), ...revision }),
+		subscribe: () => () => undefined,
+		emit: (message) => messages.push(message),
+		report: () => undefined,
+	});
+	try {
+		await flush();
+		revision = { seq: 13 };
+		follower.refresh();
+		await flush();
+		expect(messages.map((m) => m.type)).toStrictEqual(["recording", "recording"]);
+		const exact = messages.at(-1);
+		expect(exact).toMatchObject({ recording: { frames: [{ livePosition: 1, seq: 13 }] } });
+		expect(follower.snapshot()).toStrictEqual(exact);
+		revision = {};
+		follower.refresh();
+		await flush();
+		expect(messages).toHaveLength(2);
+		expect(follower.snapshot()).toStrictEqual(exact);
+	} finally {
+		follower.stop();
+	}
 });

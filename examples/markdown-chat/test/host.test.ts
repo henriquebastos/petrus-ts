@@ -16,7 +16,7 @@ import type { Storage } from "@earendil-works/pi-durable";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import type { LiveMessage } from "@petrus/net-view-model";
-import { definitionOrder, tokensAt } from "@petrus/petri-net";
+import { definitionOrder, placeId, tokensAt } from "@petrus/petri-net";
 import { createRuntime } from "@petrus/runtime";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { exitCode } from "../src/command.ts";
@@ -174,8 +174,12 @@ async function cycleTokensIn(storage: Storage): Promise<number> {
 	registry.install(runtime.extension);
 	const harness = await Harness.open(storage, { models: createModels(), registry }, context);
 	try {
-		const { marking } = await runtime.instance(harness, (await harness.root(context)).id).state(context);
-		return cyclePlaces.reduce((sum, place) => sum + tokensAt(marking, place).length, 0);
+		const instance = runtime.instance(harness, (await harness.root(context)).id);
+		const [{ marking }, inFlight] = await Promise.all([instance.state(context), instance.inFlight(context)]);
+		const onPlaces = cyclePlaces
+			.filter((name) => !name.startsWith("["))
+			.reduce((sum, place) => sum + tokensAt(marking, placeId(place)).length, 0);
+		return onPlaces + inFlight.length;
 	} finally {
 		await harness.close(context);
 	}
@@ -346,15 +350,18 @@ describe("openHost", () => {
 		await until(() => model.requests().length === 1, "the request to the model");
 		// No task commits while the model holds the request, and no save comes: the next commits are the notes'.
 		const before = wakes;
-		const landed = storage.landed;
-		for (const text of ["one", "two", "three"]) feed.note(text);
-		await until(() => storage.landed === landed + 3, "the commits of the notes");
-		// The save's commit changes the instance. Durable publishes it after the notes' commits.
-		changes[0]?.("chat.md");
-		timers.pass(100);
-		await until(() => wakes > before, "the wake of the save");
-		expect(wakes - before).toBe(1);
-		release.resolve(undefined);
+		try {
+			const landed = storage.landed;
+			for (const text of ["one", "two", "three"]) feed.note(text);
+			await until(() => storage.landed === landed + 3, "the commits of the notes");
+			// The save's commit changes the instance. Durable publishes it after the notes' commits.
+			changes[0]?.("chat.md");
+			timers.pass(100);
+			await until(() => wakes > before, "the wake of the save");
+			expect(wakes - before).toBe(1);
+		} finally {
+			release.resolve(undefined);
+		}
 		await until(() => texts().includes("block 1 written"), "block 1");
 		expect(wakes - before).toBeGreaterThan(1);
 	});
@@ -621,10 +628,10 @@ describe("openHost", () => {
 		let wakes = 0;
 		const { host, logs } = await hostOver(await openNodeSqliteStorage(state), model, {
 			observe: async ({ net, read, subscribe }) => {
-				const { log } = await read();
+				const { lastChange } = await read();
 				observed.push({
 					transitions: net.transitions.map(({ id }) => String(id)),
-					log: log.map((entry) => (entry.kind === "ingress" ? entry.requestId : entry.transition)),
+					change: lastChange?.kind,
 					asked: model.requests().length,
 				});
 				subscribe(() => {
@@ -636,22 +643,13 @@ describe("openHost", () => {
 		await closed(host);
 		expect(observed).toStrictEqual([
 			{
-				transitions: [
-					"read",
-					"read:message",
-					"read:nothing",
-					"answer",
-					"answer:answered",
-					"answer:unanswered",
-					"publish",
-					"publish:published",
-				],
-				log: ["start"],
+				transitions: ["save", "read", "answer", "publish"],
+				change: "init",
 				asked: 0,
 			},
 		]);
-		// A turn makes more than ten commits of the net instance alone.
-		expect(wakes).toBeGreaterThan(10);
+		// A save and at least three pairs of reservations and completions.
+		expect(wakes).toBeGreaterThanOrEqual(7);
 	});
 
 	test("an observer that fails makes openHost reject with its error, and the Harness closes", async () => {
@@ -721,7 +719,7 @@ describe("openHost", () => {
 		writeFileSync(file, "First?\n");
 		const model = fauxModel();
 		// The one start is that of `read`. Its end puts the message, and `answer` finds no start left: the pause
-		// comes in the commit of that end, and no save follows it, as no watch reports here and no time passes.
+		// comes when the scheduler next selects work, and no save follows it, as no watch reports here and no time passes.
 		const { host, logs } = await hostOver(new DiskStorage(), model, {
 			startLimit: 1,
 			watch: () => () => undefined,
@@ -760,7 +758,7 @@ describe("openHost", () => {
 		expect(failures.map(isPlantedCrash)).toStrictEqual(failures.map(() => true));
 	});
 
-	test("a save that cannot be enqueued is reported, and the host ends as failed", async () => {
+	test("a save that cannot be delivered is reported, and the host ends as failed", async () => {
 		const timers = createTimers();
 		const changes: ((name: string | null) => void)[] = [];
 		const watch: Watch = (_directory, onChange) => {
@@ -837,4 +835,29 @@ describe("openHost", () => {
 			"failed: the directory is gone",
 		]);
 	});
+});
+
+test("a save during note restoration cannot initialize the chat without its idle token", async () => {
+	const timers = createTimers();
+	const model = fauxModel();
+	const storage = new DiskStorage();
+	const scan = storage.scanEntries.bind(storage);
+	storage.scanEntries = async (...args) => {
+		timers.pass(10);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		return scan(...args);
+	};
+	const watch: Watch = (_dir, change) => {
+		change("chat.md");
+		return () => undefined;
+	};
+	const first = await viewedHostOver(storage, model, { watch, setTimer: timers.setTimer });
+	await closed(first.host);
+	expect(await cycleTokensIn(storage)).toBe(1);
+	writeFileSync(file, "First?\n");
+	const second = await hostOver(storage, model);
+	await until(() => second.logs.includes("block 1 written"), "the first answer after reopen");
+	await closed(second.host);
+	expect(await cycleTokensIn(storage)).toBe(1);
+	expect(model.requests()).toStrictEqual([["First?"]]);
 });

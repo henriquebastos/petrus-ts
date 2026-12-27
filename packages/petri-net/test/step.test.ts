@@ -3,6 +3,7 @@ import { describe, expect } from "vitest";
 import type { BindingElement, ColourSet, Marking, Net, Place, SelectionPolicy, Transition } from "../src/index.ts";
 import {
 	definitionOrder,
+	enabledAutomaticElements,
 	enabledBindings,
 	enabledElements,
 	fire,
@@ -10,6 +11,8 @@ import {
 	indexMarking,
 	markingOfIndexed,
 	placeId,
+	reserveStep,
+	reserveStepIndexed,
 	stepIndexed,
 	transitionId,
 } from "../src/index.ts";
@@ -23,6 +26,29 @@ import {
 } from "./arbitraries.ts";
 import type { Model } from "./model-property.ts";
 import { modelEnables, modelGive, modelTake, ownTokens } from "./model-property.ts";
+
+test("normalizes invented bindings before checking the guard", () => {
+	const numSet: ColourSet = { name: "Num", contains: (t) => typeof t === "number" };
+	const pNum = { id: placeId("num"), colourSet: numSet };
+	const eat = transitionId("eat");
+	const net: Net = {
+		places: [pNum],
+		transitions: [
+			{
+				id: eat,
+				variables: { x: numSet },
+				inputs: [{ place: pNum, variables: ["x"] }],
+				guard: ({ x }) => Object.is(x, -0),
+				outputs: [],
+			},
+		],
+	};
+	const negZeroPolicy: SelectionPolicy = () => [{ transition: eat, binding: { x: -0 } }];
+	const pure = reserveStep(net, { [pNum.id]: [0] }, negZeroPolicy);
+	const idx = reserveStepIndexed(indexMarking(net, { [pNum.id]: [0] }), negZeroPolicy);
+	expect(pure.reserved).toStrictEqual([]);
+	expect(idx.reserved).toStrictEqual([]);
+});
 
 const text: ColourSet = { name: "Text", contains: (token) => typeof token === "string" };
 const comments: Place = { id: placeId("comments"), colourSet: text };
@@ -116,7 +142,9 @@ describe("fireStep, examples", () => {
 
 	test("fires nothing and returns the same marking when nothing is enabled", () => {
 		const idle = { [comments.id]: ["ana@pr-1"] };
-		expect(fireStep(net, idle, definitionOrder)).toStrictEqual({ fired: [], marking: idle });
+		const step = fireStep(net, idle, definitionOrder);
+		expect(step).toStrictEqual({ fired: [], marking: idle });
+		expect(step.marking).toBe(idle);
 	});
 
 	test("an indexed step does not key unchanged tokens or rerun cached guards", () => {
@@ -146,6 +174,41 @@ describe("fireStep, examples", () => {
 		expect(markingOfIndexed(step.indexed)).toStrictEqual({});
 	});
 
+	test("both engines identify the transition when a policy supplies a non-JSON binding", () => {
+		const invalid: SelectionPolicy = () => [{ transition: close.id, binding: { c: [Infinity] } }];
+		const error = new TypeError("close: policy binding: non-finite number Infinity is not a valid token");
+		expect(() => reserveStep(net, marking, invalid)).toThrow(error);
+		const indexed = indexMarking(net, marking);
+		expect(() => reserveStepIndexed(indexed, invalid)).toThrow(error);
+		expect(() => markingOfIndexed(indexed)).toThrow("the indexed marking is spent");
+	});
+
+	test("reservation reports when an impure policy changes an already allocated token", () => {
+		const record: ColourSet = { name: "Record", contains: () => true };
+		const inbox = { id: placeId("inbox"), colourSet: record };
+		const read: Transition<"message"> = {
+			id: transitionId("read"),
+			variables: { message: record },
+			guard: () => true,
+			inputs: [{ place: inbox, variables: ["message"] }],
+			outputs: [],
+		};
+		const message = { text: "original" };
+		const policy: SelectionPolicy = (enabled) => [
+			...enabled,
+			{
+				transition: read.id,
+				get binding() {
+					message.text = "changed";
+					return {};
+				},
+			},
+		];
+		expect(() => reserveStep({ places: [inbox], transitions: [read] }, { [inbox.id]: [message] }, policy)).toThrow(
+			'allocated token {"text":"changed"} is no longer available in place queue',
+		);
+	});
+
 	test("a policy that names a transition outside the net is a bug, so it throws", () => {
 		const invents: SelectionPolicy = () => [{ transition: transitionId("ghost"), binding: {} }];
 		expect(() => fireStep(net, marking, invents)).toThrow(
@@ -168,7 +231,9 @@ function modelStep(model: Model, testNet: Net, chosen: readonly BindingElement[]
 		return [{ candidate, transition }];
 	});
 	for (const { candidate, transition } of taken) {
-		modelGive(model, transition, candidate.binding);
+		if (transition.variants === undefined) {
+			modelGive(model, transition, candidate.binding);
+		}
 	}
 	return taken.map(({ candidate }) => candidate);
 }
@@ -190,7 +255,8 @@ describe("fireStep, properties", () => {
 			const step = fireStep(testNet, start, policy);
 			const replayed = step.fired.reduce((current, { transition, binding }) => {
 				const found = testNet.transitions.find((each) => each.id === transition);
-				const fired = found === undefined ? undefined : fire(found, binding, current);
+				const fired =
+					found === undefined || found.variants !== undefined ? undefined : fire(found, binding, current);
 				if (fired?.ok !== true) {
 					throw new Error(`replay could not fire ${transition}`);
 				}
@@ -206,7 +272,7 @@ describe("fireStep, properties", () => {
 		"fires the elements and gives the marking that the model's allocation gives",
 		(testNet, start, policy) => {
 			const model: Model = { tokens: new Map(places.map((place) => [place.id, [...ownTokens(start, place.id)]])) };
-			const expected = modelStep(model, testNet, policy(enabledElements(testNet, start)));
+			const expected = modelStep(model, testNet, policy(enabledAutomaticElements(testNet, start)));
 			const step = fireStep(testNet, start, policy);
 			expect(step.fired.map(canonical)).toStrictEqual(expected.map(canonical));
 			for (const place of places) {

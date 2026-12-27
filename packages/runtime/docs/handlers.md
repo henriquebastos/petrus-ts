@@ -1,82 +1,96 @@
-# 1 Native executions and handler transitions
+# Workers and results
 
-An authored transition reserves its inputs and creates a coordinator in one transaction. The coordinator launches
-one owned native Durable task. It admits that task's declared result only after the task becomes terminal.
-Internal start and end transitions do not create execution tasks of their own.
+A transition's inputs determine who can start it. Its outputs or result variants determine how it completes.
+`runtime.net` is the authored net. No extra place holds pending work. The instance records each unfinished
+internal firing in `activeFirings`.
 
-## 1a Authoring
+## Choose a worker
 
-`HandlerTransition` in `src/handlers.ts` declares variables, a guard, input arcs, and result variants.
-Each variant has a value colour set and output arcs that read the original binding and the result value.
-`HandlerResult` is `{ variant, value }`.
+- A **source** has no consuming inputs. The host supplies its result through `deliver`. Do not register a worker,
+  even if the source declares typed variants.
+- A consuming transition with `outputs` has one result, `{ variant: "done", value: null }`. The runtime supplies
+  a worker that returns this result unless you provide one. A sink uses `outputs: []`.
+- A consuming transition with `variants` requires a worker. Each variant declares a colour set for its value
+  and the output arcs to evaluate with that value and the original binding.
 
-`execution(transition, task)` in `src/execution.ts` pairs that declaration with a native Durable task.
-The task receives `ExecutionInput`: `{ id, transition, binding, startedAt }`.
-Its phases and checkpoint types remain native. Executions with different checkpoint unions and hooks can share
-one runtime without casts. Install native child task definitions in the Harness registry too.
-Task names must be unique in that registry.
+Tests: `test/scheduling.test.ts`
+"validates runtime options: rejects source executions, missing handler executions, and records enabled errors",
+"keeps arrival, reservation, and completion in separate commits and runs ordinary routes and sinks automatically".
+
+Pass `execution(transition, task)` in `createRuntime`'s `executions` list. Use the transition object from
+`net.transitions`, not a copy. Register at most one execution per transition. The runtime extension registers
+the scheduler, coordinator and workers. Register any child tasks in the same Harness registry with unique names.
+
+Test: `test/runtime.test.ts` "each execution must name a unique transition object from this net".
+
+The native Durable task receives `ExecutionInput`: `{ id, transition, binding, startedAt }`. The `id` names
+the firing, not the task. `startedAt` is the reservation time, not the worker launch time.
+A worker controls its phases, checkpoints, children, [sleeps and retries](delays.md) and [abort behavior](aborts.md).
+It returns a `HandlerResult` with exactly `variant` and `value` when it has a result.
 
 Test: `test/execution.test.ts`
 "registers unrelated native tasks and preserves their input, ownership, checkpoints and results".
 
-The task owns retries, sleeps, children, and abort behavior. Petrus adds neither automatic retries nor a cancellation
-result. An uncaught native error faults the execution. A completed, failed, or aborted outcome can carry a declared
-result. A missing result, fault, or orphan leaves the binding unresolved.
-Tests: `test/execution.test.ts` "keeps the native task's abort result",
-"leaves an uncaught native error faulted instead of adding retries or a result".
+## Why each firing has its own coordinator
 
-Plain transitions in `RuntimeOptions.net` also use this lifecycle. A minimal native task returns the unit result
-`done`; settlement evaluates the original output arcs. `runtime.net` is the expanded net for replay and inspection.
+A worker can choose a result while its children still use a resource. Releasing the resource then would let
+another worker use it too soon. Waiting for all workers together would also delay unrelated results.
 
-## 1b The expanded net
+Three jobs start together. One owns two sleeping children, one has a faulty output expression and one finishes immediately.
 
-`withHandlers(net, transitions)` is a pure expansion. Each transition `t` becomes:
+| Time | Event | Active jobs | Outputs published so far |
+| --- | --- | --- | --- |
+| 0 | The first worker chooses success. The second coordinator faults. The third settles. | with-children, bad | healthy |
+| 10 | The first child ends. | with-children, bad | healthy |
+| 30 | The last child ends. The first coordinator settles. | bad | healthy, with-children |
+| After repair | An operator resolves the remaining firing. | none | healthy, with-children, bad |
 
-- A start `t` with the original variables, guard, input arcs, and declared join keys. Its output stores the binding on `t:busy`.
-- A place `t:result` for `{ binding, variant, value }`.
-- An end `t:v` for each declared variant `v`. It consumes the matching busy binding and result, then produces the variant's outputs.
+Test: `test/scheduling.test.ts`
+"holds resources through owned children, isolates settlement faults, and resolves stored receipts without rerunning work".
 
-End transitions join busy bindings to results. Their occurrence bindings remain `{busy, result}`.
-The pure engine remains the replay oracle.
-Tests: `test/handlers.test.ts`
-"makes a handler transition a start transition, a busy place, a result place and an end per variant",
-"the busy place holds only bindings of the transition, and the result place only declared results",
-"an end fires only for a result of its own variant and its own run",
-"handler joins preserve matching results and busy arrival order",
-"one handler result checks only its matching run, regardless of the number of busy runs".
+## Commit boundaries
 
-## 1c Atomic boundaries
+1. **Reserve.** The scheduler consumes the step's inputs without evaluating outputs. For each firing it records
+   the transition, binding, start time, actual inputs and coordinator task ID. It creates the conversation-owned
+   coordinator and initializes an empty launch receipt in the same commit.
+2. **Launch.** The coordinator checks the graph version, active firing and receipt. It creates one worker that
+   it owns, stores the worker ID in the receipt and commits an `allSettled` wait on that worker.
+3. **Execute.** The worker runs its native phases. Durable can hold its outcome as `completing` while ordinary
+   owned children run. The coordinator waits for `terminal`.
+4. **Settle.** The coordinator checks the worker's ownership, conversation and input against the firing.
+   For a valid result it publishes only the chosen variant's outputs, removes the active firing and records
+   one completion. It requests selection and ends in that commit. Downstream reservations need a separate decision.
 
-- Allocation consumes inputs, appends start occurrences, charges the start budget, and creates coordinators together.
-- Launch creates one owned worker, records its launch receipt, and stores an `allSettled` wait together.
-- Native task phases perform the work. `completing` does not release tokens: ordinary owned children must end first.
-- Settlement validates the terminal result, admits `result:<operation id>`, fires internal ends, and allocates permitted downstream starts.
-  The coordinator ends in that transaction.
+Terminal task records discard checkpoints. The `petrus.native-launch` receipt keeps the worker ID under the
+coordinator ID. An initialized empty receipt means the coordinator never launched a worker. A missing receipt
+is an error, not proof that launch never happened.
 
-An operation id is `transition/<start occurrence log index>`. It is unique within one instance, not across conversations.
-External services need this id together with the instance identity for idempotency or fencing.
-Task invocation can repeat after a crash. A retained terminal execution is not rerun merely because settlement failed.
+Tests: `../../../test/gates/simulation.test.ts`
+"the worker first calls the service after reservation commits",
+"the fault property finds the runtime that records a result under a request id that is not the operation's",
+"the late coordinator settles without a crash" and
+"an atomic coordinator survives a crash after reservation".
+`test/coordination.test.ts`
+"resumes a reservation once and records the worker as a single launch receipt delta",
+"refuses settlement when the launch receipt no longer names the checkpoint worker" and
+"refuses premature settlement while the recorded worker still sleeps".
+`test/handlers.test.ts` "handlerFaultProperty holds for createRuntime under crashes and service outages",
+"routes done and refused variants to their respective output places and returns slots".
+`examples/classics/test/mutual-exclusion.test.ts`
+"holds the mutex through native completion and both owned children, under generated completion orders and crashes".
 
-Terminal task records discard checkpoints. A conversation-scoped `petrus.native-launch` document retains each
-coordinator's worker reference. Allocation creates an initialized empty receipt; launch fills it atomically.
-Recovery checks the retained task's owner, conversation, and input. A missing receipt or inconsistent worker is an error.
+## Results and external effects
+
+A `completed`, `failed` or `aborted` worker outcome can carry a result. A fault, orphaned worker or outcome
+without a result leaves the firing active. A malformed result faults the coordinator. Neither case produces
+outputs or restores inputs. See [operator resolution](broken-instances.md).
 
 Tests: `test/coordination.test.ts`
-"allocation creates one coordinator, launch creates one owned execution, and resolve refuses live coordination",
-"crashes around allocation, launch, termination and settlement preserve one result and one worker".
-The classical test `examples/classics/test/mutual-exclusion.test.ts`
-"holds the mutex through native completion and both owned children, under generated completion orders and crashes"
-checks held resources and expanded-net replay with two owned children.
+"faults coordinator when worker returns a malformed result envelope and leaves firing resolvable",
+"refuses resolve while coordinator/worker are live and accepts valid resolve once both are terminal".
 
-## 1d Settlement and limits
+A crash can repeat a worker invocation after an external service accepted a request. Use the instance identity
+and firing ID together as the service's idempotency key. A resource token limits concurrent firings inside the net.
+It cannot stop a remote request that outlives the process.
 
-Internal ends settle before policy-selected starts. A paused start budget cannot prevent existing operations from
-settling. Result validation also runs for duplicates. The first recorded result wins.
-Host requests cannot use `result:` or `start-limit:` prefixes or fill internal busy and result places.
-
-See [spec.md](spec.md) for the durable start budget, [aborts.md](aborts.md) for cancellation,
-[delays.md](delays.md) for native sleeps, and [broken-instances.md](broken-instances.md) for operator resolution.
-
-A resource token prevents overlapping operations within the net. It cannot stop an external effect that survives
-a dead process. Such a resource needs its own lease or fence. The start budget does not bound native child creation,
-explicit retries, or external spending.
+Test: `test/handlers.test.ts` "handlerRaceProperty holds for createRuntime under concurrent arrivals and slot limits".

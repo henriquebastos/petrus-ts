@@ -5,9 +5,9 @@ import type { CommitPublication, CommitResult, Seq, StorageWrite, TaskId } from 
 import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import type { Marking, Net, Token, Transition } from "@petrus/petri-net";
 import { definitionOrder } from "@petrus/petri-net";
-import type { Execution, NetInstanceState } from "@petrus/runtime";
-import { createRuntime } from "@petrus/runtime";
-import { diningPhilosophers, diningPhilosophersHandlers, initialMarking as table } from "../src/dining-philosophers.ts";
+import type { Execution, NetInstanceSnapshot } from "@petrus/runtime";
+import { createRuntime, parseNetInstanceRecord } from "@petrus/runtime";
+import { diningPhilosophers, initialMarking as table } from "../src/dining-philosophers.ts";
 import { initialMarking as orders, orderProcess, orderProcessHandlers } from "../src/order-process.ts";
 import { clock, context } from "./disk.ts";
 
@@ -21,14 +21,16 @@ export type ScaleNet = "philosophers" | "orders";
 export type ScaleRun = {
 	/** The size of the JSON of each storage commit, in commit order. The tokens are ASCII, so these are bytes. */
 	readonly writes: readonly number[];
-	readonly logLength: number;
+	readonly starts: number;
+	readonly schedulerCount: number;
 	/** The size of the JSON of the final net-instance state, in bytes. */
 	readonly stateBytes: number;
 	readonly stateHashes: readonly string[];
 	readonly taskCount: number;
 	readonly net: Net;
-	readonly state: NetInstanceState;
-	readonly states: readonly NetInstanceState[];
+	readonly state: NetInstanceSnapshot;
+	readonly states: readonly NetInstanceSnapshot[];
+	readonly otherWork: readonly { readonly guards: number; readonly tokenKeys: number }[];
 	readonly work: readonly { readonly guards: number; readonly tokenKeys: number }[];
 };
 
@@ -43,8 +45,8 @@ export function runAtScale(
 	const names = (prefix: string): readonly string[] =>
 		Array.from({ length: size }, (_, index) => `${prefix}${String(index)}`);
 	if (net === "philosophers") {
-		const handlers = diningPhilosophersHandlers(size, { eat: () => Promise.resolve() });
-		return runToQuiet(diningPhilosophers, handlers, table(size, names("p")), probe);
+		const { net, executions } = diningPhilosophers(size, { eat: () => Promise.resolve() });
+		return runToQuiet(net, executions, table(size, names("p")), probe);
 	}
 	const declined = new Set<Token>(names("o").filter((_, index) => index % 3 === 0));
 	const shop = {
@@ -59,6 +61,7 @@ export function runAtScale(
 class CountingStorage extends MemoryStorage {
 	readonly writes: number[] = [];
 	readonly taskIds = new Set<TaskId>();
+	readonly schedulers = new Set<TaskId>();
 
 	override commit(
 		batches: readonly (readonly StorageWrite[])[],
@@ -68,7 +71,9 @@ class CountingStorage extends MemoryStorage {
 		for (const writes of batches) {
 			this.writes.push(JSON.stringify(writes).length);
 			for (const write of writes) {
-				if (write.type === "task") this.taskIds.add(write.value.id);
+				if (write.type !== "task") continue;
+				this.taskIds.add(write.value.id);
+				if (write.value.kind.startsWith("petrus.scheduler.")) this.schedulers.add(write.value.id);
 			}
 		}
 		return super.commit(batches, receive, commitContext);
@@ -89,12 +94,17 @@ async function runToQuiet(
 			return transition.guard(binding);
 		},
 	});
+	const transitions = net.transitions.map(countGuard);
 	const options = {
 		name: "scale",
-		net: { ...net, transitions: net.transitions.map(countGuard) },
+		net: { ...net, transitions },
 		policy: definitionOrder,
 		clock,
-		executions: executions.map((registered) => ({ ...registered, transition: countGuard(registered.transition) })),
+		executions: executions.map((registered) => {
+			const transition = transitions.find((t) => t.id === registered.transition.id);
+			if (transition === undefined) throw new Error("Missing measured transition");
+			return { ...registered, transition };
+		}),
 		startLimit: Object.values(tokens).reduce((total, values) => total + values.length, 0) * 4,
 		nonce: randomUUID(),
 	};
@@ -107,25 +117,33 @@ async function runToQuiet(
 		const root = await harness.root(context);
 		const instance = runtime.instance(harness, root.id);
 		const stateHashes: Promise<string>[] = [];
-		const states: Promise<NetInstanceState>[] = [];
+		const states: Promise<NetInstanceSnapshot>[] = [];
+		const otherWork: { guards: number; tokenKeys: number }[] = [];
 		const work: { readonly guards: number; readonly tokenKeys: number }[] = [];
 		probe.takeTokenKeys();
 		const record = (publication: CommitPublication): void => {
 			const change = publication.changes.find(
 				(change) => change.type === "document" && change.record.kind === "petrus.net-instance",
 			);
-			if (change?.type !== "document" || change.kind !== "change") return;
-			work.push({ guards, tokenKeys: probe.takeTokenKeys() });
+			const counts = { guards, tokenKeys: probe.takeTokenKeys() };
 			guards = 0;
+			if (change?.type !== "document" || change.kind !== "change") {
+				otherWork.push(counts);
+				return;
+			}
+			work.push(counts);
 			if (probe.recordStates) {
-				const committed = JSON.stringify({ marking: change.value.marking, log: change.value.log });
+				const committed = JSON.stringify(
+					parseNetInstanceRecord(change.value, { ceiling: options.startLimit, used: 0, paused: false }),
+				);
 				const state = instance.state(context);
 				states.push(state);
 				stateHashes.push(state.then((state) => hashState(state, committed)));
 			}
 		};
 		harness.observeCommits({ advance: record, end: () => undefined });
-		await instance.enqueue({ requestId: "first", tokens }, context);
+		await instance.initialize(tokens, context);
+		harness.resume();
 		await harness.waitForIdle(context);
 		const state = await instance.state(context);
 		return {
@@ -134,10 +152,12 @@ async function runToQuiet(
 			net: runtime.net,
 			state,
 			states: await Promise.all(states),
-			logLength: state.log.length,
+			starts: state.budget.used,
+			schedulerCount: storage.schedulers.size,
 			stateBytes: JSON.stringify(state).length,
 			stateHashes: await Promise.all(stateHashes),
 			work,
+			otherWork,
 		};
 	} finally {
 		await harness.close(context);
@@ -145,7 +165,7 @@ async function runToQuiet(
 }
 
 /** Check the publication too, so an asynchronous state read cannot silently observe a later commit. */
-function hashState(state: NetInstanceState, committed: string): string {
+function hashState(state: NetInstanceSnapshot, committed: string): string {
 	const json = JSON.stringify(state);
 	if (json !== committed) throw new Error("state() did not read the published net commit");
 	return createHash("sha256").update(json).digest("hex");

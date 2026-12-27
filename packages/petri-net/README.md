@@ -1,18 +1,20 @@
 # @petrus/petri-net
 
-A coloured Petri net: typed places, transitions with variables and guards, bindings, markings, the firing rule and
-steps.
+A `Net` lists places and transitions. Each transition has either direct `outputs` or typed result `variants`.
+Either form can be a source: it has no input arcs and fires only on request.
 The package is pure: it has no clock, no disk and no npm dependency.
 
+Use `fire` to simulate a plain transition in one operation:
+
 ```ts
-import type { ColourSet, Place, Transition } from "@petrus/petri-net";
+import type { ColourSet, Place, PlainTransition } from "@petrus/petri-net";
 import { enabledBindings, fire, placeId, transitionId } from "@petrus/petri-net";
 
 const job: ColourSet = { name: "Job", contains: (token) => typeof token === "string" };
 const ready: Place = { id: placeId("ready"), colourSet: job };
 const done: Place = { id: placeId("done"), colourSet: job };
 
-const finish: Transition<"j"> = {
+const finish: PlainTransition<"j"> = {
  id: transitionId("finish"),
  variables: { j: job },
  guard: () => true,
@@ -31,8 +33,16 @@ if (fired.ok) {
 }
 ```
 
-`fireStep(net, marking, definitionOrder)` selects and fires a whole step: every enabled binding element, in the
-policy's order, whose tokens are still free.
+To model work that takes time, separate reservation from completion. For example, while `finish` runs,
+`"job-1"` is no longer on `ready` and is not yet on `done`.
+
+- `fireSource` checks a source's binding and result and adds its outputs immediately.
+- `reserveStep(net, marking, definitionOrder)` selects consuming transitions in definition order while inputs last.
+  It returns the remaining marking and each reservation with its binding and consumed tokens.
+- `completeTransition` takes a reserved binding, a result and the current marking. Only the chosen variant produces
+  outputs. For `finish`, use `DEFAULT_RESULT` (`done` with value `null`).
+
+`fireStep` is a shortcut for simulation. It produces plain outputs immediately but only reserves explicit variants.
 
 - [docs/spec.md](docs/spec.md): tokens, arcs, bindings and firing: terms, invariants and failures, each with the
   test that proves it.

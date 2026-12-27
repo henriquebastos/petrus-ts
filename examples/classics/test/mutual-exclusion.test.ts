@@ -1,12 +1,12 @@
 import { randomUUID } from "node:crypto";
-import type { CommitPublication, Harness, TaskId } from "@earendil-works/pi-durable";
+import type { CommitPublication, TaskId } from "@earendil-works/pi-durable";
 import { defineExtension, defineTask } from "@earendil-works/pi-durable";
 import fc from "fast-check";
-import type { Marking, Token } from "@petrus/petri-net";
+import type { Token } from "@petrus/petri-net";
 import { definitionOrder, tokensAt } from "@petrus/petri-net";
-import type { ExecutionInput, HandlerResult, NetInstanceHost, Runtime } from "@petrus/runtime";
-import { busyPlaceId, createRuntime, execution } from "@petrus/runtime";
-import { replay } from "@petrus/runtime-replay";
+import type { ExecutionInput, HandlerResult, ActiveFiring, Runtime } from "@petrus/runtime";
+import { createRuntime, execution } from "@petrus/runtime";
+import { frameFromSnapshot } from "@petrus/runtime-replay";
 import { describe, expect, test } from "vitest";
 import type { Resource } from "../src/mutual-exclusion.ts";
 import {
@@ -17,7 +17,8 @@ import {
 	mutualExclusion,
 	mutualExclusionHandlers,
 } from "../src/mutual-exclusion.ts";
-import { clock, context, createDisk, runToEnd } from "./disk.ts";
+import type { CommittedSnapshot } from "./disk.ts";
+import { clock, context, createDisk, committedSnapshot, runToEnd } from "./disk.ts";
 
 type SharedResource = Resource & {
 	/** Each time two holders were inside at once: their operation ids. */
@@ -70,8 +71,9 @@ function runtimeOf(resource: Resource): Runtime {
 }
 
 /** The resource token is on `mutex` or held by the one process in its critical section. */
-function oneHolder(marking: Marking): boolean {
-	return tokensAt(marking, mutex.id).length + tokensAt(marking, busyPlaceId(critical.id)).length === 1;
+function oneHolder(snapshot: CommittedSnapshot): boolean {
+	const activeCritical = snapshot.inFlight.filter(({ transition }) => transition === critical.id).length;
+	return tokensAt(snapshot.marking, mutex.id).length + activeCritical === 1;
 }
 
 describe("mutual exclusion", () => {
@@ -97,7 +99,7 @@ describe("mutual exclusion", () => {
 					);
 					const processes = Array.from({ length: processCount }, (_, index) => `p${String(index + 1)}`);
 					return (
-						disk.history().every((state) => oneHolder(state)) &&
+						disk.snapshots().every((state) => oneHolder(state)) &&
 						resource.overlaps().length === 0 &&
 						JSON.stringify([...tokensAt(disk.last(), finished.id)].sort()) === JSON.stringify(processes) &&
 						JSON.stringify([...resource.uses().values()].sort()) === JSON.stringify(processes)
@@ -170,29 +172,28 @@ function familyRuntime(pause: (label: string) => Promise<void>, publications: Ob
 		...runtime,
 		extension: defineExtension({ name: "critical-family:test", tasks: [...(runtime.extension.tasks ?? []), child] }),
 		instance: (host, conversationId) => {
-			if (!observableHost(host)) throw new Error("the test requires a real Harness");
 			host.observeCommits({ advance: (publication) => publications.push(publication), end: () => undefined });
 			const instance = runtime.instance(host, conversationId);
 			return {
 				...instance,
-				enqueue: async (batch, callContext) => {
+				initialize: async (batch, callContext) => {
 					const page = await host.commit((tx) => tx.scanTasks({ conversationId }, 100), callContext);
 					expect(page.next).toBeUndefined();
 					publications.push({ changes: page.items.map((value) => ({ type: "task", value })) });
-					return instance.enqueue(batch, callContext);
+					return instance.initialize(batch, callContext);
 				},
 			};
 		},
 	};
 }
 
-function observableHost(host: NetInstanceHost): host is Harness {
-	return "observeCommits" in host;
-}
-
 type StoredTask = Extract<CommitPublication["changes"][number], { readonly type: "task" }>["value"];
 
-function checkFamilyParent(parent: StoredTask, tasks: readonly StoredTask[], marking: unknown): number {
+function checkFamilyParent(
+	parent: StoredTask,
+	tasks: readonly StoredTask[],
+	inFlight: readonly ActiveFiring[],
+): number {
 	const children = tasks.filter((task) => task.owner === parent.id);
 	const live = children.filter((task) => task.state.status !== "terminal");
 	if (parent.state.status === "terminal") {
@@ -201,7 +202,9 @@ function checkFamilyParent(parent: StoredTask, tasks: readonly StoredTask[], mar
 	}
 	if (parent.state.status !== "completing") return -1;
 	expect(children).toHaveLength(2);
-	expect(marking).toMatchObject({ [busyPlaceId(critical.id)]: [parentBinding(parent)] });
+	expect(inFlight.filter(({ transition }) => transition === critical.id).map(({ binding }) => binding)).toStrictEqual([
+		parentBinding(parent),
+	]);
 	return live.length;
 }
 
@@ -215,30 +218,29 @@ function parentBinding(parent: StoredTask): unknown {
 function checkFamilyCommits(publications: readonly Observation[]): void {
 	const tasks = new Map<TaskId, StoredTask>();
 	const heldCounts = new Set<number>();
-	let marking: unknown;
+	let inFlight: readonly ActiveFiring[] = [];
 	for (const publication of publications) {
 		publication.changes.forEach((change) => {
 			if (change.type === "task") tasks.set(change.value.id, change.value);
 			if (change.type === "document" && change.kind === "change" && change.record.kind === "petrus.net-instance")
-				marking = change.value.marking;
+				inFlight = committedSnapshot(change.value).inFlight;
 		});
 		const parents = [...tasks.values()].filter((task) => task.kind === "critical-test:parent");
-		parents.forEach((parent) => heldCounts.add(checkFamilyParent(parent, [...tasks.values()], marking)));
+		parents.forEach((parent) => heldCounts.add(checkFamilyParent(parent, [...tasks.values()], inFlight)));
 	}
 	expect(heldCounts.has(2)).toBe(true);
 	expect(heldCounts.has(1)).toBe(true);
 }
 
-function checkReplay(publications: readonly Observation[], runtime: Runtime, log: Parameters<typeof replay>[1]): void {
-	const frames = replay(runtime.net, log);
-	for (const publication of publications) {
-		publication.changes.forEach((change) => {
-			if (change.type !== "document" || change.kind !== "change" || change.record.kind !== "petrus.net-instance")
-				return;
-			const committedLog = change.value.log;
-			if (!Array.isArray(committedLog)) throw new Error("net commit has no log");
-			expect(frames.at(committedLog.length)).toHaveProperty("marking", change.value.marking);
-		});
+function checkReplay(publications: readonly Observation[]): void {
+	for (const { changes } of publications) {
+		for (const change of changes.filter((change) => change.type === "document")) {
+			if (change.kind !== "change" || change.record.kind !== "petrus.net-instance") continue;
+			const snapshot = committedSnapshot(change.value);
+			const frame = frameFromSnapshot(snapshot);
+			expect(frame.marking).toStrictEqual(change.value.marking);
+			expect(frame.inFlight.map((op) => op.opId)).toEqual(Object.keys(snapshot.activeFirings));
+		}
 	}
 }
 
@@ -256,13 +258,13 @@ test("holds the mutex through native completion and both owned children, under g
 				}, publications);
 				await runToEnd(disk, runtime, initialMarking(2), crashAt, (settling) => scheduler.waitFor(settling));
 				checkFamilyCommits(publications);
-				expect(disk.history().every(oneHolder)).toBe(true);
+				expect(disk.snapshots().every(oneHolder)).toBe(true);
 				expect(disk.last()).toStrictEqual({ [mutex.id]: ["lock"], [finished.id]: ["p1", "p2"] });
 				const process = await disk.open(runtime);
 				try {
 					const state = await process.instance.state(context);
-					expect(replay(runtime.net, state.log).at(-1)?.marking).toStrictEqual(state.marking);
-					checkReplay(publications, runtime, state.log);
+					expect(frameFromSnapshot(state).marking).toStrictEqual(state.marking);
+					checkReplay(publications);
 					expect(await process.instance.inFlight(context)).toStrictEqual([]);
 				} finally {
 					await process.close();

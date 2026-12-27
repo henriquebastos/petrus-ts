@@ -1,7 +1,7 @@
+import { createDriverTestRuntime } from "./disk.ts";
 import type { ConversationId, TaskId } from "@earendil-works/pi-durable";
 import { readNet } from "@petrus/net-text";
-import { definitionOrder, placeId } from "@petrus/petri-net";
-import { createRuntime } from "@petrus/runtime";
+import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import type { AgentDispatchHandle, AgentPort, HandlerBinding, OperationId } from "../src/index.ts";
@@ -64,7 +64,7 @@ type StepContext = {
 	readonly convId: ConversationId;
 	readonly model: ModelState;
 	readonly disk: Disk;
-	readonly runtime: ReturnType<typeof createRuntime>;
+	readonly runtime: ReturnType<typeof createDriverTestRuntime>;
 	readonly proc: Process;
 };
 
@@ -103,7 +103,7 @@ function buildModelRuntime(
 	clock: ReturnType<typeof createClock>,
 	port: AgentPort = scriptedAgentPort(),
 	nonce = "m1",
-): ReturnType<typeof createRuntime> {
+): ReturnType<typeof createDriverTestRuntime> {
 	const parsed = readNet(modelPnet);
 	if (!parsed.ok) {
 		throw new Error("invalid model net");
@@ -112,7 +112,7 @@ function buildModelRuntime(
 		clock,
 		agentPort: port,
 	});
-	return createRuntime({
+	return createDriverTestRuntime({
 		name: `model-${driverKind}`,
 		nonce,
 		net: bound.net,
@@ -327,11 +327,14 @@ function invalidPayloadFor(kind: InvalidKind): { readonly variant: string; reado
 async function applyAbort(ctx: StepContext): Promise<void> {
 	if (ctx.model.phase === "settled") {
 		if (ctx.model.terminalOutcome === "failed") {
-			// Failed execution remains in step:busy until resolved or aborted; abort returns terminal for the failed task.
+			// Failed execution remains in activeFirings until resolved; abort returns terminal for the failed task.
 			expect(await ctx.runtime.instance(ctx.proc.harness, ctx.convId).abort(ctx.opId, context)).toBe("terminal");
 			return;
 		}
-		expect(await ctx.runtime.instance(ctx.proc.harness, ctx.convId).abort(ctx.opId, context)).toBe("terminal");
+		// Settled firings are removed from activeFirings once completed, so abort rejects unknown active firing IDs.
+		await expect(ctx.runtime.instance(ctx.proc.harness, ctx.convId).abort(ctx.opId, context)).rejects.toThrow(
+			"no active firing",
+		);
 		return;
 	}
 	const res = await ctx.runtime.instance(ctx.proc.harness, ctx.convId).abort(ctx.opId, context);
@@ -374,9 +377,11 @@ async function assertModelConsistency(
 		await assertSettledTaskAndMarking(harness, runtime, convId, taskId, model);
 	} else {
 		assertActiveDoc(pending, doc, opId);
-		expect((await runtime.instance(harness, convId).state(context)).marking).toStrictEqual({
-			[placeId("step:busy")]: [{ x: "i1" }],
-		});
+		const instance = runtime.instance(harness, convId);
+		expect((await instance.state(context)).marking).toStrictEqual({});
+		expect(
+			(await instance.inFlight(context)).map(({ id, transition, binding }) => ({ id, transition, binding })),
+		).toStrictEqual([{ id: opId, transition: transitionId("step"), binding: { x: "i1" } }]);
 	}
 }
 

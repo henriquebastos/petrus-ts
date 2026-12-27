@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { defineExtension } from "@earendil-works/pi-durable";
 import fc from "fast-check";
 import type { Marking, Token } from "@petrus/petri-net";
 import { definitionOrder, placeId, tokensAt } from "@petrus/petri-net";
 import type { NetInstance, Runtime, Signal } from "@petrus/runtime";
-import { createRuntime } from "@petrus/runtime";
+import { BrokenNetInstance, createRuntime } from "@petrus/runtime";
 import { describe, expect, onTestFinished, test } from "vitest";
 import type { Shop } from "../src/order-process.ts";
 import { abortable, done, initialMarking, orderProcess, orderProcessHandlers } from "../src/order-process.ts";
@@ -154,8 +155,18 @@ function cancelling(cancelled: readonly string[], scheduler: fc.Scheduler): (ins
 	};
 }
 
+async function requestCancel(instance: NetInstance, id: string): Promise<void> {
+	try {
+		while ((await instance.abort(id, context)) !== "terminal") await flush();
+	} catch (error) {
+		// A side may settle between the last inspection and the abort request.
+		if (!(error instanceof BrokenNetInstance) || (await instance.inFlight(context)).some((op) => op.id === id))
+			throw error;
+	}
+}
+
 async function cancelSide(instance: NetInstance, id: string): Promise<void> {
-	while ((await instance.abort(id, context)) !== "terminal") await flush();
+	await requestCancel(instance, id);
 	if ((await instance.inFlight(context)).some((operation) => operation.id === id)) {
 		await instance.resolve(id, { variant: "aborted", value: null }, context);
 	}
@@ -170,31 +181,29 @@ describe("order process", () => {
 		const runtime = createRuntime({
 			name: "unlaunched-sides",
 			nonce: randomUUID(),
-			net: { ...orderProcess, transitions: [] },
+			net: orderProcess,
 			policy: definitionOrder,
 			clock,
 			executions: orderProcessHandlers(shop),
 			startLimit: 3,
 		});
+		// Delay coordinator startup until the operator has cancelled both reservations.
+		const tasks = (runtime.extension.tasks ?? []).filter((task) =>
+			task.definition.name.startsWith("petrus.scheduler."),
+		);
+		const paused = await disk.open({ ...runtime, extension: defineExtension({ name: "before-launch", tasks }) });
+		await paused.instance.initialize({ [placeId("ToCheck")]: ["o1"], [placeId("ToCharge")]: ["o1"] }, context);
+		await paused.settle();
+		await paused.close();
 		const process = await disk.open(runtime);
 		onTestFinished(() => process.close());
-		await process.instance.enqueue(
-			{
-				requestId: "sides",
-				tokens: {
-					[placeId("ToCheck")]: ["o1"],
-					[placeId("ToCharge")]: ["o1"],
-				},
-			},
-			context,
-		);
 		const sides = await process.instance.inFlight(context);
 		expect(sides).toHaveLength(2);
 		for (const side of sides) expect(await process.instance.abort(side.id, context)).toBe("marked");
 		await process.settle();
 		expect(await process.instance.inFlight(context)).toStrictEqual(sides);
 		const held = await process.instance.state(context);
-		expect(held.log.filter((entry) => entry.kind === "ingress")).toHaveLength(1);
+		expect(held.lastChange?.kind).toBe("reserve");
 		expect([...shop.reservations(), ...shop.payments()]).toStrictEqual([]);
 		for (const side of sides) await process.instance.resolve(side.id, { variant: "aborted", value: null }, context);
 		await process.settle();
@@ -266,5 +275,31 @@ describe("order process", () => {
 				},
 			),
 		);
+	});
+
+	test("Ship waits for another start credit after Split and both sides complete", async () => {
+		const disk = createDisk();
+		const shop = fakeShop([], [], () => Promise.resolve());
+		const runtime = createRuntime({
+			name: "order-process-paused-ship",
+			nonce: randomUUID(),
+			net: orderProcess,
+			policy: definitionOrder,
+			clock,
+			executions: orderProcessHandlers(shop),
+			startLimit: 3,
+		});
+		const process = await disk.open(runtime);
+		try {
+			await process.instance.initialize(initialMarking(["o1"]), context);
+			await process.settle();
+			expect(await process.instance.budget(context)).toStrictEqual({ ceiling: 3, used: 3, paused: true });
+			expect((await process.instance.state(context)).marking[done.id]).toBeUndefined();
+			await process.instance.raiseStartLimit(4, context);
+			await process.settle();
+			expect((await process.instance.state(context)).marking[done.id]).toStrictEqual([["o1", "shipped"]]);
+		} finally {
+			await process.close();
+		}
 	});
 });

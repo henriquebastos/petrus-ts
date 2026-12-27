@@ -41,7 +41,7 @@ function report(net: ScaleNet, size: number, ms: number, run: ScaleRun): string 
 		`${(ms / commits).toFixed(2)} ms/commit`,
 		`largest write ${String(largest)} B`,
 		`mean write ${(total / commits).toFixed(0)} B`,
-		`log ${String(run.logLength)}`,
+		`starts ${String(run.starts)}`,
 		`state ${String(run.stateBytes)} B`,
 	].join(", ");
 }

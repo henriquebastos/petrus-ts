@@ -1,3 +1,4 @@
+import { createDriverTestRuntime } from "./disk.ts";
 import {
 	defineExtension,
 	defineSignal,
@@ -11,7 +12,6 @@ import { readNet } from "@petrus/net-text";
 import type { ColourSet, Place, Token } from "@petrus/petri-net";
 import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
 import type { HandlerTransition } from "@petrus/runtime";
-import { createRuntime } from "@petrus/runtime";
 import { describe, expect, test } from "vitest";
 import {
 	AgentSettled,
@@ -80,7 +80,7 @@ describe("human driver", () => {
 		);
 		const { disk, runtime } = createRuntimeDisk(
 			(nonce) =>
-				createRuntime({
+				createDriverTestRuntime({
 					name: "human-basic",
 					nonce,
 					net: bound.net,
@@ -223,7 +223,7 @@ describe("human driver", () => {
 			createDefaultDriverRegistry(),
 			{ clock },
 		);
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "human-escalate",
 			nonce: "h2",
 			net: bound.net,
@@ -310,7 +310,7 @@ handler [decide]
 			createDefaultDriverRegistry(),
 			{ clock: autoClock },
 		);
-		const autoRt = createRuntime({
+		const autoRt = createDriverTestRuntime({
 			name: "human-auto-to",
 			nonce: "h3",
 			net: autoBound.net,
@@ -338,7 +338,7 @@ handler [decide]
 			createDefaultDriverRegistry(),
 			{ clock: failClock },
 		);
-		const failRt = createRuntime({
+		const failRt = createDriverTestRuntime({
 			name: "human-fail-to",
 			nonce: "h4",
 			net: failBound.net,
@@ -377,7 +377,7 @@ handler [decide]
 			createDefaultDriverRegistry(),
 			{ clock },
 		);
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "human-bypass",
 			nonce: "h-bypass",
 			net: bound.net,
@@ -448,7 +448,7 @@ async function verifyPersistedHumanAllowedVariantsOnReopen(lowered: LoweredNet):
 		createDefaultDriverRegistry(),
 		{ clock },
 	);
-	const narrowRuntime = createRuntime({
+	const narrowRuntime = createDriverTestRuntime({
 		name: "human-reopen-narrow",
 		nonce: "hr-1",
 		net: narrowBound.net,
@@ -490,7 +490,7 @@ async function verifyPersistedHumanAllowedVariantsOnReopen(lowered: LoweredNet):
 		createDefaultDriverRegistry(),
 		{ clock },
 	);
-	const wideRuntime = createRuntime({
+	const wideRuntime = createDriverTestRuntime({
 		name: "human-reopen-narrow",
 		nonce: "hr-2",
 		net: wideBound.net,
@@ -536,7 +536,7 @@ async function verifyPersistedHumanTimeoutAcrossReopen(lowered: LoweredNet): Pro
 		createDefaultDriverRegistry(),
 		{ clock },
 	);
-	const firstRuntime = createRuntime({
+	const firstRuntime = createDriverTestRuntime({
 		name: "human-reopen-timeout",
 		nonce: "hrt-1",
 		net: firstBound.net,
@@ -563,7 +563,7 @@ async function verifyPersistedHumanTimeoutAcrossReopen(lowered: LoweredNet): Pro
 		createDefaultDriverRegistry(),
 		{ clock },
 	);
-	const secondRuntime = createRuntime({
+	const secondRuntime = createDriverTestRuntime({
 		name: "human-reopen-timeout",
 		nonce: "hrt-2",
 		net: secondBound.net,
@@ -591,7 +591,7 @@ async function verifySignalVersionMismatchClearsPendingOp(lowered: LoweredNet): 
 		createDefaultDriverRegistry(),
 		{ clock },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "human-v2",
 		nonce: "hv2",
 		net: bound.net,
@@ -641,7 +641,7 @@ async function verifyExplicitTransitionOverridesUnitHeuristic(): Promise<void> {
 	};
 	const clock = createClock(0);
 	const exec = humanDriver.bind(transition, { prompt: "Custom {{x}}" }, { namespace: "c-tr", clock });
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "human-tricky",
 		nonce: "htr",
 		net: { places: [inPlace, outPlace], transitions: [] },
@@ -692,7 +692,7 @@ async function verifyConcurrentHumanAbortDeliverRace(): Promise<void> {
 	);
 	const { disk, runtime } = createRuntimeDisk(
 		(nonce) =>
-			createRuntime({
+			createDriverTestRuntime({
 				name: "human-concurrent-race",
 				nonce,
 				net: bound.net,
@@ -736,7 +736,7 @@ async function verifyConcurrentHumanAbortDeliverRace(): Promise<void> {
 }
 
 async function verifyPausedHumanDeliverThenAbort(
-	runtime: () => ReturnType<typeof createRuntime>,
+	runtime: () => ReturnType<typeof createDriverTestRuntime>,
 	disk: ReturnType<typeof createDisk>,
 	proc1: Awaited<ReturnType<ReturnType<typeof createDisk>["open"]>>,
 	convId: Awaited<ReturnType<Awaited<ReturnType<ReturnType<typeof createDisk>["open"]>>["harness"]["root"]>>["id"],
@@ -787,7 +787,7 @@ async function verifyCoordinatorAbortClosesHumanDelivery(lowered: LoweredNet): P
 		createDefaultDriverRegistry(),
 		{ clock },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "human-coord-abort",
 		nonce: "hca-1",
 		net: bound.net,
@@ -849,7 +849,7 @@ async function verifyMultiRuntimeAndFailClosedHumanValidation(): Promise<void> {
 	// Two runtimes sharing the EXACT same namespace + transitionId with distinct colour sets must stay isolated.
 	const exec1 = humanDriver.bind(transition1, { prompt: "Pick {{x}}" }, { namespace: "shared-human-ns", clock });
 	const exec2 = humanDriver.bind(transition2, { prompt: "Score {{x}}" }, { namespace: "shared-human-ns", clock });
-	const runtime1 = createRuntime({
+	const runtime1 = createDriverTestRuntime({
 		name: "human-iso-1",
 		nonce: "hi-1",
 		net: { places: [inPlace, outEnum], transitions: [] },
@@ -858,7 +858,7 @@ async function verifyMultiRuntimeAndFailClosedHumanValidation(): Promise<void> {
 		clock,
 		startLimit: 10,
 	});
-	const runtime2 = createRuntime({
+	const runtime2 = createDriverTestRuntime({
 		name: "human-iso-2",
 		nonce: "hi-2",
 		net: { places: [inPlace, outNum], transitions: [] },
@@ -1367,7 +1367,7 @@ async function verifySameIdSameColourNameDifferentPredicateHumanRejected(): Prom
 	};
 	const clock = createClock(0);
 	const exec = humanDriver.bind(actualTransition, { prompt: "Grade human" }, { namespace: "grade-h", clock });
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "grade-h",
 		nonce: "gh-1",
 		net: { places: [inPlace, outPlace], transitions: [] },
@@ -1638,7 +1638,7 @@ async function verifySameNamespaceCollidingHumanPredicatesFailClosedWithoutNonce
 	const execA = humanDriver.bind(tA, { prompt: "Collide A" }, { namespace: "shared-col-h", clock });
 	const execZ = humanDriver.bind(tZ, { prompt: "Collide Z" }, { namespace: "shared-col-h", clock });
 	expect(execZ.extension.name).toBeDefined();
-	const rt = createRuntime({
+	const rt = createDriverTestRuntime({
 		name: "shared-col-h",
 		nonce: "sch-1",
 		net: { places: [inPlace, outA], transitions: [] },
@@ -1679,7 +1679,7 @@ async function verifySameNamespaceCollidingHumanPredicatesFailClosedWithoutNonce
 
 	// 2a: With attachDriverValidators(host, executions), two independent Harnesses sharing identical namespace/transition
 	// are 100% isolated per Harness (even without passing options.transition)!
-	const rtAttA = createRuntime({
+	const rtAttA = createDriverTestRuntime({
 		name: "shared-col-ha",
 		nonce: "scha-1",
 		net: { places: [inPlace, outA], transitions: [] },
@@ -1688,7 +1688,7 @@ async function verifySameNamespaceCollidingHumanPredicatesFailClosedWithoutNonce
 		clock,
 		startLimit: 10,
 	});
-	const rtAttZ = createRuntime({
+	const rtAttZ = createDriverTestRuntime({
 		name: "shared-col-hz",
 		nonce: "schz-1",
 		net: { places: [inPlace, outZ], transitions: [] },
@@ -1766,7 +1766,7 @@ async function verifyPersistedHumanAbortVariantAcrossReopen(lowered: LoweredNet)
 		createDefaultDriverRegistry(),
 		{ clock },
 	);
-	const rt1 = createRuntime({
+	const rt1 = createDriverTestRuntime({
 		name: "human-reopen-abort",
 		nonce: "hra-1",
 		net: boundWithAbort.net,
@@ -1803,7 +1803,7 @@ async function verifyPersistedHumanAbortVariantAcrossReopen(lowered: LoweredNet)
 		createDefaultDriverRegistry(),
 		{ clock },
 	);
-	const rt2 = createRuntime({
+	const rt2 = createDriverTestRuntime({
 		name: "human-reopen-abort",
 		nonce: "hra-2",
 		net: boundNoAbort.net,
@@ -1838,7 +1838,7 @@ async function verifyHumanDeliveryRejectsNonEnumerableAccessorAndSymbolProps(low
 		createDefaultDriverRegistry(),
 		{ clock },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "human-strict-props",
 		nonce: "hsp-1",
 		net: bound.net,
@@ -1911,7 +1911,7 @@ async function verifyHumanThrowingColourPredicateFaultsTask(): Promise<void> {
 	};
 	const clock = createClock(0);
 	const exec = humanDriver.bind(transition, { prompt: "Buggy?" }, { namespace: "hbug", clock });
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "human-bug-pred",
 		nonce: "hbp-1",
 		net: { places: [inPlace, outPlace], transitions: [] },
@@ -1957,17 +1957,23 @@ async function prepareDeliveredHumanReopen(
 	readonly convId: Parameters<typeof listPendingOps>[1];
 	readonly opId: ReturnType<typeof operationId>;
 	readonly taskId: Parameters<Awaited<ReturnType<ReturnType<typeof createDisk>["open"]>>["harness"]["getTask"]>[0];
-	readonly makeRuntime: (nonce: string, clock: ReturnType<typeof createClock>) => ReturnType<typeof createRuntime>;
+	readonly makeRuntime: (
+		nonce: string,
+		clock: ReturnType<typeof createClock>,
+	) => ReturnType<typeof createDriverTestRuntime>;
 }> {
 	const storage = new MemoryStorage();
-	const makeRuntime = (nonce: string, clock: ReturnType<typeof createClock>): ReturnType<typeof createRuntime> => {
+	const makeRuntime = (
+		nonce: string,
+		clock: ReturnType<typeof createClock>,
+	): ReturnType<typeof createDriverTestRuntime> => {
 		const bound = bindLoweredNet(
 			lowered,
 			{ approve: { driver: "human", config: { prompt: `Approve ${name} {{x}}` } } },
 			createDefaultDriverRegistry(),
 			{ clock },
 		);
-		return createRuntime({
+		return createDriverTestRuntime({
 			name,
 			nonce,
 			net: bound.net,
@@ -2128,14 +2134,17 @@ async function runHumanExhaustedCase(
 
 async function verifyHumanAbortSurvivesPersistentStorageRequestErrors(lowered: LoweredNet): Promise<void> {
 	const storage = new MemoryStorage();
-	const makeRuntime = (nonce: string, clock: ReturnType<typeof createClock>): ReturnType<typeof createRuntime> => {
+	const makeRuntime = (
+		nonce: string,
+		clock: ReturnType<typeof createClock>,
+	): ReturnType<typeof createDriverTestRuntime> => {
 		const bound = bindLoweredNet(
 			lowered,
 			{ approve: { driver: "human", config: { prompt: "Abort storage test {{x}}", abortVariant: "escalate" } } },
 			createDefaultDriverRegistry(),
 			{ clock },
 		);
-		return createRuntime({
+		return createDriverTestRuntime({
 			name: "human-abort-stor",
 			nonce,
 			net: bound.net,
@@ -2184,14 +2193,17 @@ async function verifyHumanAbortPreservesDeliveredDecisionAcrossStorageErrors(low
 	// Round 39 #2: an already-accepted human decision + note/actor MUST NOT be overwritten by abort fallback
 	// even after 3+ transient StorageRequestErrors during abort settlement.
 	const storage = new MemoryStorage();
-	const makeRuntime = (nonce: string, clock: ReturnType<typeof createClock>): ReturnType<typeof createRuntime> => {
+	const makeRuntime = (
+		nonce: string,
+		clock: ReturnType<typeof createClock>,
+	): ReturnType<typeof createDriverTestRuntime> => {
 		const bound = bindLoweredNet(
 			lowered,
 			{ approve: { driver: "human", config: { prompt: "Abort keep decision {{x}}", abortVariant: "escalate" } } },
 			createDefaultDriverRegistry(),
 			{ clock },
 		);
-		return createRuntime({
+		return createDriverTestRuntime({
 			name: "human-abort-keep",
 			nonce,
 			net: bound.net,

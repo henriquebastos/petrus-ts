@@ -3,7 +3,7 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
 import { afterEach, describe, expect } from "vitest";
 import { nextReplyNumber, tail } from "../src/document.ts";
 import type { ChatFile } from "../src/net.ts";
-import { answer, idle, messages } from "../src/net.ts";
+import { answer, idle } from "../src/net.ts";
 import type { Desk, PlaceCounts, Process } from "./desk.ts";
 import { context, createDesk, cyclePlaces, isPlantedCrash } from "./desk.ts";
 import type { FauxModel } from "./faux-model.ts";
@@ -41,7 +41,7 @@ function newDesk(retryDelayMs?: number): Desk {
 	return desk;
 }
 
-/** A process of the host from its start to its close. `work` gets the process after the cycle's token is enqueued. */
+/** A process of the host from its start to its close. `work` gets the process after the cycle's token is delivered. */
 async function hosted<T>(
 	desk: Desk,
 	file: ChatFile<number>,
@@ -144,10 +144,14 @@ describe("markdown chat", () => {
 		expect(model.requests()).toStrictEqual([["What is the capital of France?"]]);
 		expect(desk.history().map(placeOfToken)).toStrictEqual([
 			"idle",
-			"read:busy",
-			"answer:busy",
-			"publish:busy",
-			"read:busy",
+			"idle",
+			"[read]",
+			"messages",
+			"[answer]",
+			"replies",
+			"[publish]",
+			"idle",
+			"[read]",
 			"idle",
 		]);
 		expect(desk.history().at(-1)).toStrictEqual(resting);
@@ -163,7 +167,7 @@ describe("markdown chat", () => {
 		const model = fauxModel();
 		const before = file.text();
 		await hosted(desk, file, model, (process) => save(process, "1"));
-		expect(desk.history().map(placeOfToken)).toStrictEqual(["idle", "read:busy", "idle"]);
+		expect(desk.history().map(placeOfToken)).toStrictEqual(["idle", "idle", "[read]", "idle"]);
 		expect(desk.history().at(-1)).toStrictEqual(resting);
 		expect(model.requests()).toStrictEqual([]);
 		expect(file.writes()).toBe(0);
@@ -299,8 +303,10 @@ describe("markdown chat", () => {
 		const settling = first.settle().catch((error: unknown) => error);
 		await requested.promise;
 		await first.close();
-		expect(await settling).toStrictEqual(new Error("the Session ended while the test waited on it"));
-		expect(placeOfToken(desk.history().at(-1))).toBe("answer:busy");
+		expect(await settling).toMatchObject({
+			message: /^(Session is closed|the Session ended while the test waited on it)$/,
+		});
+		expect(placeOfToken(desk.history().at(-1))).toBe("[answer]");
 		const asked = await hosted(desk, file, model, async (process) => {
 			await save(process, "1");
 			return askedOf(process);
@@ -342,11 +348,11 @@ describe("markdown chat", () => {
 			expect(model.requests().every((request) => request.length === 1 && request[0] === question)).toBe(true);
 			expect(desk.history().at(-1)).toStrictEqual(resting);
 		}
-		// The stops cover: right after the save was enqueued, with `answer` in flight after the model got the message,
+		// The stops cover: right after the save was delivered, with `answer` in flight after the model got the message,
 		// and after `publish` wrote the file but before its result was committed.
-		expect(stops).toContainEqual({ token: "read:busy", asked: 0, writes: 0 });
-		expect(stops).toContainEqual({ token: "answer:busy", asked: 1, writes: 0 });
-		expect(stops).toContainEqual({ token: "publish:busy", asked: 1, writes: 1 });
+		expect(stops).toContainEqual({ token: "[read]", asked: 0, writes: 0 });
+		expect(stops).toContainEqual({ token: "[answer]", asked: 1, writes: 0 });
+		expect(stops).toContainEqual({ token: "[publish]", asked: 1, writes: 1 });
 	});
 
 	test("a new storage over a file with blocks 1 to 3 and a tail gives one new block, numbered 4, and one model call", async () => {
@@ -525,16 +531,17 @@ describe("markdown chat", () => {
 			await process.settle();
 			expect(await process.instance.inFlight(context)).toStrictEqual(inFlight);
 		});
-		expect(placeOfToken(desk.history().at(-1))).toBe("answer:busy");
+		expect(placeOfToken(desk.history().at(-1))).toBe("[answer]");
 		expect(file.writes()).toBe(0);
 	});
 
-	test("the net refuses a message that does not fit its colour set, so the work of answer never gets one", async () => {
+	test("the host cannot fire answer directly to bypass the message place", async () => {
 		const desk = newDesk();
 		const model = fauxModel();
 		await hosted(desk, memoryFile(), model, async (process) => {
-			const misfit = { requestId: "misfit", tokens: { [messages.id]: ["First?"] } };
-			await expect(process.instance.enqueue(misfit, context)).rejects.toThrow("invalid batch misfit");
+			await expect(process.instance.deliver([{ transition: answer.id }], context)).rejects.toThrow(
+				"consuming inputs",
+			);
 			await process.settle();
 		});
 		expect(model.requests()).toStrictEqual([]);

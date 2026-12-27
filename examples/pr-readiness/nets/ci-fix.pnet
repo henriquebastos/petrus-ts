@@ -15,4 +15,5 @@ fuse head = ci.current
 marking initial (commits) <- 1, 2, 3
 marking initial (head) <- 0
 final (head) + (ci.ci_cursor) + (ci.fix_budget) + (ci.ci_green), (head) + (ci.ci_cursor) + (ci.fix_budget) + (ci.ci_green) + (ci.needs_human)
-invariant "one head" (head) = 1
+invariant "one head" (head) + [advance] + [ci.start_ci] + [ci.discard_stale_ci] + [ci.ci_passed] + [ci.ci_failed] + [ci.budget_spent] = 1
+invariant "ci.one ci green" (ci.ci_green) + [ci.ci_passed] = 1

@@ -1,67 +1,75 @@
 # petri-net steps
 
-A step fires many binding elements of one net together. This file uses the terms of [spec.md](spec.md).
+A step starts compatible bindings together. This file uses the terms of [spec.md](spec.md).
 
 ## 1 Terms
 
-- A **step** is a list of binding elements that fire together; it may be empty. Jensen's step is a multiset; the
-  list keeps the firing order. Input tokens come from the marking before the step, so no element uses a token that
-  the same step produces. A policy may list an element twice to fire it twice (auto-concurrency).
-- A **selection policy**, pure and deterministic, orders and filters the enabled binding elements.
-  `enabledElements` lists transitions in definition order, then bindings. The default, `definitionOrder`, keeps
-  that order; a policy that sorts stably keeps it as its tie-break.
-- **Allocation**, fixed in `fireStep`, walks the policy's list and takes each binding element whose input tokens
-  the earlier ones left free, so no two elements share a token.
+- A **step** lists binding elements in firing order. Like Jensen's multiset, it may be empty or contain duplicates.
+- A **selection policy** orders and filters `enabledAutomaticElements`: consuming transitions in definition order,
+  then their enabled bindings. The default, `definitionOrder`, preserves this order. A policy must be pure and deterministic.
+  Use `enabledElements` for inspection: it includes sources too.
+- **Allocation** takes each element whose inputs earlier elements left free in the pre-step marking.
 
-`fireStep(net, marking, policy)` selects and fires a whole step.
+`reserveStep(net, marking, policy)` consumes inputs without evaluating outputs. It returns `marking` and `reserved`.
+Complete each reserved firing separately, including ordinary routes and sinks.
+`fireStep` uses the same allocation but produces plain outputs immediately. Explicit variants still require completion.
 
 ## 2 Invariants
 
 Each invariant names the test that proves it. Paths are relative to this package.
 
-- `fireStep` fires the elements and gives the marking that an independent model of allocation gives, for generated
-  nets, markings and policies.
+- Plain transitions and transitions with explicit variants compete for the same tokens. Tests: `test/handlers.test.ts`
+  "pure and indexed engines share conflict resolution between plain transitions and variant transitions" and
+  "pure and indexed reservation steps agree with an independent output-free reference oracle on mixed plain and variant nets".
+- `fireStep` matches an independent allocation model on plain nets.
   Test: `test/step.test.ts` "fires the elements and gives the marking that the model's allocation gives".
 - One resource token admits one binding element per step, and the policy's order decides who gets it.
   Tests: `test/step.test.ts` "fires each element whose tokens are still free, so one resource token admits one
   answer per step", "the policy's order decides which element gets a shared token".
 - A token that a step produces is not used in the same step.
   Test: `test/step.test.ts` "a token that the step produces is not used in the same step".
-- Firing a step's elements one by one with `fire` gives the step's tokens on each place, so a log of occurrences
-  replays. Test: `test/step.test.ts` "replaying the fired elements one by one gives the step's tokens".
+- On a plain net, replaying a `fireStep` result one element at a time with `fire` gives the same tokens.
+  Test: `test/step.test.ts` "replaying the fired elements one by one gives the step's tokens".
 
 ## 3 Failures
 
-- A policy that names a transition outside the net is a bug. `fireStep` throws an `Error`.
+- A policy that selects a source or an unknown transition causes an error.
+  Test: `test/handlers.test.ts` "reserveStep and reserveStepIndexed exclude sources, reject source selections, and never evaluate outputs".
   Test: `test/step.test.ts` "a policy that names a transition outside the net is a bug, so it throws".
 
 ## 4 Boundaries
 
-- A policy has no state of its own yet, so it cannot remember earlier steps, for example for fairness.
+A policy cannot remember earlier steps. Allocation checks any binding the policy supplies against the remaining tokens.
+Test: `test/step.test.ts` "normalizes invented bindings before checking the guard".
 
 ## 5 Indexed steps
 
-`indexMarking(net, marking)` builds a linear owner from stored token order, with an empty journal.
-`stepIndexed(indexed, policy, limit?)` returns `{ indexed, fired, limited }`. `addTokensIndexed(indexed, place, tokens)` returns a new
-owner. Both consume the old owner before callbacks run. Discard a consumed owner after any failure.
-`enabledElementsIndexed` and `markingOfIndexed` read without consuming. Materializing a marking costs all live tokens.
-The pure `fire`, `fireStep`, `enabledBindings`, and `enabledElements` remain unchanged as the oracle.
+`indexMarking(net, marking)` builds an index in stored token order. Only the current owner can use it.
+`reserveStepIndexed`, `stepIndexed` and `addTokensIndexed` consume the owner before callbacks run.
+Use the returned `indexed` owner after a step. If a reservation returns `refreshError`, the inputs are already gone.
+Apply the journal and rebuild the index from the resulting marking before the next selection.
+Test: `test/indexed-step.test.ts` "a failed refresh preserves the reservation journal but prevents further selection".
+`enabledElementsIndexed`, `enabledAutomaticElementsIndexed` and `markingOfIndexed` read without consuming.
 
-The optional firing limit applies after allocation resolves token conflicts. If the allocated step exceeds the limit,
-the engine fires nothing and returns an unchanged marking and journal with `limited: true`. It never truncates a step.
-Without a limit, all allocated elements fire. Tests: `test/indexed-step.test.ts`
+`fireSourceIndexed` and `completeTransitionIndexed` validate and compute outputs before consuming the owner.
+A returned error leaves the owner usable. Tests: `test/handlers.test.ts`
+"a source checks its guard once per delivery in both engines",
+"fireSource and fireSourceIndexed fire typed and concise sources and reject non-sources" and
+"completeTransitionIndexed matches completeTransition, notifies downstream transitions, and stays atomic on error".
+
+Both indexed steps accept an optional limit after the policy. If the allocated step exceeds the limit,
+the engine returns an unchanged marking and journal with `limited: true`. It never truncates a step. Tests: `test/indexed-step.test.ts`
 "a firing limit refuses the whole allocated step and preserves its journal for a later attempt",
 "a firing limit counts allocated elements rather than competing policy candidates".
 
-Each place keeps arrival numbers and FIFO copies per value key. Each transition caches candidates and their demands.
-Rejected combinations retain front watchers. A different front representative replaces the cached guard and demand,
-including their watchers. Representation-sensitive join keys move values between buckets and create newly matching
-combinations. Notification updates every domain before it refreshes candidates. It discards changed candidates, then
-creates their replacements through the same arrival path as new values. Count-only changes keep cached results.
-Watchers update candidates only for changed keys. New first-arc values create combinations, restricted by declared
-join buckets. Dirty transitions sort enabled candidates by the front arrival numbers in variable declaration order.
-Allocation reserves counts in an overlay. Cached bindings reuse demand. Invented bindings receive full validation.
-All removals precede outputs, so no firing uses a token produced in the same step.
+Each place groups equal tokens by value and keeps each group in arrival order.
+The first token represents its group. When that token changes, a guard or join key can see a different object key order.
+The engine then rebuilds affected candidates and their cached demands. A change in count alone preserves the cache.
+
+The index tracks which candidates depend on each value, even when a guard rejects a combination.
+It updates all variable domains before refreshing candidates. New values combine only within the declared join buckets.
+The engine sorts enabled candidates by the arrival numbers of their representatives in variable declaration order.
+Allocation uses separate counts to reserve inputs. It reuses cached demands and validates new bindings in full.
 
 - Front changes preserve the representative object and binding order.
   Test: `test/indexed-step.test.ts` "changed fronts rebuild bindings with the first surviving token object".
@@ -94,7 +102,7 @@ A refill appends the place to the marking's key order. Apply the journal in orde
 journal. It does not change the marking or the candidates.
 Test: `test/indexed-step.test.ts` "journal replay preserves token order and place order through removal, drop and refill".
 
-Policies still receive the full enabled list. Their cost is at least linear in that list.
+Policies receive all enabled automatic elements. Building this list costs at least linear time in its length.
 The stored arrival array uses binary search for a removal index, followed by array compaction.
 Thus removal still moves array entries even though it does not key or enumerate unchanged tokens.
 

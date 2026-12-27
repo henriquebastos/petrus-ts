@@ -20,7 +20,7 @@ const driverBindingSchema: Schema<DeclarativeDriverBinding> = obj({
 const ingressBindingSchema: Schema<DeclarativeIngressBinding> = obj({
 	id: str({ min: 1 }),
 	kind: str({ min: 1 }),
-	place: str({ min: 1 }),
+	source: str({ min: 1 }),
 	config: jsonRecordSchema,
 	instanceId: opt(str({ min: 1 })),
 });
@@ -83,15 +83,58 @@ export const startRpcArgsSchema: Schema<{
 	metadata: opt(jsonRecordSchema),
 });
 
-/** Validated RPC schema for `enqueue`. */
-export const enqueueRpcArgsSchema: Schema<{
+const sourceEventInputSchema = obj({
+	transition: str({ min: 1 }),
+	binding: opt(jsonRecordSchema),
+	result: opt(obj({ variant: str({ min: 1 }), value: jsonValueSchema })),
+});
+
+/** Validated RPC schema for `deliver`. */
+export const deliverRpcArgsSchema: Schema<{
 	readonly instanceId: string;
-	readonly requestId: string;
-	readonly tokens: Record<string, JsonValue[]>;
+	readonly integration?: string;
+	readonly deliveryKey: string;
+	readonly events: {
+		readonly transition: string;
+		readonly binding?: Record<string, JsonValue>;
+		readonly result?: { readonly variant: string; readonly value: JsonValue };
+	}[];
+	readonly contentKey?: JsonValue;
 }> = obj({
 	instanceId: str({ min: 1 }),
-	requestId: str({ min: 1 }),
-	tokens: markingInputSchema,
+	integration: opt(str({ min: 1 })),
+	deliveryKey: str({ min: 1 }),
+	events: arr(sourceEventInputSchema, { min: 1 }),
+	contentKey: opt(jsonValueSchema),
+});
+
+/** Validated RPC schema for `retryScheduling`. */
+export const retrySchedulingRpcArgsSchema: Schema<{
+	readonly instanceId: string;
+	readonly expectedTaskId: number;
+}> = obj({
+	instanceId: str({ min: 1 }),
+	expectedTaskId: int({ min: 1, max: Number.MAX_SAFE_INTEGER }),
+});
+
+/** Validated RPC schema for `listRevisions`. */
+export const listRevisionsRpcArgsSchema: Schema<{
+	readonly instanceId: string;
+	readonly afterSeq?: number;
+	readonly limit?: number;
+}> = obj({
+	instanceId: str({ min: 1 }),
+	afterSeq: opt(int({ min: 0, max: Number.MAX_SAFE_INTEGER })),
+	limit: opt(int({ min: 1, max: 500 })),
+});
+
+/** Validated RPC schema for `readRevision`. */
+export const readRevisionRpcArgsSchema: Schema<{
+	readonly instanceId: string;
+	readonly seq: number;
+}> = obj({
+	instanceId: str({ min: 1 }),
+	seq: int({ min: 1, max: Number.MAX_SAFE_INTEGER }),
 });
 
 /** Validated RPC schema for `settle`. */
@@ -222,7 +265,10 @@ export const rpcValidators: {
 	readonly play: ReturnType<typeof compile<typeof playRpcArgsSchema>>;
 	readonly deploy: ReturnType<typeof compile<typeof deployRpcArgsSchema>>;
 	readonly start: ReturnType<typeof compile<typeof startRpcArgsSchema>>;
-	readonly enqueue: ReturnType<typeof compile<typeof enqueueRpcArgsSchema>>;
+	readonly deliver: ReturnType<typeof compile<typeof deliverRpcArgsSchema>>;
+	readonly retryScheduling: ReturnType<typeof compile<typeof retrySchedulingRpcArgsSchema>>;
+	readonly listRevisions: ReturnType<typeof compile<typeof listRevisionsRpcArgsSchema>>;
+	readonly readRevision: ReturnType<typeof compile<typeof readRevisionRpcArgsSchema>>;
 	readonly settle: ReturnType<typeof compile<typeof settleRpcArgsSchema>>;
 	readonly decide: ReturnType<typeof compile<typeof decideRpcArgsSchema>>;
 	readonly abort: ReturnType<typeof compile<typeof abortRpcArgsSchema>>;
@@ -237,7 +283,10 @@ export const rpcValidators: {
 	play: compile(playRpcArgsSchema),
 	deploy: compile(deployRpcArgsSchema),
 	start: compile(startRpcArgsSchema),
-	enqueue: compile(enqueueRpcArgsSchema),
+	deliver: compile(deliverRpcArgsSchema),
+	retryScheduling: compile(retrySchedulingRpcArgsSchema),
+	listRevisions: compile(listRevisionsRpcArgsSchema),
+	readRevision: compile(readRevisionRpcArgsSchema),
 	settle: compile(settleRpcArgsSchema),
 	decide: compile(decideRpcArgsSchema),
 	abort: compile(abortRpcArgsSchema),

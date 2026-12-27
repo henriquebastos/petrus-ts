@@ -7,6 +7,8 @@ import type {
 	ConversationId,
 	Extension,
 	Harness,
+	SubmissionId,
+	Task,
 	TaskId,
 	Tx,
 } from "@earendil-works/pi-durable";
@@ -26,7 +28,7 @@ import type {
 	AgentSendRequest,
 	OperationId,
 } from "@petrus/drivers";
-import { AgentSettled, externalConversationId, PendingOpsDoc } from "@petrus/drivers";
+import { externalConversationId, signalAgentInTx } from "@petrus/drivers";
 import { asConversationId } from "./facet.ts";
 import { jsonValueSchema } from "./rpc-schemas.ts";
 
@@ -34,8 +36,8 @@ import { jsonValueSchema } from "./rpc-schemas.ts";
 export type PiAgentBinding = {
 	readonly agentConversationId: ConversationId;
 	readonly bridgeTaskId: TaskId;
-	/** Set true only after `Conversation.submit` succeeds so crashes before submit retry cleanly without duplicates. */
-	readonly submitted: boolean;
+	/** Admission and the ID commit together. A null ID means dispatch still has to admit the input. */
+	readonly submissionId: SubmissionId | null;
 };
 
 /** Root-conversation document indexing Pi agent conversations by `(instanceId, operationId)` for lookup-first dedup. */
@@ -68,11 +70,11 @@ export type PiAgentPortOptions = {
 	readonly errorVariant?: string;
 };
 
-/** `AgentPort` backed by Pi Durable `Conversation.submit` + `SubmissionSettled`, with its bridge extension. */
+/** `AgentPort` backed by Pi Durable `Conversation.admit` + `SubmissionSettled`, with its bridge extension. */
 export type PiAgentPort = AgentPort & {
 	/** Install this extension in the Harness `Registry` before `harness.resume()` so bridge tasks recover cleanly. */
 	readonly extension: Extension;
-	/** Late-binds a `Harness` created after `createPiAgentPort` was passed to `openPetrusHost`. */
+	/** The host attaches its Harness before scheduling starts. It takes precedence over the fallback getter. */
 	readonly attach: (harness: Harness) => void;
 };
 
@@ -95,41 +97,39 @@ const assistantOutcomeSchema = obj({
 });
 const validateAssistantOutcome = compile(assistantOutcomeSchema);
 
-const piAgentBridgeTask = defineTask<BridgeInput, BridgeState, null>({
-	name: "petrus.host.pi-agent-bridge",
-	version: 1,
-	initial: () => ({ phase: "wait" }),
-	phases: {
-		wait: async (running, runtime, context) => {
-			const signal = await runtime.readSignal(SubmissionSettled, running.input.submissionKey, context);
-			if (signal === undefined) {
-				await runtime.commit(
-					() => ({
-						status: "sleeping",
-						signals: [SubmissionSettled.key(running.input.submissionKey)],
-						checkpoint: { phase: "wait" },
-					}),
-					context,
-				);
-				return;
-			}
-			await runtime.commit(async (tx) => {
-				if (signal.kind === "value") {
-					await bridgeSettledSubmission(tx, running.input, signal.value);
-				}
-				return { status: "terminal", outcome: { status: "completed", result: null } };
-			}, context);
-		},
-	},
-	abort: (_running, runtime, context) =>
-		runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
-});
+type BridgeTask = Task<BridgeInput, BridgeState, null, object>;
 
-/** Pi Durable extension registering the `SubmissionSettled` -> `AgentSettled` bridge task. */
-export const piAgentBridgeExtension: Extension = defineExtension({
-	name: "petrus.host.pi-agent-bridge",
-	tasks: [piAgentBridgeTask],
-});
+function createBridgeTaskDefinition(resolveHarness: () => Harness): BridgeTask {
+	return defineTask<BridgeInput, BridgeState, null>({
+		name: "petrus.host.pi-agent-bridge",
+		version: 1,
+		initial: () => ({ phase: "wait" }),
+		phases: {
+			wait: async (running, runtime, context) => {
+				const signal = await runtime.readSignal(SubmissionSettled, running.input.submissionKey, context);
+				if (signal === undefined) {
+					await runtime.commit(
+						() => ({
+							status: "sleeping",
+							signals: [SubmissionSettled.key(running.input.submissionKey)],
+							checkpoint: { phase: "wait" },
+						}),
+						context,
+					);
+					return;
+				}
+				await runtime.commit(async (tx) => {
+					if (signal.kind === "value") {
+						await bridgeSettledSubmission(tx, resolveHarness(), running.input, signal.value);
+					}
+					return { status: "terminal", outcome: { status: "completed", result: null } };
+				}, context);
+			},
+		},
+		abort: (_running, runtime, context) =>
+			runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
+	});
+}
 
 /** Computes the instance-scoped submission request id / notification key for one operation. */
 export function piSubmissionRequestId(instanceId: ConversationId, opId: string): string {
@@ -138,38 +138,51 @@ export function piSubmissionRequestId(instanceId: ConversationId, opId: string):
 
 /**
  * Creates a built-in `AgentPort` for Pi Coding Agent conversations.
- * Dispatches work via `Conversation.submit({ type: "input", requestId, notify: { taskId, key } })`
+ * Dispatches work via `Conversation.admit(tx, { type: "input", requestId, notify: { taskId, key } })`
  * with instance-scoped request ids and settles the waiting `agent` transition when `SubmissionSettled` arrives.
  */
 export function createPiAgentPort(options: PiAgentPortOptions = {}): PiAgentPort {
 	let attached: Harness | undefined;
 	const resolveHarness = (): Harness => {
-		const candidate = typeof options.harness === "function" ? options.harness() : (options.harness ?? attached);
+		const candidate = attached ?? (typeof options.harness === "function" ? options.harness() : options.harness);
 		if (candidate === undefined) {
 			throw new Error("piAgentPort is not attached to a Harness");
 		}
 		return candidate;
 	};
+	const bridge = createBridgeTaskDefinition(resolveHarness);
 	return {
-		extension: piAgentBridgeExtension,
+		extension: defineExtension({ name: bridge.definition.name, tasks: [bridge] }),
 		attach: (harness) => {
 			attached = harness;
 		},
 		findByOperationId: async (instanceId, opId, signal) => {
 			const ctx = withAbortSignal(signal, BACKGROUND_CONTEXT);
 			const binding = await readBinding(resolveHarness(), instanceId, opId, ctx);
-			return binding?.submitted === true
+			return binding?.submissionId != null
 				? { conversationId: externalConversationId(String(binding.agentConversationId)) }
 				: undefined;
 		},
-		spawn: (request, signal) => dispatchToPi(resolveHarness(), options, request, undefined, signal),
+		withdrawQueued: (instanceId, opId) => withdrawQueued(resolveHarness(), instanceId, opId),
+		spawn: (request, signal) => dispatchToPi(resolveHarness(), bridge, options, request, undefined, signal),
 		send: (request: AgentSendRequest, signal) =>
-			dispatchToPi(resolveHarness(), options, request, asConversationId(request.conversationId), signal),
+			dispatchToPi(resolveHarness(), bridge, options, request, asConversationId(request.conversationId), signal),
 	};
+}
+
+async function withdrawQueued(harness: Harness, instanceId: ConversationId, opId: OperationId): Promise<void> {
+	const binding = await readBinding(harness, instanceId, opId, BACKGROUND_CONTEXT);
+	if (binding === undefined) return;
+	if (binding.submissionId === null) {
+		await harness.abortTask(binding.bridgeTaskId, BACKGROUND_CONTEXT);
+		return;
+	}
+	await harness.abortSubmission(binding.submissionId, BACKGROUND_CONTEXT, binding.agentConversationId);
 }
 
 async function dispatchToPi(
 	harness: Harness,
+	bridge: BridgeTask,
 	options: PiAgentPortOptions,
 	request: AgentDispatchRequest,
 	existingConversationId: ConversationId | undefined,
@@ -177,39 +190,27 @@ async function dispatchToPi(
 ): Promise<AgentDispatchHandle> {
 	const ctx = withAbortSignal(signal, BACKGROUND_CONTEXT);
 	const submissionKey = piSubmissionRequestId(request.instanceId, request.operationId);
-	const binding = await ensurePiBinding(harness, options, request, submissionKey, existingConversationId, ctx);
+	const binding = await ensurePiBinding(harness, bridge, options, request, submissionKey, existingConversationId, ctx);
 	const conversation = await harness.conversation(binding.agentConversationId, ctx);
 	if (conversation === undefined) {
 		throw new Error(`Pi agent conversation ${String(binding.agentConversationId)} not found`);
 	}
 	await configureProfileIfNeeded(conversation, options, request.profile, existingConversationId === undefined, ctx);
-	await conversation.submit(
-		{
+	const key = bindingKey(request.instanceId, request.operationId);
+	await harness.commit(async (tx) => {
+		const draft = await tx.doc(PiAgentBindingsDoc, ROOT_CONVERSATION_ID);
+		const current = draft.bindings[key];
+		if (current?.submissionId !== null) return;
+		if (signal.aborted) throw new Error("Pi dispatch cancelled before admission");
+		const submissionId = await conversation.admit(tx, {
 			type: "input",
 			content: request.prompt,
 			requestId: submissionKey,
 			notify: { taskId: binding.bridgeTaskId, key: submissionKey },
-		},
-		ctx,
-	);
-	await markBindingSubmitted(harness, request.instanceId, request.operationId, ctx);
-	return { conversationId: externalConversationId(String(binding.agentConversationId)) };
-}
-
-async function markBindingSubmitted(
-	harness: Harness,
-	instanceId: ConversationId,
-	opId: string,
-	ctx: Context,
-): Promise<void> {
-	const key = bindingKey(instanceId, opId);
-	await harness.commit(async (tx) => {
-		const draft = await tx.doc(PiAgentBindingsDoc, ROOT_CONVERSATION_ID);
-		const current = Object.hasOwn(draft.bindings, key) ? draft.bindings[key] : undefined;
-		if (current !== undefined && !current.submitted) {
-			draft.bindings[key] = { ...current, submitted: true };
-		}
+		});
+		draft.bindings[key] = { ...current, submissionId };
 	}, ctx);
+	return { conversationId: externalConversationId(String(binding.agentConversationId)) };
 }
 
 async function configureProfileIfNeeded(
@@ -235,6 +236,7 @@ function resolveProfileChange(options: PiAgentPortOptions, profile: string | und
 
 async function ensurePiBinding(
 	harness: Harness,
+	bridge: BridgeTask,
 	options: PiAgentPortOptions,
 	request: AgentDispatchRequest,
 	submissionKey: string,
@@ -249,12 +251,12 @@ async function ensurePiBinding(
 			return {
 				agentConversationId: existing.agentConversationId,
 				bridgeTaskId: existing.bridgeTaskId,
-				submitted: existing.submitted,
+				submissionId: existing.submissionId,
 			};
 		}
 		const agentConversationId = await resolveOrCreateConversation(tx, existingConversationId);
-		const bridgeTaskId = await createBridgeTask(tx, options, request, submissionKey, agentConversationId);
-		const created: PiAgentBinding = { agentConversationId, bridgeTaskId, submitted: false };
+		const bridgeTaskId = await createBridgeTask(tx, bridge, options, request, submissionKey, agentConversationId);
+		const created: PiAgentBinding = { agentConversationId, bridgeTaskId, submissionId: null };
 		draft.bindings[key] = created;
 		return created;
 	}, ctx);
@@ -273,6 +275,7 @@ async function resolveOrCreateConversation(
 
 function createBridgeTask(
 	tx: Tx,
+	bridge: BridgeTask,
 	options: PiAgentPortOptions,
 	request: AgentDispatchRequest,
 	submissionKey: string,
@@ -287,7 +290,7 @@ function createBridgeTask(
 		...(options.defaultVariant !== undefined ? { defaultVariant: options.defaultVariant } : {}),
 		...(options.errorVariant !== undefined ? { errorVariant: options.errorVariant } : {}),
 	};
-	return tx.createTask(piAgentBridgeTask, input, {
+	return tx.createTask(bridge, input, {
 		ownership: { kind: "conversation" },
 		conversationId: ROOT_CONVERSATION_ID,
 		background: true,
@@ -316,31 +319,14 @@ type SettledValue = {
 	readonly reason?: string;
 };
 
-async function bridgeSettledSubmission(tx: Tx, input: BridgeInput, settled: SettledValue): Promise<void> {
-	const draft = await tx.doc(PendingOpsDoc, input.instanceId);
-	const op = activeUnsettledOp(draft.ops, input.operationId);
-	if (op === undefined) {
-		return;
-	}
+async function bridgeSettledSubmission(
+	tx: Tx,
+	harness: Harness,
+	input: BridgeInput,
+	settled: SettledValue,
+): Promise<void> {
 	const payload = await deriveOutcomePayload(tx, input, settled);
-	if (payload === undefined) {
-		return;
-	}
-	const result = await tx.signal(op.taskId, AgentSettled, input.operationId, payload);
-	if (result === "delivered") {
-		op.delivered = true;
-	}
-}
-
-function activeUnsettledOp<T extends { readonly delivered?: boolean; readonly dispatchFailed?: boolean }>(
-	ops: Readonly<Record<string, T>>,
-	opId: string,
-): T | undefined {
-	if (!Object.hasOwn(ops, opId)) {
-		return undefined;
-	}
-	const op = ops[opId];
-	return op !== undefined && op.delivered !== true && op.dispatchFailed !== true ? op : undefined;
+	if (payload !== undefined) await signalAgentInTx(tx, harness, input.instanceId, input.operationId, payload);
 }
 
 async function deriveOutcomePayload(

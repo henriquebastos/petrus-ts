@@ -5,7 +5,7 @@ import { withAbortSignal } from "@earendil-works/chord/context";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { obj, str } from "@earendil-works/pi-schema";
 import { readNet } from "@petrus/net-text";
-import { definitionOrder, placeId } from "@petrus/petri-net";
+import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
 import { createRuntime } from "@petrus/runtime";
 import { describe, expect, test } from "vitest";
 import type { TestScope } from "../../../test/test-scope.ts";
@@ -41,10 +41,18 @@ class GatedCursorStorage extends MemoryStorage {
 	blockCursorRead = false;
 	blockedKind = "petrus.host.sensor-cursors";
 	failNextFindKind: string | undefined;
+	failNextFindError: (() => Error) | undefined;
 	failNextCommit = false;
 	sawCursorAbort = false;
 	onBlockedRead: () => void = () => undefined;
 	onCommitComplete: (() => void) | undefined;
+
+	private rejectConfiguredFind(): Promise<never> {
+		this.failNextFindKind = undefined;
+		const makeError = this.failNextFindError;
+		this.failNextFindError = undefined;
+		return Promise.reject(makeError ? makeError() : new Error("rollback net read failed"));
+	}
 
 	override close(): Promise<void> {
 		return Promise.resolve();
@@ -67,8 +75,7 @@ class GatedCursorStorage extends MemoryStorage {
 		callCtx: Parameters<MemoryStorage["findDocument"]>[2],
 	): ReturnType<MemoryStorage["findDocument"]> {
 		if (this.failNextFindKind !== undefined && address.kind === this.failNextFindKind) {
-			this.failNextFindKind = undefined;
-			return Promise.reject(new Error("rollback net read failed"));
+			return this.rejectConfiguredFind();
 		}
 		if (this.blockCursorRead && address.kind === this.blockedKind) {
 			return new Promise((_resolve, reject) => {
@@ -103,6 +110,28 @@ function expectAggregateIncludes(err: unknown, message: string): void {
 	expect(err).toBeInstanceOf(AggregateError);
 	const items = err instanceof AggregateError ? err.errors : [];
 	expect(items.some((item) => item instanceof Error && item.message === message)).toBe(true);
+}
+
+function createInitFailClock(
+	base: ReturnType<typeof createTestClock>,
+	makeError: () => Error,
+): {
+	readonly now: () => number;
+	armNext: () => void;
+} {
+	let armed = false;
+	return {
+		armNext: () => {
+			armed = true;
+		},
+		now: () => {
+			if (armed) {
+				armed = false;
+				throw makeError();
+			}
+			return base.now();
+		},
+	};
 }
 
 async function waitForActiveWait(label: string, timeoutMs = 5_000): Promise<void> {
@@ -220,7 +249,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 			createIngressRegistry([
 				defineIngress({
 					kind: "test.abort-sensor",
-					configSchema: obj({ place: str() }),
+					configSchema: obj({ source: str() }),
 					start: (_cfg, _emit, env) => {
 						const id = env.sensorId ?? "unknown";
 						sensorStarts.push(id);
@@ -251,8 +280,8 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 			pnetSource: pureOrderPnet,
 			bindings: {},
 			ingress: [
-				{ id: "s1", kind: "test.abort-sensor", place: "ready", config: {} },
-				{ id: "s2", kind: "test.abort-sensor", place: "ready", config: {} },
+				{ id: "s1", kind: "test.abort-sensor", source: "arrive", config: {} },
+				{ id: "s2", kind: "test.abort-sensor", source: "arrive", config: {} },
 			],
 		});
 		await seed.start({ workflowId: "wf-sensors" });
@@ -316,7 +345,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 		const cmdSensorRegistry = createIngressRegistry([
 			defineIngress({
 				kind: "test.cmd-start",
-				configSchema: obj({ place: str() }),
+				configSchema: obj({ source: str() }),
 				start: async (_cfg, _emit, env) => {
 					await env.runCommand?.("git", ["status"], { cwd: dir });
 					return { stop: () => Promise.resolve() };
@@ -340,7 +369,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 			workflowId: "wf-cmd",
 			pnetSource: pureOrderPnet,
 			bindings: {},
-			ingress: [{ id: "cmd-s1", kind: "test.cmd-start", place: "ready", config: {} }],
+			ingress: [{ id: "cmd-s1", kind: "test.cmd-start", source: "arrive", config: {} }],
 		});
 		await cmdSeed.start({ workflowId: "wf-cmd" });
 		await waitQuiescent(cmdSeed, ctx);
@@ -388,7 +417,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 			workflowId: "wf-cmd-start",
 			pnetSource: pureOrderPnet,
 			bindings: {},
-			ingress: [{ id: "cmd-s2", kind: "test.cmd-start", place: "ready", config: {} }],
+			ingress: [{ id: "cmd-s2", kind: "test.cmd-start", source: "arrive", config: {} }],
 		});
 		const startingCmd = startAbortHost.start({ workflowId: "wf-cmd-start" }).then(
 			() => undefined,
@@ -407,7 +436,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 		const multiRegistry = createIngressRegistry([
 			defineIngress({
 				kind: "test.cursor-bg",
-				configSchema: obj({ place: str() }),
+				configSchema: obj({ source: str() }),
 				start: (_cfg, _emit, env) => {
 					const pending = Promise.resolve(env.readCursor?.("k")).catch(() => undefined);
 					return {
@@ -419,7 +448,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 			}),
 			defineIngress({
 				kind: "test.cmd-second",
-				configSchema: obj({ place: str() }),
+				configSchema: obj({ source: str() }),
 				start: async (_cfg, _emit, env) => {
 					await env.runCommand?.("git", ["status"], { cwd: dir });
 					return { stop: () => Promise.resolve() };
@@ -444,8 +473,8 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 			pnetSource: pureOrderPnet,
 			bindings: {},
 			ingress: [
-				{ id: "m1", kind: "test.cursor-bg", place: "ready", config: {} },
-				{ id: "m2", kind: "test.cmd-second", place: "ready", config: {} },
+				{ id: "m1", kind: "test.cursor-bg", source: "arrive", config: {} },
+				{ id: "m2", kind: "test.cmd-second", source: "arrive", config: {} },
 			],
 		});
 		await multiSeed.start({ workflowId: "wf-multi" });
@@ -500,13 +529,13 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 			workflowId: "wf-inst-1",
 			pnetSource: pureOrderPnet,
 			bindings: {},
-			ingress: [{ id: "c1", kind: "test.cursor-bg", place: "ready", config: {} }],
+			ingress: [{ id: "c1", kind: "test.cursor-bg", source: "arrive", config: {} }],
 		});
 		await crossSeed.deploy({
 			workflowId: "wf-inst-2",
 			pnetSource: pureOrderPnet,
 			bindings: {},
-			ingress: [{ id: "c2", kind: "test.cmd-second", place: "ready", config: {} }],
+			ingress: [{ id: "c2", kind: "test.cmd-second", source: "arrive", config: {} }],
 		});
 		await crossSeed.start({ workflowId: "wf-inst-1" });
 		await crossSeed.start({ workflowId: "wf-inst-2" });
@@ -545,7 +574,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 		const flushRegistry = createIngressRegistry([
 			defineIngress({
 				kind: "test.flush-on-stop",
-				configSchema: obj({ place: str() }),
+				configSchema: obj({ source: str() }),
 				start: async (_cfg, _emit, env) => {
 					persistedPosition = await env.readCursor?.("position");
 					return {
@@ -571,7 +600,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 			workflowId: "wf-flush",
 			pnetSource: pureOrderPnet,
 			bindings: {},
-			ingress: [{ id: "f1", kind: "test.flush-on-stop", place: "ready", config: {} }],
+			ingress: [{ id: "f1", kind: "test.flush-on-stop", source: "arrive", config: {} }],
 		});
 		await flushHost1.start({ workflowId: "wf-flush" });
 		await waitQuiescent(flushHost1, ctx);
@@ -620,7 +649,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 			workflowId: "wf-git-cursor",
 			pnetSource: pureOrderPnet,
 			bindings: {},
-			ingress: [{ id: "gc1", kind: "git.local", place: "ready", config: { repoPath: dir, pollIntervalMs: 500 } }],
+			ingress: [{ id: "gc1", kind: "git.local", source: "arrive", config: { repoPath: dir, pollIntervalMs: 500 } }],
 		});
 		await gitCursorHost.start({ workflowId: "wf-git-cursor" });
 		gitCursorStorage.blockCursorRead = true;
@@ -682,11 +711,21 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 		const conflictRegistry = createIngressRegistry([
 			defineIngress({
 				kind: "test.eager-conflict",
-				configSchema: obj({ place: str() }),
+				configSchema: obj({ source: str() }),
 				start: (_cfg, emit) => {
-					void emit({ requestId: "req-conflict", tokens: { [placeId("ready")]: ["a"] } }).catch((err: unknown) => {
-						eagerEmitError = err instanceof Error ? err.message : String(err);
-					});
+					void emit({
+						requestId: "req-conflict",
+						events: [{ transition: transitionId("arrive"), result: { variant: "ok", value: "a" } }],
+					})
+						.then(() =>
+							emit({
+								requestId: "req-conflict",
+								events: [{ transition: transitionId("arrive"), result: { variant: "ok", value: "b" } }],
+							}),
+						)
+						.catch((err: unknown) => {
+							eagerEmitError = err instanceof Error ? err.message : String(err);
+						});
 					return { stop: () => Promise.resolve() };
 				},
 			}),
@@ -706,7 +745,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 			workflowId: "wf-conflict",
 			pnetSource: pureOrderPnet,
 			bindings: {},
-			ingress: [{ id: "e1", kind: "test.eager-conflict", place: "ready", config: {} }],
+			ingress: [{ id: "e1", kind: "test.eager-conflict", source: "arrive", config: {} }],
 		});
 		const startedConflict = await conflictHost.start({
 			workflowId: "wf-conflict",
@@ -714,7 +753,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 			initialTokens: { [placeId("ready")]: ["a", "a"] },
 		});
 		await waitQuiescent(conflictHost, ctx);
-		expect(eagerEmitError).toContain("already added other tokens");
+		expect(eagerEmitError).toContain("conflicting delivery payload or order");
 		await conflictHost.close(ctx);
 
 		const afterConflict = await openTestHost(
@@ -837,23 +876,24 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 
 		// Rejected sensor stop() during failed start() rollback (broken policy) still removes the uncommitted catalog record.
 		const failingStopConflictStorage = new GatedCursorStorage();
+		const badStopClock = createInitFailClock(clock, () => new Error("init-failed"));
 		const failingStopConflictRegistry = createIngressRegistry([
 			defineIngress({
 				kind: "test.conflict-bad-stop",
-				configSchema: obj({ place: str() }),
-				start: () => ({ stop: () => Promise.reject(new Error("stop-rejected-on-rollback")) }),
+				configSchema: obj({ source: str() }),
+				start: () => {
+					badStopClock.armNext();
+					return { stop: () => Promise.reject(new Error("stop-rejected-on-rollback")) };
+				},
 			}),
 		]);
 		const badStopHost = await openTestHost(
 			{
 				storage: failingStopConflictStorage,
-				clock,
+				clock: badStopClock,
 				setTimer: clock.setTimer,
 				nonce: createNonceSource("bad-stop-1"),
 				ingressRegistry: failingStopConflictRegistry,
-				policy: () => {
-					throw new Error("policy-failed");
-				},
 			},
 			ctx,
 			scope,
@@ -862,7 +902,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 			workflowId: "wf-bad-stop",
 			pnetSource: pureOrderPnet,
 			bindings: {},
-			ingress: [{ id: "bs1", kind: "test.conflict-bad-stop", place: "ready", config: {} }],
+			ingress: [{ id: "bs1", kind: "test.conflict-bad-stop", source: "arrive", config: {} }],
 		});
 		const badStopErr: unknown = await badStopHost
 			.start({
@@ -898,30 +938,31 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 		scope.onBeforeClose(() => {
 			releaseStopGate();
 		});
+		const raceClock = createInitFailClock(clock, () => new Error("init-failed"));
 		const raceRegistry = createIngressRegistry([
 			defineIngress({
 				kind: "test.conflict-slow-stop",
-				configSchema: obj({ place: str() }),
-				start: () => ({
-					stop: async () => {
-						notifyStopEntered();
-						await new Promise<void>((resolve) => {
-							releaseStopGate = resolve;
-						});
-					},
-				}),
+				configSchema: obj({ source: str() }),
+				start: () => {
+					raceClock.armNext();
+					return {
+						stop: async () => {
+							notifyStopEntered();
+							await new Promise<void>((resolve) => {
+								releaseStopGate = resolve;
+							});
+						},
+					};
+				},
 			}),
 		]);
 		const raceHost = await openTestHost(
 			{
 				storage: raceStorage,
-				clock,
+				clock: raceClock,
 				setTimer: clock.setTimer,
 				nonce: createNonceSource("race-1"),
 				ingressRegistry: raceRegistry,
-				policy: () => {
-					throw new Error("policy-failed");
-				},
 			},
 			ctx,
 			scope,
@@ -930,7 +971,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 			workflowId: "wf-race",
 			pnetSource: pureOrderPnet,
 			bindings: {},
-			ingress: [{ id: "r1", kind: "test.conflict-slow-stop", place: "ready", config: {} }],
+			ingress: [{ id: "r1", kind: "test.conflict-slow-stop", source: "arrive", config: {} }],
 		});
 		const racingStart = raceHost
 			.start({
@@ -958,58 +999,73 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 		expect(await afterRace.listInstances({}, ctx)).toStrictEqual([]);
 		await afterRace.close(ctx);
 
-		// Stopping git.local while writeCursor is pending suppresses subsequent emitCommitToken emission.
-		let resolveWriteBeforeEmit = (): void => undefined;
-		let notifyWriteBeforeEmit = (): void => undefined;
-		const writeBeforeEmitStarted = new Promise<void>((resolve) => {
-			notifyWriteBeforeEmit = resolve;
+		// Stopping git.local while a legacy pending cursor is being replayed suppresses any second emission for the newer HEAD.
+		let resolvePendingReplay = (): void => undefined;
+		let notifyPendingReplay = (): void => undefined;
+		const pendingReplayStarted = new Promise<void>((resolve) => {
+			notifyPendingReplay = resolve;
 		});
-		let writesEmittedAfterStop = 0;
+		let emitsDuringStop = 0;
 		const writeStopHandle = gitLocalIngress.start(
 			{ repoPath: dir, pollIntervalMs: 500, emitInitial: true },
 			() => {
-				writesEmittedAfterStop += 1;
-				return Promise.reject(new Error("unexpected post-stop emit"));
+				emitsDuringStop += 1;
+				notifyPendingReplay();
+				return new Promise((resolve) => {
+					resolvePendingReplay = () => {
+						resolve({ kind: "applied", at: 0, firingIds: [] });
+					};
+				});
 			},
 			{
 				clock,
 				setTimer: clock.setTimer,
 				bootId: "git-write-stop",
-				runCommand: () => Promise.resolve({ exitCode: 0, stdout: "abcd1234\n", stderr: "" }),
-				readCursor: () => Promise.resolve(undefined),
-				writeCursor: () => {
-					notifyWriteBeforeEmit();
-					return new Promise<void>((resolve) => {
-						resolveWriteBeforeEmit = resolve;
-					});
-				},
+				runCommand: () => Promise.resolve({ exitCode: 0, stdout: "sha-2\n", stderr: "" }),
+				readCursor: () => Promise.resolve({ lastSha: "", seq: 0, pending: { seq: 1, sha: "sha-1", base: "" } }),
 				onError: () => undefined,
 			},
 		);
-		await writeBeforeEmitStarted;
+		await pendingReplayStarted;
 		const stoppingWrite = Promise.resolve(writeStopHandle).then((handle) => handle.stop());
-		resolveWriteBeforeEmit();
+		resolvePendingReplay();
 		await stoppingWrite;
-		expect(writesEmittedAfterStop).toBe(0);
+		expect(emitsDuringStop).toBe(1);
 
 		// Policy aborting caller signal + throwing an independent AbortError rolls back catalog so restart never runs it.
 		const policyAbortStorage = new GatedCursorStorage();
 		const policyAbort = new AbortController();
+		const policyAbortClock = createInitFailClock(clock, () => {
+			policyAbort.abort(new Error("caller-aborted"));
+			return new DOMException("policy-abort", "AbortError");
+		});
+		const policyAbortRegistry = createIngressRegistry([
+			defineIngress({
+				kind: "test.arm-abort",
+				configSchema: obj({ source: str() }),
+				start: () => {
+					policyAbortClock.armNext();
+					return { stop: () => Promise.resolve() };
+				},
+			}),
+		]);
 		const policyAbortHost = await openTestHost(
 			{
 				storage: policyAbortStorage,
-				clock,
+				clock: policyAbortClock,
 				setTimer: clock.setTimer,
 				nonce: createNonceSource("policy-abort-1"),
-				policy: () => {
-					policyAbort.abort(new Error("caller-aborted"));
-					throw new DOMException("policy-abort", "AbortError");
-				},
+				ingressRegistry: policyAbortRegistry,
 			},
 			ctx,
 			scope,
 		);
-		await policyAbortHost.deploy({ workflowId: "wf-pa", pnetSource: pureOrderPnet, bindings: {} });
+		await policyAbortHost.deploy({
+			workflowId: "wf-pa",
+			pnetSource: pureOrderPnet,
+			bindings: {},
+			ingress: [{ id: "pa1", kind: "test.arm-abort", source: "arrive", config: {} }],
+		});
 		await expect(
 			policyAbortHost.start(
 				{ workflowId: "wf-pa", requestId: "req-pa", initialTokens: { [placeId("ready")]: ["a", "a"] } },
@@ -1029,24 +1085,27 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 		const maskStorage = new GatedCursorStorage();
 		const maskHolder: { current?: Awaited<ReturnType<typeof openPetrusHost>> } = {};
 		let concurrentClose: Promise<void> | undefined;
+		const maskClock = createInitFailClock(clock, () => {
+			concurrentClose = maskHolder.current?.close(ctx);
+			return new Error("policy rejected a previously aborted request");
+		});
 		const maskRegistry = createIngressRegistry([
 			defineIngress({
 				kind: "test.mask-sensor",
-				configSchema: obj({ place: str() }),
-				start: () => ({ stop: () => Promise.resolve() }),
+				configSchema: obj({ source: str() }),
+				start: () => {
+					maskClock.armNext();
+					return { stop: () => Promise.resolve() };
+				},
 			}),
 		]);
 		const maskHost = await openTestHost(
 			{
 				storage: maskStorage,
-				clock,
+				clock: maskClock,
 				setTimer: clock.setTimer,
 				nonce: createNonceSource("mask-1"),
 				ingressRegistry: maskRegistry,
-				policy: () => {
-					concurrentClose = maskHolder.current?.close(ctx);
-					throw new Error("policy rejected a previously aborted request");
-				},
 			},
 			ctx,
 			scope,
@@ -1056,7 +1115,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 			workflowId: "wf-mask",
 			pnetSource: pureOrderPnet,
 			bindings: {},
-			ingress: [{ id: "m1", kind: "test.mask-sensor", place: "ready", config: {} }],
+			ingress: [{ id: "m1", kind: "test.mask-sensor", source: "arrive", config: {} }],
 		});
 		await expect(
 			maskHost.start({
@@ -1139,7 +1198,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 		const registry = createIngressRegistry([
 			defineIngress({
 				kind: "test.failing-stop",
-				configSchema: obj({ place: str() }),
+				configSchema: obj({ source: str() }),
 				start: (_cfg, _emit, env) =>
 					Promise.resolve({
 						stop: () => {
@@ -1176,8 +1235,8 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 				pnetSource: pureOrderPnet,
 				bindings: {},
 				ingress: [
-					{ id: "s1", kind: "test.failing-stop", place: "ready", config: {} },
-					{ id: "s2", kind: "test.failing-stop", place: "ready", config: {} },
+					{ id: "s1", kind: "test.failing-stop", source: "arrive", config: {} },
+					{ id: "s2", kind: "test.failing-stop", source: "arrive", config: {} },
 				],
 			});
 			await host.start({ workflowId: "wf-stop" });
@@ -1210,7 +1269,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 				ingressRegistry: createIngressRegistry([
 					defineIngress({
 						kind: "test.slow-start",
-						configSchema: obj({ place: str() }),
+						configSchema: obj({ source: str() }),
 						start: async () => {
 							await slowStartGate;
 							return {
@@ -1229,7 +1288,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 			workflowId: "wf-slow",
 			pnetSource: pureOrderPnet,
 			bindings: {},
-			ingress: [{ id: "slow", kind: "test.slow-start", place: "ready", config: {} }],
+			ingress: [{ id: "slow", kind: "test.slow-start", source: "arrive", config: {} }],
 		});
 		const starting = slowHost.start({ workflowId: "wf-slow" });
 		await new Promise((resolve) => {
@@ -1278,7 +1337,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 				{
 					id: "g1",
 					kind: "git.local",
-					place: "ready",
+					source: "arrive",
 					config: { repoPath: "/tmp/repo", repoId: "r", pollIntervalMs: 500 },
 				},
 			],
@@ -1304,7 +1363,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 			workflowId: "wf-git-default",
 			pnetSource: pureOrderPnet,
 			bindings: {},
-			ingress: [{ id: "g-default", kind: "git.local", place: "ready", config: { repoPath: process.cwd() } }],
+			ingress: [{ id: "g-default", kind: "git.local", source: "arrive", config: { repoPath: process.cwd() } }],
 		});
 		await defaultGitHost.start({ workflowId: "wf-git-default" });
 		await defaultGitHost.close(ctx);
@@ -1366,14 +1425,14 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 		const directRegistry = createIngressRegistry([
 			defineIngress({
 				kind: "test.hold-stop",
-				configSchema: obj({ place: str() }),
+				configSchema: obj({ source: str() }),
 				start: () => ({
 					stop: () => firstStopGate,
 				}),
 			}),
 			defineIngress({
 				kind: "test.reentrant-start",
-				configSchema: obj({ place: str() }),
+				configSchema: obj({ source: str() }),
 				start: () => {
 					stopAllDuringStart = managerHolder.current?.stopAll();
 					return {
@@ -1394,14 +1453,14 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 		managerHolder.current = manager;
 		await manager.startForInstance(
 			asConversationId(1),
-			[{ id: "s-hold", kind: "test.hold-stop", place: "ready", config: {} }],
+			[{ id: "s-hold", kind: "test.hold-stop", source: "arrive", config: {} }],
 			directInstance,
 		);
 		const start2Err: unknown = await manager
 			.startForInstance(
 				asConversationId(2),
-				[{ id: "s-reentrant", kind: "test.reentrant-start", place: "ready", config: {} }],
-				directInstance,
+				[{ id: "s-reentrant", kind: "test.reentrant-start", source: "arrive", config: {} }],
+				directRuntime.instance(directHost.harness, asConversationId(2)),
 			)
 			.catch((err: unknown) => err);
 		expectAggregateIncludes(start2Err, "reentrant-rollback-boom");
@@ -1413,7 +1472,7 @@ describe("host teardown scope, abort rollback, retention validation, and memoize
 		await expect(
 			manager.startForInstance(
 				asConversationId(3),
-				[{ id: "s-after-stop", kind: "test.hold-stop", place: "ready", config: {} }],
+				[{ id: "s-after-stop", kind: "test.hold-stop", source: "arrive", config: {} }],
 				directInstance,
 			),
 		).rejects.toThrow("ingress manager stopped");
@@ -1543,25 +1602,27 @@ args = ["{{x}}"]
 		// 1a: Policy throwing an AbortError (even wrapped in AggregateError by failing sensor stop()) + failing next read still rolls back catalog.
 		const policyStorage = new GatedCursorStorage();
 		const policyAbort = new AbortController();
+		const policyClock = createInitFailClock(clock, () => {
+			policyAbort.abort(new Error("caller-abort"));
+			return new DOMException("policy-abort", "AbortError");
+		});
 		const policyFailStopRegistry = createIngressRegistry([
 			defineIngress({
 				kind: "test.policy-bad-stop",
-				configSchema: obj({ place: str() }),
-				start: () => ({ stop: () => Promise.reject(new Error("policy-stop-fail")) }),
+				configSchema: obj({ source: str() }),
+				start: () => {
+					policyClock.armNext();
+					return { stop: () => Promise.reject(new Error("policy-stop-fail")) };
+				},
 			}),
 		]);
 		const policyHost = await openTestHost(
 			{
 				storage: policyStorage,
-				clock,
+				clock: policyClock,
 				setTimer: clock.setTimer,
 				nonce: createNonceSource("edge-1a-1"),
 				ingressRegistry: policyFailStopRegistry,
-				policy: () => {
-					policyAbort.abort(new Error("caller-abort"));
-					policyStorage.failNextFindKind = "petrus.net-instance";
-					throw new DOMException("policy-abort", "AbortError");
-				},
 			},
 			ctx,
 			scope,
@@ -1570,7 +1631,7 @@ args = ["{{x}}"]
 			workflowId: "wf-1a",
 			pnetSource: pureOrderPnet,
 			bindings: {},
-			ingress: [{ id: "p1a", kind: "test.policy-bad-stop", place: "ready", config: {} }],
+			ingress: [{ id: "p1a", kind: "test.policy-bad-stop", source: "arrive", config: {} }],
 		});
 		const policyStartErr: unknown = await policyHost
 			.start(
@@ -1664,7 +1725,7 @@ args = ["{{x}}"]
 		const seedGateRegistry = createIngressRegistry([
 			defineIngress({
 				kind: "test.seed-gate",
-				configSchema: obj({ place: str() }),
+				configSchema: obj({ source: str() }),
 				start: async (_cfg, emit) => {
 					if (holdSeedGate) {
 						seedGateHits += 1;
@@ -1677,9 +1738,10 @@ args = ["{{x}}"]
 						return { stop: () => Promise.resolve() };
 					}
 					// Simulate an eager sensor whose stop() awaits its buffered initial emit (like fs.watch emitInitial: true).
-					const pendingEmit = emit({ requestId: "eager-seed-init", tokens: { [placeId("ready")]: ["a"] } }).catch(
-						() => undefined,
-					);
+					const pendingEmit = emit({
+						requestId: "eager-seed-init",
+						events: [{ transition: transitionId("arrive"), result: { variant: "ok", value: "a" } }],
+					}).catch(() => undefined);
 					return {
 						stop: async () => {
 							await pendingEmit;
@@ -1689,7 +1751,7 @@ args = ["{{x}}"]
 			}),
 			defineIngress({
 				kind: "test.shared-wh",
-				configSchema: obj({ place: str() }),
+				configSchema: obj({ source: str() }),
 				start: (_cfg, _emit, env) => {
 					const unregister = env.registerWebhook?.("/busy", () => Promise.resolve({ status: 200, body: {} }));
 					return {
@@ -1717,8 +1779,8 @@ args = ["{{x}}"]
 			pnetSource: pureOrderPnet,
 			bindings: {},
 			ingress: [
-				{ id: "sg", kind: "test.seed-gate", place: "ready", config: {} },
-				{ id: "wh-busy", kind: "test.shared-wh", place: "ready", config: {} },
+				{ id: "sg", kind: "test.seed-gate", source: "arrive", config: {} },
+				{ id: "wh-busy", kind: "test.shared-wh", source: "arrive", config: {} },
 			],
 		});
 		const seedAbort = new AbortController();
@@ -1783,7 +1845,7 @@ args = ["{{x}}"]
 			pnetSource: pureOrderPnet,
 			bindings: {},
 			ingress: [
-				{ id: "g-missing", kind: "git.local", place: "ready", config: { repoPath: join(dir, "missing-cwd") } },
+				{ id: "g-missing", kind: "git.local", source: "arrive", config: { repoPath: join(dir, "missing-cwd") } },
 			],
 		});
 		await missingDirHost.start({ workflowId: "wf-1c" });
@@ -1837,7 +1899,7 @@ args = ["{{x}}"]
 			gitLocalIngress,
 			defineIngress({
 				kind: "test.hold-1e",
-				configSchema: obj({ place: str() }),
+				configSchema: obj({ source: str() }),
 				start: async () => {
 					notifySlow1e();
 					await new Promise<void>((resolve) => {
@@ -1876,8 +1938,8 @@ args = ["{{x}}"]
 			pnetSource: pureOrderPnet,
 			bindings: {},
 			ingress: [
-				{ id: "g-1e", kind: "git.local", place: "ready", config: { repoPath: dir } },
-				{ id: "h-1e", kind: "test.hold-1e", place: "ready", config: {} },
+				{ id: "g-1e", kind: "git.local", source: "arrive", config: { repoPath: dir } },
+				{ id: "h-1e", kind: "test.hold-1e", source: "arrive", config: {} },
 			],
 		});
 		const pendingStart1e = hostCloseGit.start({ workflowId: "wf-1e" }).catch((err: unknown) => err);

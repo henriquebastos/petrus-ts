@@ -25,13 +25,21 @@ export function colour(name: string, schema: Schema): ColourSet {
 const revision = colour("Revision {seq, sha}", Revision);
 const memory = colour("Memory {reviewedSeq, findings}", Memory);
 const work = colour("Work {c, m}", Work);
-export const commits = { id: placeId("Commits"), colourSet: revision };
+const commits = { id: placeId("Commits"), colourSet: revision };
 export const current = { id: placeId("Current"), colourSet: revision };
 export const memories = { id: placeId("Memory"), colourSet: memory };
 const workItems = { id: placeId("Work"), colourSet: work };
 export const reports = {
 	id: placeId("Reports"),
 	colourSet: colour("Report {seq, sha, findings}", obj({ ...revisionFields, findings: Findings }, { open: true })),
+};
+
+export const arrive: HandlerTransition<never> = {
+	id: transitionId("Arrive"),
+	variables: {},
+	inputs: [],
+	guard: () => true,
+	variants: { ok: { value: revision, outputs: [{ place: commits, expression: (_binding, value) => [value] }] } },
 };
 
 const adopt: Transition<"c" | "n"> = {
@@ -82,7 +90,7 @@ export const review: HandlerTransition<"w"> = {
 /** Definition order gives Adopt priority over Select when they compete for Current. */
 export const net: Net = {
 	places: [commits, current, memories, workItems, reports],
-	transitions: [adopt, select],
+	transitions: [arrive, adopt, select, review],
 };
 
 export const initial: Marking = {

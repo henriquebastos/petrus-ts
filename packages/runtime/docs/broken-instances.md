@@ -1,56 +1,108 @@
-# 1 Faults and operator resolution
+# Faults and operator resolution
 
-An enqueue that fails validation commits nothing. A coordinator whose settlement throws follows Durable's fault
-semantics. Its worker's terminal result remains stored, and its binding remains held. Petrus adds no retry loop.
+Use `instance.inspect(context)` to read the net snapshot and scheduler status together. Check
+`state.activeFirings` even if the scheduler is idle. A scheduling fault can leave work waiting with no active
+firings. A worker or coordinator fault can leave one firing active while other firings finish normally.
 
-## 1a Fault boundaries
+A task or document commit for the inspected conversation forces another read. A commit for another
+conversation does not. The observer detaches even if inspection fails.
 
-`BrokenNetInstance` identifies a stored marking that does not fit the net, a mismatched net or execution model,
-a missing start occurrence, or the 1,000-step transaction limit. Other errors can also fault native execution or
-coordination: an uncaught task error, malformed result, or throwing output arc.
+Tests: `test/consistent-read.test.ts`
+"inspection retries a mixed commit if its task or document belongs to the instance",
+"a task-only commit in the inspected conversation invalidates the read" and
+"inspection detaches the commit observer on success and on failure".
 
-A worker fault, orphan, or terminal outcome without a result produces no net output. An invalid declared result
-faults coordination rather than calling the worker again. Tests: `test/coordination.test.ts`
-"native %s results retain inputs without repeating execution",
-"stored malformed native result envelopes fault settlement and retain recoverable inputs".
-Test: `test/coordination.test.ts`
-"a worker fault aborts its live children and retains the binding until explicit resolution"
-checks that both children end aborted and the fault produces no output or automatic retry.
+## Distinguish rejection from a later fault
 
-The start budget is not a fault. It pauses new starts and permits existing operations to settle.
-Raise its ceiling explicitly through `raiseStartLimit`; see [spec.md](spec.md).
+An invalid source event rejects the delivery. In contrast, a downstream guard can throw while the runtime
+inspects the new marking after a valid source firing. The delivery still commits. `state.enabled` records
+`{ kind: "error", message }`, not an empty list. If selection also fails, repair selection rather than delivering
+those events again.
 
-## 1b Resolution
+Tests: `test/scheduling.test.ts` "rolls back an entire atomic source batch and host cursor when a later event fails",
+"validates runtime options: rejects source executions, missing handler executions, and records enabled errors".
 
-`resolve(operationId, result, context)` supplies a declared result after the coordinator and worker are terminal.
-It refuses live coordination even when the worker already ended. It also refuses a live worker, a missing launch
-receipt, or inconsistent ownership. Pre-launch cancellation has an initialized empty receipt and needs no worker.
+## Recover selection
 
-Resolution validates the result on every call, including duplicates. It admits the first valid result under the
-operation's reserved request id, fires output arcs, and allocates permitted downstream work in one transaction.
-Repeated or conflicting valid results return the first recorded ingress without new firings.
-Resolution preserves both tasks' original outcomes. A failed transaction changes neither the marking nor the budget.
+The scheduler task ID stays in `schedulerDoc` until normal retirement or explicit replacement. New arrivals
+can commit while the task is faulted. They do not restart a broken policy.
+Each selection request reads the referenced task before any table write. On reopen, the host checks active
+instances after loading the registry and before resuming work. A broken instance does not block startup.
+
+Test: `packages/host/test/inbox-consistency.test.ts`
+"reopen and admission read a missing scheduler before returning and keep it for fenced retry".
+
+| Status | Meaning | Action |
+| --- | --- | --- |
+| `idle` | No outstanding selection request | Check for active firings separately. |
+| `paused` | The selected step exceeded the start budget. | Inspect `budget` and raise the ceiling if appropriate. |
+| `scheduled` | The current task is live. | Let the Harness run it. |
+| `blocked` | Durable cannot run the registered task with the current definitions. | Restore the compatible extension and resume the Harness. |
+| `faulted` | The referenced task is missing, mismatched or ended unexpectedly, or it is `completing`. | Inspect `reason` and repair the cause before retrying. |
+
+For a failed selection, call `retryScheduling(expectedTaskId, context)` with the ID from the fault report.
+The transaction checks that the reference still matches. It refuses to replace a matching live scheduler,
+including a blocked or `completing` task. A missing, foreign or terminal task reference can be replaced.
+The new scheduler has a new generation and reads the current marking. The old task cannot make a stale reservation.
+
+The managed host reports scheduling faults in its inbox and blocks archival. A [budget pause](spec.md)
+is not a task fault. Use `raiseStartLimit` rather than `retryScheduling` to grant credit.
+
+Tests: `test/scheduling.test.ts`
+"surfaces a throwing policy as a recoverable scheduling fault, keeps concurrent arrivals, and resumes after fenced retry",
+"detects registry-blocked scheduling tasks after reopen and resumes once the extension loads",
+"rejects executing a scheduler task whose generation no longer matches schedulerDoc".
+`packages/host/test/delivery-and-revisions.test.ts`
+"surfaces scheduler faults in inbox, blocks archival, and requires expectedTaskId on retryScheduling".
+
+## Resolve a firing
+
+An uncaught worker error leaves no result. A malformed result or throwing output expression faults settlement.
+In both cases, the active firing retains its binding and consumed inputs. The runtime does not rerun the worker
+or publish partial outputs.
+
+1. Identify the active firing in the correct conversation. Check the task outcomes and any external effects.
+2. Repair the cause of the failure. Wait for the coordinator and, if launched, the worker to become `terminal`.
+3. Call `resolve(firingId, { variant, value }, context)` with a declared result. Reuse a valid stored result
+   if only the output expression failed.
+
+Resolution checks the coordinator, launch receipt and worker identity. An initialized empty receipt permits
+resolution without a worker after cancellation before launch. A missing receipt or inconsistent worker does not.
+
+Success returns a `CompletedFiring`. The transaction publishes only that result's outputs, removes the active
+firing and requests selection. It does not change either task's outcome. A second resolution rejects the stale ID,
+even with an identical result. After a lost acknowledgment, check the active set and the committed revision history.
 
 Tests: `test/coordination.test.ts`
-"allocation creates one coordinator, launch creates one owned execution, and resolve refuses live coordination",
-"pre-launch cancellation creates no worker and requires an explicit result to release its binding",
-"a declared result in a native $status outcome settles once".
-Tests: `test/coordination.test.ts`
-"resolution rejects missing, foreign, mismatched and live workers without changing held inputs",
-"equal operation ids in different conversations resolve only their own binding",
-"a %s launch receipt cannot release inputs through scheduling or operator resolution";
-`test/recovery.test.ts`
-"resolve refuses a live coordinator after its worker committed a terminal result before a crash".
+"refuses resolve while coordinator/worker are live and accepts valid resolve once both are terminal",
+"refuses resolution when the worker names another owner",
+"refuses resolution when the launch receipt is missing",
+"refuses resolution after the worker ends but before the coordinator settles",
+"faults coordinator when worker returns a malformed result envelope and leaves firing resolvable".
+`test/scheduling.test.ts`
+"holds resources through owned children, isolates settlement faults, and resolves stored receipts without rerunning work".
 
-## 1c Repair and compatibility
+## Preserve stored state
 
-Repair the net or storage before supplying a result. Keep the operation's start occurrence, coordinator record,
-launch receipt, and worker record when one exists. An external edit to the instance must clear `stamp` in the same
-transaction so the cached marking cannot hide the edit.
+`BrokenNetInstance` indicates inconsistent state, such as a mismatched graph, invalid marking or missing active firing.
+A missing scheduler **document** on an initialized instance is not a missing scheduler **task**. Task retry cannot
+rebuild the document. Do not reinitialize a managed instance to work around lost records. That risks reusing
+firing IDs or resetting the budget.
 
-Use fresh development instances for this execution model. The instance records `native-v1`, and coordinator task
-names include that identity. Old-model instances are rejected, not migrated or silently reinterpreted.
-Test: `test/coordination.test.ts` "old execution models cannot reopen as native instances".
+Preserve the net and scheduler documents, launch receipts and task records when repairing storage. If a repair
+changes the stored marking, clear `stamp` in the same transaction to invalidate the cached index.
+Use fresh storage for a different execution model.
 
-Resolution does not restart tasks, undo external effects, or reconstruct missing ownership records.
-An operation id is scoped to its conversation. A host must include instance identity in external idempotency keys.
+Historical revisions require dense token arrays and plain JSON objects. A missing budget is valid only before initialization.
+
+Tests: `test/net-instance-record.test.ts` "historical revisions reject sparse token lists and non-JSON records" and
+"a parsed revision cannot replace a missing initialized budget with fresh credit".
+`test/scheduler-recovery.test.ts` "a scheduler without its net prevents reinitialization and faults before selection".
+
+Tests: `test/recovery.test.ts` "faults the coordinator instead of retrying forever when stored net name mismatches",
+"faults the coordinator when stored marking contains an unknown place",
+"faults the coordinator when active firing record was removed".
+`packages/host/test/inbox-consistency.test.ts`
+"clearing a live scheduler ID without retirement cannot turn queued work into an idle instance".
+`packages/host/test/operator-inbox.test.ts`
+"losing both runtime documents preserves receipts but cannot reset the budget or the firing counter".

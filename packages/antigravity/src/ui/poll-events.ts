@@ -1,5 +1,5 @@
 import type { Schema, Static } from "@earendil-works/pi-schema";
-import { arr, lit, nullable, num, obj, str, union, unknown } from "@earendil-works/pi-schema";
+import { arr, lit, nullable, num, obj, opt, str, union, unknown } from "@earendil-works/pi-schema";
 import type { FetchLike } from "./api.ts";
 import type { OpenEvents } from "./seams.ts";
 import type { ApiResult } from "./wire.ts";
@@ -30,6 +30,7 @@ type Listener = Parameters<OpenEvents>[1];
 type LiveCursor = {
 	readonly instance: string;
 	readonly from: number;
+	readonly seq: number | undefined;
 };
 
 const open = { open: true } as const;
@@ -39,11 +40,12 @@ const pollInboxSchema = union([
 	obj({ version: num(), changed: lit(true), inbox: unknown() }, open),
 ]);
 
+const cursorFrame = obj({ seq: opt(num()) }, open);
 const liveRecordingCursorSchema = obj(
-	{ type: lit("recording"), instance: str(), recording: obj({ frames: arr(unknown()) }, open) },
+	{ type: lit("recording"), instance: str(), recording: obj({ frames: arr(cursorFrame) }, open) },
 	open,
 );
-const liveFramesCursorSchema = obj({ type: lit("frames"), from: num(), frames: arr(unknown()) }, open);
+const liveFramesCursorSchema = obj({ type: lit("frames"), from: num(), frames: arr(cursorFrame) }, open);
 const liveOtherCursorSchema = obj({ type: union([lit("starting"), lit("failed"), lit("note")]) }, open);
 const pollLiveSchema = nullable(union([liveRecordingCursorSchema, liveFramesCursorSchema, liveOtherCursorSchema]));
 
@@ -135,16 +137,25 @@ function liveUrl(topic: string, cursor: LiveCursor | undefined): string {
 		return `api/poll/${topic}`;
 	}
 	const params = new URLSearchParams({ instance: cursor.instance, from: String(cursor.from) });
+	if (cursor.seq !== undefined) params.set("seq", String(cursor.seq));
 	return `api/poll/${topic}?${params.toString()}`;
+}
+
+function lastSeq(frames: readonly { readonly seq?: number }[]): number | undefined {
+	return frames.at(-1)?.seq;
 }
 
 function nextLiveCursor(before: LiveCursor | undefined, message: PollLiveValue): LiveCursor | undefined {
 	if (message === null) return before;
 	if (message.type === "recording") {
-		return { instance: message.instance, from: message.recording.frames.length };
+		return {
+			instance: message.instance,
+			from: message.recording.frames.length,
+			seq: lastSeq(message.recording.frames),
+		};
 	}
 	if (message.type === "frames" && before !== undefined) {
-		return { instance: before.instance, from: message.from + message.frames.length };
+		return { instance: before.instance, from: message.from + message.frames.length, seq: lastSeq(message.frames) };
 	}
 	return undefined;
 }

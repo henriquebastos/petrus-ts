@@ -10,7 +10,7 @@ import { parse } from "./parse.ts";
 /**
  * Processes that each use a shared resource once, one at a time. The one token on `mutex` is the resource token:
  * a process takes it to enter its critical section and gives it back when it leaves. The critical section is the
- * handler's work, so the token is held for the whole work: `mutex + critical:busy = 1` at every commit.
+ * handler's work, so the token is held for the whole work: `mutex + [critical] = 1` at every commit.
  */
 const process: ColourSet = { name: "Process", contains: (token) => typeof token === "string" && /^p\d+$/.test(token) };
 const lock: ColourSet = { name: "Lock", contains: (token) => token === "lock" };
@@ -39,8 +39,7 @@ export const critical: HandlerTransition<"process" | "lock"> = {
 	},
 };
 
-/** The net without its handler transition; the runtime adds it from `mutualExclusionHandlers`. */
-export const mutualExclusion: Net = { places: [waiting, mutex, finished], transitions: [] };
+export const mutualExclusion: Net = { places: [waiting, mutex, finished], transitions: [critical] };
 
 /** `processCount` waiting processes, numbered from 1, and the free resource. */
 export function initialMarking(processCount: number): Marking {

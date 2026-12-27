@@ -1,3 +1,4 @@
+import { createDriverTestRuntime } from "./disk.ts";
 import {
 	closeSync,
 	existsSync,
@@ -16,7 +17,6 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { compile, int, map, obj, str } from "@earendil-works/pi-schema";
 import { readNet } from "@petrus/net-text";
 import { definitionOrder, placeId } from "@petrus/petri-net";
-import { createRuntime } from "@petrus/runtime";
 import type {
 	AgentDispatchHandle,
 	AgentPort,
@@ -41,7 +41,7 @@ import { readRetentionEnv } from "./disk.ts";
 export const SIGKILL_WORKER_PATH: string = import.meta.filename;
 
 /** Declarative 3-stage pipeline net (`agent -> human -> shell`) shared with recovery replay verification. */
-export const SIGKILL_PNET = `
+const SIGKILL_PNET = `
 net sigkill_pipeline
 
 colour Item = "pr-1"
@@ -228,7 +228,7 @@ function buildWorkerShellRunner(mode: string, shellLogPath: string): ShellRunner
 
 export async function openWorkerHarness(
 	dbPath: string,
-	extension: ReturnType<typeof createRuntime>["extension"],
+	extension: ReturnType<typeof createDriverTestRuntime>["extension"],
 	storageOverride?: Storage,
 ): Promise<WorkerSession> {
 	const retentionMs = readRetentionEnv();
@@ -325,7 +325,7 @@ async function assertDeliveredUnsettled(harness: Harness, convId: ConversationId
 
 async function runKillMode(
 	mode: string,
-	runtime: ReturnType<typeof createRuntime>,
+	runtime: ReturnType<typeof createDriverTestRuntime>,
 	session: WorkerSession,
 	scripted: ReturnType<typeof scriptedAgentPort>,
 	paths: WorkerPaths,
@@ -349,7 +349,7 @@ async function runKillMode(
 }
 
 async function killAfterPausedAgentDelivery(
-	runtime: ReturnType<typeof createRuntime>,
+	runtime: ReturnType<typeof createDriverTestRuntime>,
 	session: WorkerSession,
 	dbPath: string,
 	convId: ConversationId,
@@ -364,7 +364,7 @@ async function killAfterPausedAgentDelivery(
 
 async function finishThroughHumanAndShellKill(
 	mode: string,
-	runtime: ReturnType<typeof createRuntime>,
+	runtime: ReturnType<typeof createDriverTestRuntime>,
 	session: WorkerSession,
 	scripted: ReturnType<typeof scriptedAgentPort>,
 	paths: WorkerPaths,
@@ -381,7 +381,7 @@ async function finishThroughHumanAndShellKill(
 }
 
 async function killAfterPausedHumanDecision(
-	runtime: ReturnType<typeof createRuntime>,
+	runtime: ReturnType<typeof createDriverTestRuntime>,
 	session: WorkerSession,
 	paths: WorkerPaths,
 	convId: ConversationId,
@@ -400,7 +400,7 @@ async function killAfterPausedHumanDecision(
 
 async function runCompletionMode(
 	mode: string,
-	runtime: ReturnType<typeof createRuntime>,
+	runtime: ReturnType<typeof createDriverTestRuntime>,
 	session: WorkerSession,
 	scripted: ReturnType<typeof scriptedAgentPort>,
 	convId: ConversationId,
@@ -423,7 +423,7 @@ async function runCompletionMode(
 }
 
 async function emitFinalState(
-	runtime: ReturnType<typeof createRuntime>,
+	runtime: ReturnType<typeof createDriverTestRuntime>,
 	session: WorkerSession,
 	convId: ConversationId,
 ): Promise<void> {
@@ -433,7 +433,9 @@ async function emitFinalState(
 	process.stdout.write(
 		`${JSON.stringify({
 			marking: state.marking,
-			log: state.log,
+			lastChange: state.lastChange,
+			activeCount: Object.keys(state.activeFirings).length,
+			budget: state.budget,
 			pendingCount: pending.length,
 			rawOps: pendingDoc?.ops ?? {},
 			settledMeta: pendingDoc?.settledMeta ?? {},
@@ -460,7 +462,7 @@ async function runWorkerMain(mode: string, nonce: string, paths: WorkerPaths): P
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port, shellRunner },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "sigkill-pipeline",
 		nonce,
 		net: bound.net,

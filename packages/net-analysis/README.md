@@ -1,112 +1,126 @@
 # net-analysis
 
-State spaces and proofs of a coloured net of `@petrus/petri-net`. The package is pure: it imports only
-`@petrus/petri-net`, and reads no clock and no randomness. It follows Jensen and Kristensen, _Coloured Petri Nets_
-(2009), chapters 8 and 9, and Murata, _Petri Nets: Properties, Analysis and Applications_ (1989), section VI.
+Use `createAnalysisContext({ net, initial })` and `runAnalyzers(context, defaultAnalyzers)` to check an authored
+`@petrus/petri-net` net. The package imports only `@petrus/petri-net` and reads no clock or randomness.
+It follows Jensen and Kristensen, _Coloured Petri Nets_ (2009), chapters 8 and 9, and Murata,
+_Petri Nets: Properties, Analysis and Applications_ (1989), section VI.
 
-## 1 Terms
+## 1 What the analyzers explore
 
-- The **state space** is the graph of the markings that the net reaches from its initial marking, one binding
-  element at a time. `exploreStateSpace(net, initial, { maxStates })` builds it breadth first, with the pure
-  `enabledElements` and `fire`. A **state** is a marking up to the order of places, of tokens on a place and of
-  object keys. An **edge** is one occurrence of a binding element.
-- A search is **complete** when it found every reachable marking and expanded every state. It stops, incomplete,
-  when the next new marking would exceed `maxStates`.
-- A **check** reads a state space and returns `proved`, `refuted` with a counterexample, or `unknown` with the
-  reason. A counterexample is a list of binding elements from the initial marking, which `fire` replays. The path
-  to a deadlock or to a broken invariant is a shortest one, because the search is breadth first.
+A route can hold an order even when neither endpoint has a token. For example, `auto_approve` moves one order
+from `received` to `approved` in two operations:
 
-| Check | Proved | Refuted |
-| ----- | ------ | ------- |
-| `boundedness` | complete; the bound of each place | a prefix and a pump that adds tokens each time it fires |
-| `deadlockFreedom(space, isFinal)` | complete; every dead marking is final | the path to a dead marking that is not final |
-| `noDeadTransitions` | every transition occurs | complete; the dead transitions, which never occur |
-| `placeInvariant(space, { weights, constant })` | complete; every marking gives the sum | the path to the first marking with another sum |
-| `structuralInvariant(incidence, initial, invariant)` | each transition keeps the sum | never; `unknown` names a transition that changes it |
-| `minimalSemiflows(incidence, { maxRows })` | the list of every minimal P-semiflow | never; `unknown` past `maxRows` rows |
+| Event | `(received)` | `[auto_approve]` | `(approved)` | Effect |
+| ----- | ------------ | ---------------- | ------------ | ------ |
+| Initial marking | 1 | 0 | 0 | One order waits. |
+| Reserve | 0 | 1 | 0 | The firing holds the order. |
+| Complete `done` | 0 | 0 | 1 | The order becomes available. |
 
-A refutation that the search found holds even when the search is incomplete. A proof needs a complete search,
-except that a transition that occurred is not dead, whatever the search did not find. Weights and constants of
-invariants are safe integers, and each sum is a `bigint`, so it is exact however large it gets.
+The sum of the place counts alone drops to zero. Include the active firing count `[auto_approve]` to prove conservation.
+An unresolved firing still counts, even if work faults. Analysis models declared results, not worker failures or retries.
 
-The **incidence matrix** C gives, for each transition, the number of tokens that one occurrence adds to each place,
-less the tokens it takes; each token counts as 1. When the weights w of an invariant give w·C = 0, every occurrence
-keeps the sum, so `structuralInvariant` proves it for every reachable marking without a state space, even of an
-unbounded net. When w·C ≠ 0 it decides nothing, because the transition that changes the sum may be dead. A
-**P-semiflow** is a w ≥ 0 with w·C = 0; a minimal one has no other semiflow on a part of its places, and every
-nonzero nonnegative structural place invariant is a nonnegative rational combination of minimal ones. `minimalSemiflows` finds them all with Farkas' algorithm
-(Martínez and Silva, 1982), in `bigint`. Its rows can grow exponentially, so it stops, unknown, past `maxRows`.
+A **state** consists of the marking and the active firings with their bindings. A reservation consumes inputs and
+adds one active firing. A completion removes one firing and produces the chosen variant's outputs.
+The analyzers apply both operations to **every consuming transition**, including plain routes and sinks.
+Plain transitions have one result, `done` with value `null`.
 
-The arcs of a `Net` are functions, so this package cannot read their counts. The caller builds C:
-`@petrus/net-text` knows the terms of each arc. This package keeps the algebra, so it stays the one place of proofs,
-and net-check joins the two without a new import between them.
+A **source** has no input arcs. The search assumes no further host arrivals after `initial`.
+Sources cannot grow the state space, prevent a deadlock, or appear as dead transitions.
+To test a specific sequence of arrivals, use a [play](../net-play/README.md).
 
-`createAnalysisContext(input)` builds a shared `AnalysisContext` with lazy, cached `stateSpace()` so structural
-analyzers skip exploration and state-space analyzers reuse one search. `NetAnalyzer` plugins (`defaultAnalyzers` or
-custom ones) run via `runAnalyzers(context, analyzers)`. `isFinalMarking` tests proper completion; `checkPlaceInvariant`
-tries `structuralInvariant` before `placeInvariant`.
+The **state space** is the graph of reachable states and operations. Breadth-first search gives shortest paths to
+deadlocks and broken invariants. The search stops incomplete if another state would exceed `maxStates` (default 10,000).
+`createAnalysisContext` snapshots the inputs and shares one lazy search across analyzers.
 
-## 2 Invariants
+`context.stateSpace()` returns the same `BoundaryStateSpace` on each call. Its `net` is the authored net.
+For state `i`, `markings[i]` holds the tokens on authored places. `inFlight[i]` lists each active firing with its binding,
+including repeated bindings. Each `BoundaryEdge` in `parents` and `successors` gives `from`, `to` and a `step`:
+`reserve` or `complete`. A completion includes the variant and value.
+If the search stops early, `parents` still records how it reached each state. Only fully expanded states have a `successors` entry.
 
-Paths are relative to this package.
+Each consuming variant needs an exhaustive finite `domain` for exploration. The author must supply every possible value.
+If any domain is missing, checks that need exploration return `unknown`. Calling `context.stateSpace()` directly
+then throws `RangeError`. Structural proofs can still succeed without a search.
 
-- The search finds exactly the reachable markings, for generated place/transition nets, against an independent
-  model of count vectors. Test: `test/analysis.test.ts` "finds exactly the reachable markings that the model finds".
-- Every edge is a firing, and the path to every state replays to its marking.
-  Test: `test/analysis.test.ts` "every edge is a firing, and the path to every state replays to its marking".
-- Steps reach no marking that the search does not find: a step's elements fire one by one, in firing order
-  (`packages/petri-net/docs/steps.md`). The test's policies reorder elements and pick one twice. So a policy
-  reaches a subset of the states: a proof of `boundedness`, `deadlockFreedom` or `placeInvariant` holds for every
-  selection policy, and so does a `noDeadTransitions` refutation. A `noDeadTransitions` proof may not, because a
-  policy can always choose another transition. The other refutations may need an order that a policy never chooses. Test: `test/analysis.test.ts`
+## 2 Verdicts
+
+| Analyzer | `proved` | `refuted` |
+| -------- | -------- | --------- |
+| `boundednessAnalyzer` | Bounds for each place and active firing count | A prefix and a repeatable sequence that increases a count |
+| `deadlockFreedomAnalyzer` | Every state with no possible internal operation is final | A path to a nonfinal dead state |
+| `noDeadTransitionsAnalyzer` | Every consuming transition and explicit variant can occur | Dead transitions and variants |
+| `placeInvariantsAnalyzer` | The weighted sum holds structurally or in every reachable state | A path to a different sum |
+| `minimalSemiflowsAnalyzer` | All minimal nonnegative conservation laws | Never. Missing incidence or a row limit gives `unknown`. |
+
+A final state has no active firing. Every place of one `finals` alternative holds a token, and all other places are empty.
+Without `finals`, no dead state is final. A counterexample gives `reserve` and `complete` steps, including result values.
+Deadlock and invariant counterexamples also give `marking` and `inFlight` separately.
+
+An incomplete search can refute a property with a witness. It can prove that no transition is dead
+if parent and successor edges show a reservation for each consuming transition and one completion per explicit variant.
+Any result value counts. A missing witness leaves this check `unknown` until the search completes.
+Other state-space proofs require a complete search. A policy can restrict which counterexamples occur.
+
+## 3 Structural proofs
+
+The **incidence matrix** C records the change in token counts for each operation.
+For `AnalysisInput.incidence`, supply `places`, `changes` and `handlerChanges`. The last field holds the split
+counts for every consuming transition, not just explicit variants. Use `LoweredNet.handlerIncidence` from
+`@petrus/net-text` for this field. Plain net changes alone cannot describe the state between reservation and completion.
+
+Each `inputs` column contains negative counts. Each `variants` entry gives the corresponding output counts.
+The analyzer adds one active firing on reservation and subtracts one on completion. It excludes sources.
+Supply counts only if they hold for every binding and result value of the variant. Otherwise omit incidence.
+
+`checkPlaceInvariant` takes place `weights`, optional `handlerWeights` for active firings and an optional `constant`
+(default: the initial sum). Weights and constants must be safe integers. Sums use `bigint`.
+If the initial sum matches and w·C = 0, every operation preserves the sum, even on an unbounded net.
+Otherwise the analyzer tries the state space: the operation that changes the sum might be unreachable.
+
+A **P-semiflow** is a nonzero vector w ≥ 0 with w·C = 0. A minimal one uses no more places or firing counters
+than necessary: no semiflow uses a strict subset. `minimalSemiflows` uses Farkas' algorithm (Martínez and Silva, 1982).
+Its rows can grow exponentially. The context limits `maxSemiflowRows` to 1,000 by default.
+
+## 4 Lower-level search
+
+`exploreStateSpace(net, initial, { maxStates })` directly accepts **plain nets only**. It ignores sources and uses
+one atomic `fire` per edge. Use the context analyzers instead to include reservations and completions.
+Both searches ignore token order, place order and object key order. Guards and expressions must also ignore these orders.
+
+`boundedness` compares each marking with its ancestors. If a descendant contains every original token and more,
+the path between them can repeat and add the same tokens. A larger count alone does not suffice.
+A counter with ever-changing token values can exhaust the search limit without proving growth.
+
+## 5 Invariants
+
+- The context shares its search and isolates it from caller changes. Tests: `test/pipeline.test.ts`
+  "explores the state space lazily and shares one exploration across multiple analyzers" and
+  "snapshots net structure so caller mutations cannot corrupt two-phase proofs".
+- The public graph hides private slots and keeps active firings and result choices. Tests: `test/pipeline.test.ts`
+  "custom analyzers share a cached graph of authored markings, reservations and completions" and
+  "the graph keeps every active binding and each result that can complete it", and `test/boundary.test.ts`
+  "the search limit keeps the decoded parent even when expansion stops between results".
+- Internal steps exclude sources and include plain reservations. Tests: `test/boundary.test.ts`
+  "excludes host sources from automatic exploration, quiescence checks, dead-transition reports, and unbounded pumps" and
+  "models ordinary routing transitions as two-phase and enforces conservation at reservation, completion, and held states".
+- Both searches count parent edges at the limit. Tests: `test/analysis.test.ts`
+  "a retained parent witnesses an atomic firing when the next binding exceeds the limit" and `test/boundary.test.ts`
+  "a reservation witnesses a plain transition before its completion",
+  "a retained completion witnesses a variant even when its value is not first in the domain" and
+  "an unseen variant stays unknown until a successor witnesses it even if it returns to the initial state".
+- Structural checks do not require payload enumeration. Test: `test/boundary.test.ts`
+  "proves structural invariants and semiflows with [t] terms even when a variant has no finite domain".
+- Verdicts distinguish authored places and active firings. Tests: `test/boundary.test.ts`
+  "decodes bounds, deadlocks, dead variants, broken invariants, and avoids slot id collisions" and
+  "detects unbounded consuming handler activations and non-final deadlocks with in-flight handlers".
+- Direct search rejects explicit variants. Test: `test/boundary.test.ts` "exploreStateSpace rejects explicit variant transitions directly".
+  For plain nets, paths replay and include step outcomes. Tests: `test/analysis.test.ts`
+  "every edge is a firing, and the path to every state replays to its marking" and
   "every marking that steps of any policy reach is a state, so step semantics reach nothing more".
-- `boundedness` proves the bounds that the model gives. Its refutation is sound: firing in `petri-net` is monotone,
-  because a guard and an arc expression read only the binding and no arc tests for absence. So when a path leads
-  from a marking M to a marking M' that holds every token of M and more, the same path fires again from M' and adds
-  the same tokens (Karp and Miller). M is an ancestor of M' in the search tree.
-  Test: `test/analysis.test.ts`
-  "proves the model's bounds, and an unbounded verdict pumps: the pump fires again and adds tokens".
-- `boundedness` compares tokens, not only counts: a marking with more tokens that does not hold every token of an
-  ancestor is no pump. Test: `test/analysis.test.ts`
-  "cannot decide tokens that grow in value: a larger marking that does not hold the tokens of an ancestor is no pump".
-- `deadlockFreedom` and `noDeadTransitions` refute exactly when the model has a dead marking or a transition that
-  no reachable marking enables. The path to the deadlock is as short as the model's shortest one.
-  Test: `test/analysis.test.ts`
+- Bounds and deadlocks agree with an independent model. Tests: `test/analysis.test.ts`
+  "proves the model's bounds, and an unbounded verdict pumps: the pump fires again and adds tokens" and
   "refutes deadlock freedom and finds dead transitions exactly when the model does".
-- `placeInvariant` proves exactly when every reachable marking gives the initial sum. The path to the broken sum is
-  as short as the model's shortest one. Test: `test/analysis.test.ts`
-  "proves a place invariant exactly when every reachable marking of the model gives the initial sum, for any safe weights".
-  A sum that a float would round is exact. Test: `test/analysis.test.ts`
-  "refutes an invariant with weights near 2^53, whose sums a float would round to the same number".
-- `structuralInvariant` proves only what the state space never refutes, for each minimal semiflow and for random
-  weights. Test: `test/analysis.test.ts`
-  "a structural proof is never refuted by the state space, for each minimal semiflow and for any weights".
-- `minimalSemiflows` gives exactly the minimal semiflows: each has w·C = 0, weights above 0 with no common divisor,
-  and its places are the support of a one-dimensional null space that an independent Gauss-Jordan elimination
-  finds. Test: `test/analysis.test.ts`
+- Invariant sums are exact and structural proofs agree with exploration. Tests: `test/analysis.test.ts`
+  "refutes an invariant with weights near 2^53, whose sums a float would round to the same number",
+  "a structural proof is never refuted by the state space, for each minimal semiflow and for any weights" and
   "Farkas' algorithm finds exactly the minimal semiflows: each keeps every transition, and no smaller one exists".
-  Its limit and the reasons of `structuralInvariant` are in the examples
-  "lists the minimal semiflows of the lock net, and gives up past its limit of rows" and
-  "proves an invariant that each transition keeps, from the initial marking alone, and decides nothing else".
-- Examples on a mutual exclusion net, two philosophers who deadlock, an unbounded emitter and a counter are in
-  `test/analysis.test.ts`, for example "refutes a lock that is never given back with a shortest path to the deadlock
-  and to the broken sum".
-- `AnalysisContext` explores lazily, shares one state space, and matches direct checks (`test/pipeline.test.ts`
-  "explores the state space lazily and shares one exploration across multiple analyzers" and "pipeline analyzers agree
-  with direct analysis functions on generated place/transition nets").
-
-## 3 Boundaries
-
-- The net must be closed: no host adds tokens. On a net that `@petrus/runtime` expands with handlers, the result
-  places get tokens from outside, so its end transitions look dead. Analyse the net before the expansion.
-- Guards and arc expressions must ignore the order of object keys (`tokenKey`), because a state stands for every
-  order.
-- The cost is the number of states times the cost of `enabledElements`. A net whose colour sets are infinite, such
-  as a counter, has an infinite state space; `boundedness` refutes it only when one marking covers an ancestor.
-  Otherwise the checks are `unknown`.
-- `boundedness` compares each state with its ancestors, so it costs the number of states times the depth.
-- An output token outside its place's colour set is a bug in the net: the search throws the `TypeError` of `fire`.
-- A structural proof is as sound as the incidence matrix: each occurrence of a transition must move exactly the
-  counts of its column, whatever the binding, and `changes` must hold every transition of the net, as a missing one
-  counts as changing no place. Do not call `structuralInvariant` or `minimalSemiflows` for a net with an arc whose
-  count depends on the binding; leave it to the state space.

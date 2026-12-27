@@ -174,7 +174,7 @@ prompt = "Approve {{x}}?"
 
 			const inst1 = await engine.start({ workflowId: "gate" });
 			const emitRes = await runCli(
-				["emit", String(inst1.instanceId), "--place", "pending", "--token", '"ord-1"', "--request-id", "req-1"],
+				["emit", String(inst1.instanceId), "--source", "arrive", "--value", '"ord-1"', "--request-id", "req-1"],
 				env,
 			);
 			expect(emitRes.exitCode).toBe(0);
@@ -198,7 +198,7 @@ prompt = "Approve {{x}}?"
 
 			// Exercise abort + resolve on a second instance
 			const inst2 = await engine.start({ workflowId: "gate" });
-			await runCli(["emit", String(inst2.instanceId), "--place", "pending", "--token", '"ord-2"'], env);
+			await runCli(["emit", String(inst2.instanceId), "--source", "arrive", "--value", '"ord-2"'], env);
 			await engine.waitUntilQuiescent(ctx);
 			const snap2 = await engine.snapshot(inst2.instanceId);
 			const op2 = firstOpId(snap2?.pendingOps ?? []);
@@ -218,7 +218,7 @@ prompt = "Approve {{x}}?"
 			expect((await runCli(["unknown-cmd"], env)).exitCode).toBe(1);
 			expect((await runCli(["run", "gate.pnet", "--once", "--adapter", "bad"], env)).exitCode).toBe(1);
 			expect(
-				(await runCli(["emit", String(inst1.instanceId), "--place", "pending", "--token", "{bad"], env)).exitCode,
+				(await runCli(["emit", String(inst1.instanceId), "--source", "arrive", "--value", "{bad"], env)).exitCode,
 			).toBe(1);
 			const missingVer = await runCli(["start", "gate", "--version"], env);
 			expect(missingVer.exitCode).toBe(1);

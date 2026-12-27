@@ -1,5 +1,5 @@
 import fc from "fast-check";
-import type { Binding, Marking, PlaceId, Token, Transition } from "../src/index.ts";
+import type { Binding, Marking, PlaceId, PlainTransition, Token, Transition } from "../src/index.ts";
 import type { fire } from "../src/index.ts";
 import type { Choice } from "./arbitraries.ts";
 import {
@@ -60,20 +60,25 @@ export function modelEnables(
 	transition: Transition,
 	binding: Binding,
 ): boolean {
-	return (
-		modelIsBinding(transition, binding) &&
-		[...modelDemand(transition, binding)].every(([place, taken]) =>
-			taken.every((token) => count(tokens.get(place) ?? [], token) >= count(taken, token)),
-		)
+	if (!modelIsBinding(transition, binding)) {
+		return false;
+	}
+	const demand = modelDemand(transition, binding);
+	const total = [...demand.values()].reduce((sum, taken) => sum + taken.length, 0);
+	if (transition.inputs.length > 0 && total === 0) {
+		return false;
+	}
+	return [...demand].every(([place, taken]) =>
+		taken.every((token) => count(tokens.get(place) ?? [], token) >= count(taken, token)),
 	);
 }
 
-function modelFire(model: Model, transition: Transition, binding: Binding): void {
+function modelFire(model: Model, transition: PlainTransition, binding: Binding): void {
 	modelTake(model, transition, binding);
 	modelGive(model, transition, binding);
 }
 
-export function modelGive(model: Model, transition: Transition, binding: Binding): void {
+export function modelGive(model: Model, transition: PlainTransition, binding: Binding): void {
 	for (const arc of transition.outputs) {
 		model.tokens.set(arc.place.id, [...(model.tokens.get(arc.place.id) ?? []), ...arc.expression(binding)]);
 	}
@@ -108,11 +113,11 @@ function assertSameTokens(model: Model, marking: Marking): void {
 
 class FireCommand implements fc.Command<Model, Real> {
 	readonly #fire: Fire;
-	readonly transition: Transition;
+	readonly transition: PlainTransition;
 	readonly choice: Choice;
 	binding: Binding = {};
 
-	constructor(fireUnderTest: Fire, transition: Transition, choice: Choice) {
+	constructor(fireUnderTest: Fire, transition: PlainTransition, choice: Choice) {
 		this.#fire = fireUnderTest;
 		this.transition = transition;
 		this.choice = choice;

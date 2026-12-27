@@ -11,6 +11,16 @@ export function addTokens(marking: Marking, place: PlaceId, tokens: readonly Tok
 export function addTokensIndexed(indexed: IndexedMarking, place: PlaceId, tokens: readonly Token[]): IndexedMarking;
 
 // @public
+export type ArcMovement = {
+    readonly arcId: string;
+    readonly place: PlaceId;
+    readonly tokens: readonly Token[];
+};
+
+// @public
+export function asInputTransition<V extends string = string>(transition: Transition<V>): PlainTransition<V>;
+
+// @public
 export type Binding<V extends string = string> = Readonly<Record<V, Token>>;
 
 // @public
@@ -32,10 +42,34 @@ export type ColourSet = {
 };
 
 // @public
+export type CompletedTransition = {
+    readonly marking: Marking;
+    readonly outputs: readonly ArcMovement[];
+};
+
+// @public
+export function completeTransition(transition: Transition, binding: Binding, result: HandlerResult, marking: Marking): Result<CompletedTransition, NotABinding | NotAResult>;
+
+// @public
+export function completeTransitionIndexed(transition: Transition, binding: Binding, result: HandlerResult, indexed: IndexedMarking): Result<IndexedCompletedTransition, NotABinding | NotAResult>;
+
+// @public
+export const DEFAULT_RESULT: HandlerResult;
+
+// @public
+export const DEFAULT_VARIANT = "done";
+
+// @public
 export const definitionOrder: SelectionPolicy;
 
 // @public
 export const emptyMarking: Marking;
+
+// @public
+export function enabledAutomaticElements(net: Net, marking: Marking): readonly BindingElement[];
+
+// @public
+export function enabledAutomaticElementsIndexed(indexed: IndexedMarking): readonly BindingElement[];
 
 // @public
 export function enabledBindings(transition: Transition, marking: Marking): readonly Binding[];
@@ -63,7 +97,7 @@ export type ExpressionInputArc<V extends string = string> = {
 };
 
 // @public
-export function fire(transition: Transition, binding: Binding, marking: Marking): Result<Marking, NotABinding | NotEnabled>;
+export function fire(transition: PlainTransition, binding: Binding, marking: Marking): Result<Marking, NotABinding | NotEnabled>;
 
 // @public
 export type FiredStep = {
@@ -72,7 +106,44 @@ export type FiredStep = {
 };
 
 // @public
+export function fireSource(transition: Transition, binding: Binding, result: HandlerResult, marking: Marking): Result<CompletedTransition, NotABinding | NotEnabled | NotAResult>;
+
+// @public
+export function fireSourceIndexed(transition: Transition, binding: Binding, result: HandlerResult, indexed: IndexedMarking): Result<IndexedCompletedTransition, NotABinding | NotEnabled | NotAResult>;
+
+// @public
 export function fireStep(net: Net, marking: Marking, policy: SelectionPolicy): FiredStep;
+
+// @public
+export type HandlerResult = {
+    readonly variant: string;
+    readonly value: Token;
+};
+
+// @public
+export type HandlerResultArc<V extends string = string> = {
+    readonly place: Place;
+    readonly expression: (binding: Binding<V>, value: Token) => readonly Token[];
+};
+
+// @public
+export type HandlerTransition<V extends string = string> = TransitionBase<V> & {
+    readonly variants: Readonly<Record<string, HandlerVariant<V>>>;
+    readonly outputs?: never;
+};
+
+// @public
+export type HandlerVariant<V extends string = string> = {
+    readonly value: ColourSet;
+    readonly domain?: readonly Token[];
+    readonly outputs: readonly HandlerResultArc<V>[];
+};
+
+// @public
+export type IndexedCompletedTransition = {
+    readonly indexed: IndexedMarking;
+    readonly outputs: readonly ArcMovement[];
+};
 
 // @public
 export type IndexedMarking = {
@@ -80,10 +151,30 @@ export type IndexedMarking = {
 };
 
 // @public
+export type IndexedReservedStep = {
+    readonly indexed: IndexedMarking;
+    readonly reserved: readonly ReservedElement[];
+    readonly limited: boolean;
+    readonly refreshError?: unknown;
+};
+
+// @public
 export function indexMarking(net: Net, marking: Marking): IndexedMarking;
 
 // @public
 export type InputArc<V extends string = string> = VariableInputArc<V> | ExpressionInputArc<V>;
+
+// @public
+export function inputArcId(transition: TransitionId, index: number): string;
+
+// @public
+export function inputMovements(transition: Transition, binding: Binding): readonly ArcMovement[];
+
+// @public
+export function isHandlerTransition<V extends string = string>(transition: Transition<V>): transition is HandlerTransition<V>;
+
+// @public
+export function isSourceTransition(transition: Transition): boolean;
 
 // @public
 export type Marking = Readonly<Record<PlaceId, readonly Token[]>>;
@@ -125,6 +216,13 @@ export type NotABinding = {
 };
 
 // @public
+export type NotAResult = {
+    readonly kind: "not-a-result";
+    readonly transition: TransitionId;
+    readonly problems: readonly string[];
+};
+
+// @public
 export type NotEnabled = {
     readonly kind: "not-enabled";
     readonly transition: TransitionId;
@@ -148,6 +246,9 @@ export type OutputArc<V extends string = string> = {
 };
 
 // @public
+export function outputArcId(transition: TransitionId, variant: string, index: number): string;
+
+// @public
 export type Place = {
     readonly id: PlaceId;
     readonly colourSet: ColourSet;
@@ -162,10 +263,47 @@ export type PlaceId = string & {
 export function placeId(name: string): PlaceId;
 
 // @public
+export type PlainTransition<V extends string = string> = TransitionBase<V> & {
+    readonly outputs: readonly OutputArc<V>[];
+    readonly variants?: never;
+};
+
+// @public
 export function removeTokens(marking: Marking, place: PlaceId, tokens: readonly Token[]): Marking;
 
 // @public
+export type ReservedElement = {
+    readonly transition: TransitionId;
+    readonly binding: Binding;
+    readonly inputs: readonly ArcMovement[];
+};
+
+// @public
+export type ReservedStep = {
+    readonly reserved: readonly ReservedElement[];
+    readonly marking: Marking;
+};
+
+// @public
+export type ReservedTransition = {
+    readonly marking: Marking;
+    readonly inputs: readonly ArcMovement[];
+};
+
+// @public
+export function reserveStep(net: Net, marking: Marking, policy: SelectionPolicy): ReservedStep;
+
+// @public
+export function reserveStepIndexed(indexed: IndexedMarking, policy: SelectionPolicy, limit?: number): IndexedReservedStep;
+
+// @public
+export function reserveTransition(transition: Transition, binding: Binding, marking: Marking): Result<ReservedTransition, NotABinding | NotEnabled>;
+
+// @public
 export type Result<TValue, TError> = Ok<TValue> | Err<TError>;
+
+// @public
+export function resultProblems(transition: Transition, result: HandlerResult): readonly string[];
 
 // @public
 export type SelectionPolicy = (enabled: readonly BindingElement[]) => readonly BindingElement[];
@@ -195,14 +333,7 @@ export function tokenKey(token: Token): string;
 export function tokensAt(marking: Marking, place: PlaceId): readonly Token[];
 
 // @public
-export type Transition<V extends string = string> = {
-    readonly id: TransitionId;
-    readonly variables: Readonly<Record<V, ColourSet>>;
-    readonly guard: (binding: Binding<V>) => boolean;
-    readonly joinKeys?: Partial<Record<V, (value: Token) => string>>;
-    readonly inputs: readonly InputArc<V>[];
-    readonly outputs: readonly OutputArc<V>[];
-};
+export type Transition<V extends string = string> = PlainTransition<V> | HandlerTransition<V>;
 
 // @public
 export type TransitionId = string & {
@@ -218,6 +349,9 @@ export type VariableInputArc<V extends string = string> = {
     readonly variables: readonly V[];
     readonly expression?: never;
 };
+
+// @public
+export function variantsOf<V extends string = string>(transition: Transition<V>): Readonly<Record<string, HandlerVariant<V>>>;
 
 // (No @packageDocumentation comment for this package)
 

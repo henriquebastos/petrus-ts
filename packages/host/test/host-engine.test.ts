@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { withAbortSignal } from "@earendil-works/chord/context";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { scriptedAgentPort } from "@petrus/drivers";
-import { placeId } from "@petrus/petri-net";
+import { placeId, transitionId } from "@petrus/petri-net";
 import { describe, expect, test } from "vitest";
 import { currentTestScope } from "../../../test/test-scope.ts";
 import { workflowExtensionName } from "../src/index.ts";
@@ -272,10 +272,10 @@ fuse start = s.inp
 			expect(all).toHaveLength(1);
 			expect(all[0]?.archivedAt).toBe(30_000);
 			await expect(
-				host.enqueue({
+				host.deliver({
 					instanceId: inst.instanceId,
-					requestId: "late",
-					tokens: { [placeId("incoming")]: ["pr-2"] },
+					deliveryKey: "late",
+					events: [{ transition: transitionId("arrive"), result: { variant: "ok", value: "pr-2" } }],
 				}),
 			).rejects.toThrow("archived");
 		} finally {

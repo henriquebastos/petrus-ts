@@ -9,8 +9,8 @@ expect not enabled [review.select]
 
 fire [review.adopt] n = 1, c = 0
 fire [review.select] c = 1, m = 0
-fire [review.review] w = {"c": 1, "m": 0}
-expect (review.review:busy) == {"w": {"c": 1, "m": 0}}
+reserve [review.review] w = {"c": 1, "m": 0}
+expect [review.review] count 1
 expect (review.memory) empty
 
 // Arrival-first: commits 2 and 3 are adopted before commit 1's review settles.
@@ -20,7 +20,7 @@ expect (review.current) == 3
 expect not enabled [review.select]
 
 // Commit 1's review finishes late; it is withheld rather than classified ready.
-fire [review.review:reviewed] busy = {"w": {"c": 1, "m": 0}}
+complete [review.review] reviewed w = {"c": 1, "m": 0}
 expect not enabled [review.classify]
 expect enabled [review.withhold]
 fire [review.withhold] r = 1, c = 3
@@ -29,8 +29,8 @@ expect (review.review_ready) == 0
 
 // Commit 2 is skipped; commit 3 is selected with prior memory 1 and classified ready.
 fire [review.select] c = 3, m = 1
-fire [review.review] w = {"c": 3, "m": 1}
-fire [review.review:reviewed] busy = {"w": {"c": 3, "m": 1}}
+reserve [review.review] w = {"c": 3, "m": 1}
+complete [review.review] reviewed w = {"c": 3, "m": 1}
 fire [review.classify] r = 3, c = 3, old = 0
 
 expect (review.current) == 3

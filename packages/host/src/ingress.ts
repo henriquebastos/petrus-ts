@@ -1,16 +1,33 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { Schema } from "@earendil-works/pi-schema";
 import { compile } from "@earendil-works/pi-schema";
-import type { Marking } from "@petrus/petri-net";
-import type { Clock, Committed } from "@petrus/runtime";
+import type { Clock, SourceEvent } from "@petrus/runtime";
+import type { ScopedDeliveryResult } from "./delivery.ts";
 import type { SetTimer } from "./seams.ts";
 
-/** Enqueues one external ingress event into a target workflow instance under a deterministic `requestId`. */
-export type IngressEmit = (event: { readonly requestId: string; readonly tokens: Marking }) => Promise<Committed>;
+/** One external delivery emitted by an ingress sensor into a target workflow instance. */
+export type IngressEvent = {
+	readonly requestId: string;
+	readonly events: readonly SourceEvent[];
+	readonly contentKey?: JsonValue | undefined;
+	readonly cursor?:
+		| { readonly key: string; readonly value: JsonValue; readonly clearPendingMatching?: JsonValue | undefined }
+		| undefined;
+	readonly metadata?: Readonly<Record<string, JsonValue>> | undefined;
+};
 
-/** Running edge ingress sensor that can be stopped cleanly on host shutdown. */
+/** Delivers one atomic scoped ingress event (receipt, cursor, metadata, source effects, and selection request). */
+export type IngressEmit = (event: IngressEvent) => Promise<ScopedDeliveryResult>;
+
+/**
+ * Running edge ingress sensor that can be stopped cleanly on host shutdown.
+ * Note: `start()` MUST NOT `await emit(...)` because emissions during activation are buffered until initialization
+ * commits; use `onActivated()` for post-activation initial delivery or emit without awaiting inside `start()`.
+ */
 export type IngressHandle = {
 	readonly stop: () => Promise<void>;
+	/** Optional post-activation hook invoked immediately after startup initialization commits and buffered gates open. */
+	readonly onActivated?: (() => void | Promise<void>) | undefined;
 };
 
 /** Seam watching a filesystem directory for entry changes. */
@@ -75,6 +92,8 @@ export type IngressEnv = {
 	readonly readCursor?: (key: string) => Promise<JsonValue | undefined>;
 	/** Persists a durable sensor cursor value for this instance and sensor key. */
 	readonly writeCursor?: (key: string, value: JsonValue) => Promise<void>;
+	/** True when re-activating sensors after a failed archive; sensors must not emit a fresh initial event. */
+	readonly restoring?: boolean | undefined;
 	readonly onError: (error: unknown) => void;
 };
 

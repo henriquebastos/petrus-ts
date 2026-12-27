@@ -26,6 +26,7 @@
 		"@petrus/net-view-model": "workspace:*",
 		"@petrus/net-viewer-react": "workspace:*",
 		"@petrus/runtime": "workspace:*",
+		"@petrus/runtime-replay": "workspace:*",
 		"@xyflow/react": "12.12.1",
 		"react": "19.3.1",
 		"react-dom": "19.3.1"

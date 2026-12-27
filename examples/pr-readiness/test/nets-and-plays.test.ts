@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MemoryStorage } from "@earendil-works/pi-durable";
 import { externalConversationId, operationId, scriptedAgentPort } from "@petrus/drivers";
-import { asConversationId, createDefaultIngressRegistry, runCli } from "@petrus/host";
+import { asConversationId, runCli, SensorCursorsDoc } from "@petrus/host";
 import { netCheckCommand } from "@petrus/net-check";
 import { netPlayCommand } from "@petrus/net-play";
 import { placeId, transitionId } from "@petrus/petri-net";
@@ -12,7 +12,7 @@ import { CI_CLI_PATH } from "../src/ci-cli.ts";
 import { parseCommandSpec, runSnapshotCi } from "../src/ci-snapshot.ts";
 import { readApprovalNoteFromSqlite, readCommitShaFromSqlite } from "../src/commit-lookup.ts";
 import { deployAndStartReadiness, openReadinessHost } from "../src/harness.ts";
-import { commitMetadataKey, createReadinessIngressRegistry, readCommitMetadata } from "../src/ingress.ts";
+import { readCommitMetadata } from "../src/ingress.ts";
 import { loadReadinessLoweredNet, loadReadinessManifest, readinessPaths } from "../src/manifest.ts";
 import {
 	hasPublicationMarker,
@@ -650,7 +650,7 @@ describe("pr-readiness formal .pnet checks, .play scenarios, and offline helpers
 		}
 	});
 
-	test("createReadinessIngressRegistry maps real local Git commits to finite Seq and persists SHA in SensorCursorsDoc", async () => {
+	test("the Git source stores the commit with its sequence and ignores unscoped metadata", async () => {
 		const tmp = makeTempDir();
 		const clock = createTestClock(3_000);
 		try {
@@ -681,90 +681,22 @@ describe("pr-readiness formal .pnet checks, .play scenarios, and offline helpers
 				});
 				const meta = await readCommitMetadata(host.harness, started.instanceId, 1, ctx);
 				expect(meta).toStrictEqual({ seq: 1, sha: sha1, base: "" });
-				expect(commitMetadataKey(1)).toBe("commit-meta:1");
+				await host.harness.commit(async (tx) => {
+					const draft = await tx.doc(SensorCursorsDoc, started.instanceId);
+					draft.cursors["commit-meta:1"] = { seq: 1, sha: "unscoped", base: "" };
+				}, ctx);
+				expect(await readCommitMetadata(host.harness, started.instanceId, 1, ctx)).toStrictEqual(meta);
+				await expect(
+					host.deliver({
+						instanceId: started.instanceId,
+						deliveryKey: "outside-domain",
+						events: [{ transition: transitionId("review.git_commit"), result: { variant: "ok", value: 4 } }],
+					}),
+				).rejects.toThrow(/seq|colour/iu);
 				expect(await readCommitMetadata(host.harness, started.instanceId, 2, ctx)).toBeUndefined();
 			} finally {
 				await host.close(ctx);
 			}
-
-			// Verify maxSeq boundary rejection directly on the wrapped ingress extension.
-			const reg = createReadinessIngressRegistry(1);
-			const gitSensor = reg.get("git.local");
-			expect(gitSensor).toBeDefined();
-			expect(createDefaultIngressRegistry().get("git.local")).toBeDefined();
-			const errors: unknown[] = [];
-			let pollCount = 0;
-			let emittedCount = 0;
-			const handle = await gitSensor?.start(
-				{
-					repoPath: tmp.dir,
-					ref: "HEAD",
-					place: "review.commits",
-					pollIntervalMs: 100,
-					emitInitial: true,
-					tokenMode: "seq",
-				},
-				() => {
-					emittedCount += 1;
-					return Promise.resolve({ ingress: { kind: "ingress", requestId: "r", tokens: {}, at: 0 }, fired: [] });
-				},
-				{
-					clock,
-					setTimer: clock.setTimer,
-					bootId: "b1",
-					runCommand: () => {
-						pollCount += 1;
-						return Promise.resolve({ exitCode: 0, stdout: `sha-${String(pollCount)}\n`, stderr: "" });
-					},
-					onError: (err) => {
-						errors.push(err);
-					},
-				},
-			);
-			await waitForCondition(() => Promise.resolve(emittedCount >= 1));
-			await new Promise<void>((r) => {
-				setTimeout(r, 15);
-			});
-			clock.advance(200);
-			await waitForCondition(() => Promise.resolve(errors.length >= 1));
-			expect(String(errors[0])).toContain("exceeds finite net Seq domain");
-			await handle?.stop();
-
-			// Verify legacy commit-object normalization and review-memory send/missing-artifact passthrough.
-			const commitTokens: unknown[] = [];
-			const cursors: Record<string, unknown> = {};
-			const handleCommit = await gitSensor?.start(
-				{
-					repoPath: tmp.dir,
-					ref: "HEAD",
-					place: "review.commits",
-					pollIntervalMs: 100,
-					emitInitial: true,
-					tokenMode: "commit",
-				},
-				(event) => {
-					commitTokens.push(event.tokens);
-					return Promise.resolve({
-						ingress: { kind: "ingress", requestId: event.requestId, tokens: {}, at: 0 },
-						fired: [],
-					});
-				},
-				{
-					clock,
-					setTimer: clock.setTimer,
-					bootId: "b2",
-					runCommand: () => Promise.resolve({ exitCode: 0, stdout: "legacysha\n", stderr: "" }),
-					writeCursor: (k, v) => {
-						cursors[k] = v;
-						return Promise.resolve();
-					},
-					onError: () => undefined,
-				},
-			);
-			await waitForCondition(() => Promise.resolve(commitTokens.length >= 1));
-			expect(commitTokens[0]).toStrictEqual({ [placeId("review.commits")]: [1] });
-			expect(cursors["commit-meta:1"]).toStrictEqual({ seq: 1, sha: "legacysha", base: "" });
-			await handleCommit?.stop();
 
 			const basePort = scriptedAgentPort({ prefix: "mem-send" });
 			const wrappedPort = createReviewMemoryAgentPort(basePort, () => undefined);

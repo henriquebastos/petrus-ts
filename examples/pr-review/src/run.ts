@@ -1,13 +1,14 @@
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Context } from "@earendil-works/chord/context";
-import { createModels } from "@earendil-works/pi-ai";
-import { createRegistry, defineTask, Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import { deliverScopedInTx, hostIntegrationScope } from "@petrus/host";
+import { openDemoStorage } from "./demo-storage.ts";
+import { defineTask } from "@earendil-works/pi-durable";
 import { definitionOrder } from "@petrus/petri-net";
-import type { ExecutionInput, HandlerResult, NetInstance, Runtime } from "@petrus/runtime";
+import type { ExecutionInput, HandlerResult } from "@petrus/runtime";
 import { createRuntime, execution } from "@petrus/runtime";
 import { compile, obj } from "@earendil-works/pi-schema";
-import { commits, Findings, initial, net, review, Work } from "./net.ts";
+import { arrive, Findings, initial, net, review, Work } from "./net.ts";
 import type { ReviewFindings, ReviewWork } from "./net.ts";
 import { parse } from "./parse.ts";
 
@@ -15,13 +16,10 @@ export const context = BACKGROUND_CONTEXT;
 
 export type Reviewer = (work: ReviewWork, context: Context) => ReviewFindings | Promise<ReviewFindings>;
 
-export type Demo = {
-	readonly runtime: Runtime;
-	readonly instance: NetInstance;
+export type Demo = Pick<Awaited<ReturnType<typeof openDemoStorage>>, "recording" | "instance" | "close"> & {
 	readonly admit: (revision: { readonly seq: number; readonly sha: string }) => Promise<void>;
 	readonly runReady: () => Promise<void>;
 	readonly moveTo: (time: number) => void;
-	readonly close: () => Promise<void>;
 };
 
 const reviewBinding = compile(obj({ w: Work }));
@@ -58,30 +56,25 @@ export async function openDemo(reviewer: Reviewer): Promise<Demo> {
 		clock: { now: () => time },
 		startLimit: 1000,
 	});
-	const registry = createRegistry();
-	registry.install(runtime.extension);
-	const harness = await Harness.open(
-		new MemoryStorage(),
-		{
-			models: createModels(),
-			registry,
-			now: () => time,
-			onWake: (wake) => {
-				if (!wake.active) quiet.resolve(undefined);
-			},
+	const { harness, instance, recording, close } = await openDemoStorage(runtime, {
+		now: () => time,
+		onWake: (wake) => {
+			if (!wake.active) quiet.resolve(undefined);
 		},
-		context,
-	);
-	const instance = runtime.instance(harness, (await harness.root(context)).id);
-	await instance.enqueue({ requestId: "initial", tokens: initial }, context);
+	});
+	try {
+		await instance.initialize(initial, context);
+	} catch (error) {
+		await close();
+		throw error;
+	}
 	return {
-		runtime,
+		recording,
 		instance,
 		admit: async ({ seq, sha }) => {
-			await instance.enqueue(
-				{ requestId: `commit:${String(seq)}`, tokens: { [commits.id]: [{ seq, sha }] } },
-				context,
-			);
+			const events = [{ transition: arrive.id, result: { variant: "ok", value: { seq, sha } } }];
+			const request = { integration: hostIntegrationScope("demo"), deliveryKey: String(seq), events };
+			await harness.commit((tx) => deliverScopedInTx(tx, instance.conversationId, instance, request), context);
 		},
 		runReady: async () => {
 			quiet = Promise.withResolvers<undefined>();
@@ -91,6 +84,6 @@ export async function openDemo(reviewer: Reviewer): Promise<Demo> {
 		moveTo: (next) => {
 			time = next;
 		},
-		close: () => harness.close(context),
+		close,
 	};
 }

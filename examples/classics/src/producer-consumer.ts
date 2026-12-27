@@ -10,7 +10,7 @@ import { parse } from "./parse.ts";
 /**
  * A producer and a consumer that share a buffer with room for `capacity` items. Each free slot is a token on
  * `free`. Producing an item takes an order and a slot; the item holds the slot until it is used, and using it gives
- * the slot back. So `free + produce:busy + buffer + consume:busy = capacity` at every commit.
+ * the slot back. So `free + [produce] + buffer + [consume] = capacity` at every commit.
  */
 const order: ColourSet = { name: "Order", contains: (token) => typeof token === "string" && /^order \d+$/.test(token) };
 const item: ColourSet = { name: "Item", contains: (token) => typeof token === "string" && /^item \d+$/.test(token) };
@@ -50,8 +50,7 @@ export const consume: HandlerTransition<"item"> = {
 	},
 };
 
-/** The net without its handler transitions; the runtime adds them from `handlers`. */
-export const producerConsumer: Net = { places: [orders, free, buffer, used], transitions: [] };
+export const producerConsumer: Net = { places: [orders, free, buffer, used], transitions: [produce, consume] };
 
 /** `orderCount` orders, numbered from 1, and `capacity` free slots. */
 export function initialMarking(orderCount: number, capacity: number): Marking {

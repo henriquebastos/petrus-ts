@@ -60,6 +60,38 @@ export function removeTokens(marking: Marking, place: PlaceId, tokens: readonly 
 	return withTokens(marking, place, left);
 }
 
+/**
+ * Removes one equal token in FIFO order from `place` for each of `tokens`, returning the updated marking and the
+ * actual removed token representations in removal order. Throws a RangeError if a token is missing.
+ */
+export function takeExactTokens(
+	marking: Marking,
+	place: PlaceId,
+	tokens: readonly Token[],
+): { readonly marking: Marking; readonly taken: readonly Token[] } {
+	const available = [...keyedTokens(tokensAt(marking, place))];
+	const taken: Token[] = [];
+	for (const wanted of tokens) {
+		const key = tokenKey(wanted);
+		const index = available.findIndex((entry) => entry.key === key);
+		if (index < 0) {
+			throw new RangeError(`place ${place} holds no token ${key}`);
+		}
+		const [removed] = available.splice(index, 1);
+		if (removed !== undefined) {
+			taken.push(removed.token);
+		}
+	}
+	return {
+		marking: withTokens(
+			marking,
+			place,
+			available.map(({ token }) => token),
+		),
+		taken,
+	};
+}
+
 function withTokens(marking: Marking, place: PlaceId, tokens: readonly Token[]): Marking {
 	if (tokens.length === 0) {
 		const { [place]: _removed, ...rest } = marking;

@@ -3,6 +3,7 @@ import type { Store } from "@earendil-works/chord";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT, withAbortSignal, withoutAbortSignal } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
+import { copyJson } from "@earendil-works/chord/json";
 import type { Models } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai";
 import type {
@@ -36,12 +37,14 @@ import type {
 import {
 	attachDriverValidators,
 	bindLoweredNet,
+	cloneJsonIterative,
 	createArtifactStore,
 	createDefaultDriverRegistry,
 	deliverAgentResult,
 	deliverHumanDecision,
 	listPendingOps,
 	operationId,
+	withdrawQueuedAgent,
 } from "@petrus/drivers";
 import type { CheckReport } from "@petrus/net-check";
 import { checkNet } from "@petrus/net-check";
@@ -50,23 +53,36 @@ import { parsePlay, runPlay } from "@petrus/net-play";
 import type { LoweredNet, ReadNetOptions } from "@petrus/net-text";
 import { readNet } from "@petrus/net-text";
 import type { Marking, Net, SelectionPolicy, Token } from "@petrus/petri-net";
-import { definitionOrder, placeId, tokenKey } from "@petrus/petri-net";
+import { definitionOrder, isSourceTransition, markingProblems, placeId, transitionId } from "@petrus/petri-net";
 import type {
-	Batch,
+	ActiveFiring,
 	Clock,
-	Committed,
+	CompletedFiring,
 	HandlerResult,
 	NetInstance,
-	NetInstanceState,
-	Operation,
+	NetInstanceSnapshot,
 	Runtime,
+	SchedulingStatus,
+	SourceEvent,
 	StartBudget,
 } from "@petrus/runtime";
-import { busyPlaceId, createRuntime, resultPlaceId } from "@petrus/runtime";
+import { BrokenNetInstance, createRuntime, readStableInstance } from "@petrus/runtime";
+import type { ScopedDeliveryResult } from "./delivery.ts";
+import {
+	assertAllowedKeys,
+	isPlainObject,
+	commitScopedDelivery,
+	detachScopedDeliveryRequest,
+	hostIntegrationScope,
+	lookupArchivedDeliveryReceipt,
+} from "./delivery.ts";
+import type { MaterializedRevision, RevisionPage, RevisionStore } from "./revision-store.ts";
 import type { StoredInstanceRecord, StoredWorkflowVersion, WorkflowCatalogState } from "./catalog.ts";
 import {
 	archiveInstanceInTx,
+	cloneStoredVersion,
 	collectActiveVersionIds,
+	DeliveryReceiptsDoc,
 	markInstanceInitializedInTx,
 	recordInstanceInTx,
 	removeInstanceInTx,
@@ -110,7 +126,7 @@ export type OpenPetrusHostOptions = {
 	readonly acquireLock?: AcquireLock;
 	/** Shared logical or wall clock seam. */
 	readonly clock: Clock;
-	/** Injected timer seam for `followLog` idle teardown, ingress sensors, and Durable sleeps. */
+	/** Injected timer seam for `followInstance` idle teardown, ingress sensors, and Durable sleeps. */
 	readonly setTimer: SetTimer;
 	/** Deterministic or unique nonce generator for compiled runtimes and boot ids. */
 	readonly nonce: NonceSource;
@@ -129,14 +145,14 @@ export type OpenPetrusHostOptions = {
 	/** Optional selection policy (defaults to `definitionOrder`). */
 	readonly policy?: SelectionPolicy;
 	/** Optional `AgentPort` injected into `agent` drivers. */
-	readonly agentPort?: AgentPort;
+	readonly agentPort?: AgentPort & { readonly attach?: (harness: Harness) => void };
 	/** Optional `ShellRunner` injected into `shell` drivers. */
 	readonly shellRunner?: ShellRunner;
 	/** Extra Pi Durable extensions installed before `harness.resume()` (e.g. Pi agent bridge). */
 	readonly extraExtensions?: readonly Extension[];
 	/** Default authored start limit per instance (defaults to 500). */
 	readonly defaultStartLimit?: number;
-	/** Idle delay (ms) before stopping an unobserved `followLog` session (defaults to 30000). */
+	/** Idle delay (ms) before stopping an unobserved `followInstance` session (defaults to 30000). */
 	readonly liveIdleMs?: number;
 	/** Whether to call `harness.resume()` automatically after pre-resume rehydration (defaults to `true`). */
 	readonly autoResume?: boolean;
@@ -200,11 +216,19 @@ export type StartInstanceResult = {
 	readonly createdAt: number;
 };
 
-/** Input for enqueuing external tokens into a running instance. */
-export type EnqueueInput = {
+/** Input for delivering ordered host source events into a running instance with scoped deduplication. */
+export type DeliverInput = {
 	readonly instanceId: ConversationId;
-	readonly requestId: string;
-	readonly tokens: Marking;
+	readonly integration?: string | undefined;
+	readonly deliveryKey: string;
+	readonly events: readonly SourceEvent[];
+	readonly contentKey?: JsonValue | undefined;
+};
+
+/** Input for replacing a missing or terminal scheduling task fenced by expected task ID. */
+export type RetrySchedulingInput = {
+	readonly instanceId: ConversationId;
+	readonly expectedTaskId: number;
 };
 
 /** Input for settling a pending `agent` operation. */
@@ -270,8 +294,8 @@ export type FaultedOperationItem = {
 	readonly workflowId: string;
 	readonly versionId: WorkflowVersionId;
 	readonly operationId: string;
-	readonly transition: Operation["transition"];
-	readonly binding: Operation["binding"];
+	readonly transition: ActiveFiring["transition"];
+	readonly binding: ActiveFiring["binding"];
 };
 
 /** One active instance paused at its authored start ceiling. */
@@ -282,11 +306,29 @@ export type PausedBudgetItem = {
 	readonly budget: StartBudget;
 };
 
-/** Aggregated operator inbox across active instances (`PendingOpsDoc` + faulted ops + paused budgets). */
+/** One active instance whose durable scheduler task is faulted or registry-blocked. */
+export type SchedulingFaultItem = {
+	readonly instanceId: ConversationId;
+	readonly workflowId: string;
+	readonly versionId: WorkflowVersionId;
+	readonly status: Extract<SchedulingStatus, { readonly status: "faulted" | "blocked" }>;
+};
+
+/** One active instance whose persisted runtime/scheduler state failed invariant validation during inbox inspection. */
+export type BrokenInstanceItem = {
+	readonly instanceId: ConversationId;
+	readonly workflowId: string;
+	readonly versionId: WorkflowVersionId;
+	readonly message: string;
+};
+
+/** Aggregated operator inbox across active instances (`PendingOpsDoc` + faulted ops + scheduling faults + paused budgets + broken instances). */
 export type InboxSnapshot = {
 	readonly pendingOps: readonly InboxPendingItem[];
 	readonly faultedOps: readonly FaultedOperationItem[];
 	readonly pausedBudgets: readonly PausedBudgetItem[];
+	readonly schedulingFaults: readonly SchedulingFaultItem[];
+	readonly brokenInstances: readonly BrokenInstanceItem[];
 };
 
 /** Complete committed snapshot of one workflow instance. */
@@ -296,10 +338,11 @@ export type InstanceSnapshot = {
 	readonly versionId: WorkflowVersionId;
 	readonly createdAt: number;
 	readonly archivedAt?: number;
-	readonly state: NetInstanceState;
+	readonly state: NetInstanceSnapshot;
 	readonly budget: StartBudget;
-	readonly inFlight: readonly Operation[];
+	readonly inFlight: readonly ActiveFiring[];
 	readonly pendingOps: readonly PendingOp[];
+	readonly scheduling: SchedulingStatus;
 };
 
 /** Portable headless Petrus host managing immutable workflow versions, durable instances, and live replay. */
@@ -316,12 +359,19 @@ export type PetrusHost = {
 	readonly play: (input: PlayWorkflowInput) => PlayReport;
 	readonly deploy: (input: DeployWorkflowInput, context?: Context) => Promise<DeployWorkflowResult>;
 	readonly start: (input: StartInstanceInput, context?: Context) => Promise<StartInstanceResult>;
-	readonly enqueue: (input: EnqueueInput, context?: Context) => Promise<Committed>;
+	readonly deliver: (input: DeliverInput, context?: Context) => Promise<ScopedDeliveryResult>;
+	readonly retryScheduling: (input: RetrySchedulingInput, context?: Context) => Promise<number>;
+	readonly listRevisions: (
+		instanceId: ConversationId,
+		options?: { readonly afterSeq?: number | undefined; readonly limit?: number | undefined },
+		context?: Context,
+	) => Promise<RevisionPage>;
+	readonly readRevision: (instanceId: ConversationId, seq: number, context?: Context) => Promise<MaterializedRevision>;
 	readonly settle: (input: SettleInput, context?: Context) => Promise<SignalDelivery>;
 	readonly decide: (input: DecideInput, context?: Context) => Promise<SignalDelivery>;
 	readonly abort: (input: AbortInput, context?: Context) => Promise<"marked" | "terminal">;
-	readonly resolve: (input: ResolveInput, context?: Context) => Promise<Committed>;
-	readonly raiseStartLimit: (input: RaiseStartLimitInput, context?: Context) => Promise<Committed>;
+	readonly resolve: (input: ResolveInput, context?: Context) => Promise<CompletedFiring>;
+	readonly raiseStartLimit: (input: RaiseStartLimitInput, context?: Context) => Promise<StartBudget>;
 	readonly archive: (instanceId: ConversationId, context?: Context) => Promise<StoredInstanceRecord>;
 	readonly listInstances: (options?: ListInstancesOptions, context?: Context) => Promise<readonly InstanceSummary[]>;
 	readonly listVersions: (context?: Context) => Promise<readonly StoredWorkflowVersion[]>;
@@ -347,6 +397,7 @@ type CompiledWorkflow = {
 type RuntimeEnvironment = {
 	readonly harness: Harness;
 	readonly registry: Registry;
+	readonly revisionStore: RevisionStore | undefined;
 	readonly artifacts: ArtifactStore;
 	readonly driverRegistry: DriverRegistry;
 	readonly ingressRegistry: IngressRegistry;
@@ -419,6 +470,7 @@ async function resolveHostStorage(
 ): Promise<{
 	readonly storage: Storage;
 	readonly store: Store | undefined;
+	readonly revisionStore: RevisionStore | undefined;
 	readonly close: (ctx: Context) => Promise<void>;
 }> {
 	if (options.storage !== undefined && options.sqlitePath !== undefined) {
@@ -426,10 +478,20 @@ async function resolveHostStorage(
 	}
 	if (options.sqlitePath !== undefined) {
 		const opened: OpenedHostStorage = await openHostStorage(sqliteOptions(options, options.sqlitePath), context);
-		return { storage: opened.storage, store: opened.store, close: opened.close };
+		return {
+			storage: opened.storage,
+			store: opened.store,
+			revisionStore: opened.revisionStore,
+			close: opened.close,
+		};
 	}
 	if (options.storage !== undefined) {
-		return { storage: options.storage, store: options.store, close: () => Promise.resolve() };
+		return {
+			storage: options.storage,
+			store: options.store,
+			revisionStore: undefined,
+			close: () => Promise.resolve(),
+		};
 	}
 	throw new Error("openPetrusHost requires either sqlitePath or storage");
 }
@@ -453,7 +515,7 @@ function adaptDurableTimer(setTimer: SetTimer): DurableSetTimer {
 	};
 }
 
-function createWakeScheduler(clock: Clock, setTimer: SetTimer): WakeScheduler {
+function createWakeScheduler(clock: Clock, setTimer: SetTimer, initiallyPaused: boolean): WakeScheduler {
 	const waiters = new Set<() => void>();
 	let harnessRef: Harness | undefined;
 	let wakeTimer: (() => void) | undefined;
@@ -462,6 +524,11 @@ function createWakeScheduler(clock: Clock, setTimer: SetTimer): WakeScheduler {
 	const disarm = (): void => {
 		wakeTimer?.();
 		wakeTimer = undefined;
+	};
+
+	const wakeIfRunning = async (harness: Harness): Promise<void> => {
+		if (initiallyPaused && (await harness.inspect(BACKGROUND_CONTEXT)).scheduling !== "running") return;
+		if (!stopped) harness.resume();
 	};
 
 	const armForTarget = (targetAt: number): void => {
@@ -476,7 +543,7 @@ function createWakeScheduler(clock: Clock, setTimer: SetTimer): WakeScheduler {
 				armForTarget(targetAt);
 				return;
 			}
-			harnessRef?.resume();
+			if (harnessRef !== undefined) void wakeIfRunning(harnessRef).catch(() => undefined);
 		}, sliceMs);
 	};
 
@@ -485,7 +552,7 @@ function createWakeScheduler(clock: Clock, setTimer: SetTimer): WakeScheduler {
 		if (!wake.active) {
 			flushQuiescentWaiters(waiters);
 		}
-		if (!stopped && wake.at !== undefined) {
+		if (harnessRef !== undefined && !stopped && wake.at !== undefined) {
 			armForTarget(wake.at);
 		}
 	};
@@ -514,19 +581,20 @@ async function bootHostWithStorage(
 	opened: {
 		readonly storage: Storage;
 		readonly store: Store | undefined;
+		readonly revisionStore: RevisionStore | undefined;
 		readonly close: (ctx: Context) => Promise<void>;
 	},
 	context: Context,
 ): Promise<PetrusHost> {
 	const registry = buildInitialRegistry(options.extraExtensions);
-	const scheduler = createWakeScheduler(options.clock, options.setTimer);
+	const scheduler = createWakeScheduler(options.clock, options.setTimer, options.autoResume === false);
 	const harness = await DurableHarness.open(
 		opened.storage,
 		buildHarnessOptions(options, registry, scheduler.onWake),
 		context,
 	);
-	scheduler.bindHarness(harness);
 	try {
+		options.agentPort?.attach?.(harness);
 		return await initializeAndResumeHost(options, opened, harness, registry, scheduler, context);
 	} catch (error) {
 		const rollbackErrors: unknown[] = [];
@@ -576,13 +644,17 @@ function buildHarnessOptions(
 
 async function initializeAndResumeHost(
 	options: OpenPetrusHostOptions,
-	opened: { readonly store: Store | undefined; readonly close: (ctx: Context) => Promise<void> },
+	opened: {
+		readonly store: Store | undefined;
+		readonly revisionStore: RevisionStore | undefined;
+		readonly close: (ctx: Context) => Promise<void>;
+	},
 	harness: Harness,
 	registry: Registry,
 	scheduler: WakeScheduler,
 	context: Context,
 ): Promise<PetrusHost> {
-	const env = buildRuntimeEnvironment(options, harness, registry);
+	const env = buildRuntimeEnvironment(options, harness, registry, opened.revisionStore);
 	const compiled = new Map<WorkflowVersionId, CompiledWorkflow>();
 	const instancesCache = new Map<string, StoredInstanceRecord>();
 	const bootPhase = createAbortPhaseScope(context.abortSignal);
@@ -592,10 +664,10 @@ async function initializeAndResumeHost(
 		throwIfAborted(context);
 		await harness.root(context);
 		throwIfAborted(context);
-		if (options.autoResume !== false) {
-			harness.resume();
-			scheduler.armCurrent();
-		}
+		// A recovered deadline must not run a bridge before its workflow validators are installed.
+		scheduler.bindHarness(harness);
+		if (options.autoResume !== false) harness.resume();
+		scheduler.armCurrent();
 		await activateRehydratedInstances(env, compiled, instancesCache, context, bootPhase.signal);
 		throwIfAborted(context);
 		return assembleHostApi(options, opened, env, compiled, instancesCache, rehydratedVersions, scheduler);
@@ -666,7 +738,7 @@ async function activateOneRehydratedInstance(
 	if (workflow === undefined) {
 		return undefined;
 	}
-	const netInstance = workflow.runtime.instance(env.harness, record.instanceId);
+	const netInstance = managedInstance(workflow.runtime, env.harness, record.instanceId);
 	if (record.initialized === false) {
 		const flush = await env.ingressManager.startBufferedForInstance(
 			record.instanceId,
@@ -689,47 +761,24 @@ async function activateOneRehydratedInstance(
 	return undefined;
 }
 
-const policyThrownErrors = new WeakSet<object>();
-
-function wrapSelectionPolicy(policy: SelectionPolicy): SelectionPolicy {
-	return (...args) => {
-		try {
-			return policy(...args);
-		} catch (error) {
-			if (typeof error === "object" && error !== null) {
-				policyThrownErrors.add(error);
-			}
-			throw error;
-		}
-	};
-}
-
-function isPolicyThrownError(error: unknown): boolean {
-	if (typeof error !== "object" || error === null) {
-		return false;
-	}
-	if (policyThrownErrors.has(error)) {
-		return true;
-	}
-	return error instanceof AggregateError && error.errors.some((item) => isPolicyThrownError(item));
-}
-
 function buildRuntimeEnvironment(
 	options: OpenPetrusHostOptions,
 	harness: Harness,
 	registry: Registry,
+	revisionStore: RevisionStore | undefined,
 ): RuntimeEnvironment {
 	const ingress = buildIngressEnvironment(options, harness);
 	return {
 		harness,
 		registry,
+		revisionStore,
 		artifacts: createArtifactStore(harness),
 		driverRegistry: options.driverRegistry ?? createDefaultDriverRegistry(),
 		...ingress,
 		closeController: new AbortController(),
 		pendingStarts: new Set(),
 		shutdownRollbackErrors: [],
-		policy: wrapSelectionPolicy(options.policy ?? definitionOrder),
+		policy: options.policy ?? definitionOrder,
 		clock: options.clock,
 		nonce: options.nonce,
 		defaultStartLimit: options.defaultStartLimit ?? DEFAULT_START_LIMIT,
@@ -787,7 +836,29 @@ async function rehydrateActiveVersions(
 	for (const versionId of versionIds) {
 		compileStoredVersionOrThrow(env, catalog, versionId, compiled);
 	}
+	await checkReopenedSchedulers(env, compiled, instancesCache, context);
 	return versionIds;
+}
+
+async function checkReopenedSchedulers(
+	env: RuntimeEnvironment,
+	compiled: ReadonlyMap<WorkflowVersionId, CompiledWorkflow>,
+	instances: ReadonlyMap<string, StoredInstanceRecord>,
+	context: Context,
+): Promise<void> {
+	for (const record of instances.values()) {
+		if (!matchesInstanceFilter(record, {})) continue;
+		throwIfAborted(context);
+		const workflow = compiled.get(record.versionId);
+		if (workflow === undefined) continue;
+		try {
+			await managedInstance(workflow.runtime, env.harness, record.instanceId).scheduling(context);
+		} catch (error) {
+			// A broken instance stays visible in the inbox. Storage failures must still stop host startup.
+			throwIfAborted(context);
+			requireLocalInstanceError(error);
+		}
+	}
 }
 
 function seedInstancesCache(catalog: WorkflowCatalogState, cache: Map<string, StoredInstanceRecord>): void {
@@ -829,6 +900,8 @@ function compileAndRegisterWorkflow(
 	});
 	const runtime = createRuntime({
 		name: version.versionId,
+		requireInitialization: true,
+		graphVersion: version.versionId,
 		nonce: env.nonce(),
 		net: bound.net,
 		executions: bound.executions,
@@ -920,6 +993,14 @@ function assembleHostApi(
 		},
 		end: () => undefined,
 	});
+	// Changing the registry can block or unblock a task without a commit.
+	const unsubscribeRegistry = env.registry.subscribe(() => {
+		notifyChangeListeners(changeListeners);
+	});
+	const detach = (): void => {
+		unsubscribeRegistry();
+		commitObs.detach();
+	};
 	const liveManager = buildLiveManager(options, env, compiled, instancesCache);
 	const ops = createHostOperations(env, compiled, instancesCache);
 	let closePromise: Promise<void> | undefined;
@@ -941,7 +1022,7 @@ function assembleHostApi(
 			waitForHostQuiescence(env.harness, scheduler.waiters, waitContext),
 		close: (closeContext = BACKGROUND_CONTEXT) => {
 			closePromise ??= Promise.resolve().then(() =>
-				shutdownHost(scheduler, commitObs, liveManager, env, opened.close, withoutAbortSignal(closeContext)),
+				shutdownHost(scheduler, detach, liveManager, env, opened.close, withoutAbortSignal(closeContext)),
 			);
 			return closePromise;
 		},
@@ -950,7 +1031,7 @@ function assembleHostApi(
 
 async function shutdownHost(
 	scheduler: WakeScheduler,
-	commitObs: { readonly detach: () => void },
+	detachObservers: () => void,
 	liveManager: LiveFrameManager,
 	env: RuntimeEnvironment,
 	closeStorage: (ctx: Context) => Promise<void>,
@@ -963,9 +1044,7 @@ async function shutdownHost(
 	runSyncStage(() => {
 		scheduler.stop();
 	}, errors);
-	runSyncStage(() => {
-		commitObs.detach();
-	}, errors);
+	runSyncStage(detachObservers, errors);
 	runSyncStage(() => {
 		liveManager.stopAll();
 	}, errors);
@@ -1050,10 +1129,17 @@ function buildLiveManager(
 	});
 }
 
-function handlerVariantsOf(workflow: CompiledWorkflow): Readonly<Record<string, readonly string[]>> {
-	return Object.fromEntries(
-		workflow.lowered.handlers.map((handler) => [String(handler.id), Object.keys(handler.variants)]),
-	);
+function findLiveRecordAndWorkflow(
+	compiled: Map<WorkflowVersionId, CompiledWorkflow>,
+	instancesCache: Map<string, StoredInstanceRecord>,
+	instanceId: string,
+): { readonly record: StoredInstanceRecord; readonly workflow: CompiledWorkflow } | undefined {
+	const record = instancesCache.get(instanceId);
+	if (record === undefined || record.initialized === false || String(record.instanceId) !== instanceId) {
+		return undefined;
+	}
+	const workflow = compiled.get(record.versionId);
+	return workflow === undefined ? undefined : { record, workflow };
 }
 
 function resolveLiveTarget(
@@ -1062,22 +1148,37 @@ function resolveLiveTarget(
 	instancesCache: Map<string, StoredInstanceRecord>,
 	instanceId: string,
 ): LiveFollowTarget | undefined {
-	const record = instancesCache.get(instanceId);
-	if (record === undefined) {
+	const found = findLiveRecordAndWorkflow(compiled, instancesCache, instanceId);
+	if (found === undefined) {
 		return undefined;
 	}
-	const workflow = compiled.get(record.versionId);
-	if (workflow === undefined) {
-		return undefined;
-	}
-	const netInstance = workflow.runtime.instance(env.harness, record.instanceId);
+	const { record, workflow } = found;
+	const netInstance = managedInstance(workflow.runtime, env.harness, record.instanceId);
+	const fallbackBudget: StartBudget = {
+		ceiling: workflow.version.startLimit ?? env.defaultStartLimit,
+		used: 0,
+		paused: false,
+	};
+	const revisionStore = env.revisionStore;
 	return {
 		net: workflow.runtime.net,
-		handlerVariants: handlerVariantsOf(workflow),
 		instance: String(record.instanceId),
 		title: `${record.workflowId} (${record.versionId})`,
 		source: workflow.version.pnetSource,
-		read: () => netInstance.state(BACKGROUND_CONTEXT),
+		graphVersion: record.versionId,
+		read: async () => ({ snapshot: await netInstance.state(BACKGROUND_CONTEXT) }),
+		...(revisionStore !== undefined
+			? {
+					readSince: (afterSeq) =>
+						revisionStore.readRevisionsSince(
+							record.instanceId,
+							afterSeq,
+							200,
+							fallbackBudget,
+							BACKGROUND_CONTEXT,
+						),
+				}
+			: {}),
 		subscribe: (wake: () => void) => subscribeDocCommits(env.harness, wake),
 	};
 }
@@ -1122,7 +1223,10 @@ type HostOperations = Pick<
 	PetrusHost,
 	| "deploy"
 	| "start"
-	| "enqueue"
+	| "deliver"
+	| "retryScheduling"
+	| "listRevisions"
+	| "readRevision"
 	| "settle"
 	| "decide"
 	| "abort"
@@ -1160,60 +1264,120 @@ function createHostOperations(
 		instanceId: ConversationId,
 		context: Context,
 		allowArchived = false,
-	): Promise<{ readonly record: StoredInstanceRecord; readonly instance: NetInstance }> => {
-		const record = await findInstanceRecord(readCatalog, instancesCache, instanceId, context);
-		if (record === undefined) {
-			throw new Error(`unknown instance ${String(instanceId)}`);
-		}
-		if (!allowArchived && record.archivedAt !== undefined) {
-			throw new Error(`instance ${String(instanceId)} is archived`);
-		}
+		allowUninitialized = false,
+	): Promise<{
+		readonly record: StoredInstanceRecord;
+		readonly instance: NetInstance;
+		readonly workflow: CompiledWorkflow;
+	}> => {
+		const record = assertOpenableInstance(
+			await findInstanceRecord(readCatalog, instancesCache, instanceId, context),
+			instanceId,
+			allowArchived,
+			allowUninitialized,
+		);
 		const workflow = await resolveCompiledVersion(record.versionId, context);
-		return { record, instance: workflow.runtime.instance(env.harness, record.instanceId) };
+		return { record, instance: managedInstance(workflow.runtime, env.harness, record.instanceId), workflow };
 	};
 
 	const withInstanceLock = createInstanceMutex();
 
 	return {
-		deploy: (input: DeployWorkflowInput, context: Context = BACKGROUND_CONTEXT) =>
-			deployWorkflow(env, compiled, input, context),
-		start: (input: StartInstanceInput, context: Context = BACKGROUND_CONTEXT) =>
-			startInstance(env, readCatalog, resolveCompiledVersion, instancesCache, input, context),
-		enqueue: (input: EnqueueInput, context: Context = BACKGROUND_CONTEXT) =>
-			withInstanceLock(input.instanceId, async () => {
-				const { instance } = await openInstance(input.instanceId, context);
-				const batch: Batch = { requestId: input.requestId, tokens: input.tokens };
-				return instance.enqueue(batch, context);
-			}),
-		settle: (input: SettleInput, context: Context = BACKGROUND_CONTEXT) =>
-			withInstanceLock(input.instanceId, () =>
-				deliverAgentResult(env.harness, input.instanceId, operationId(input.operationId), input.result, context),
+		deploy: async (input: DeployWorkflowInput, context: Context = BACKGROUND_CONTEXT) =>
+			deployWorkflow(env, compiled, detachDeployInput(input), context),
+		start: async (input: StartInstanceInput, context: Context = BACKGROUND_CONTEXT) =>
+			startInstance(
+				env,
+				readCatalog,
+				resolveCompiledVersion,
+				instancesCache,
+				withInstanceLock,
+				detachStartInput(input),
+				context,
 			),
-		decide: (input: DecideInput, context: Context = BACKGROUND_CONTEXT) =>
-			withInstanceLock(input.instanceId, () =>
-				deliverHumanDecision(
-					env.harness,
-					input.instanceId,
-					operationId(input.operationId),
-					input.decision,
-					context,
-				),
-			),
-		abort: (input: AbortInput, context: Context = BACKGROUND_CONTEXT) =>
-			withInstanceLock(input.instanceId, async () => {
-				const { instance } = await openInstance(input.instanceId, context, true);
-				return instance.abort(input.operationId, context);
-			}),
-		resolve: (input: ResolveInput, context: Context = BACKGROUND_CONTEXT) =>
-			withInstanceLock(input.instanceId, async () => {
-				const { instance } = await openInstance(input.instanceId, context, true);
-				return instance.resolve(input.operationId, input.result, context);
-			}),
-		raiseStartLimit: (input: RaiseStartLimitInput, context: Context = BACKGROUND_CONTEXT) =>
-			withInstanceLock(input.instanceId, async () => {
-				const { instance } = await openInstance(input.instanceId, context);
-				return instance.raiseStartLimit(input.ceiling, context);
-			}),
+		deliver: async (input: DeliverInput, context: Context = BACKGROUND_CONTEXT) => {
+			assertValidDeliverInputShape(input);
+			const instanceId = input.instanceId;
+			const rawIntegration = resolveHostIntegrationName(input.integration);
+			const detached = detachScopedDeliveryRequest({
+				integration: hostIntegrationScope(rawIntegration),
+				deliveryKey: input.deliveryKey,
+				events: input.events,
+				contentKey: input.contentKey,
+			});
+			return withInstanceLock(instanceId, async () => {
+				const record = await findInstanceRecord(readCatalog, instancesCache, instanceId, context);
+				if (record !== undefined && record.initialized !== false && record.archivedAt !== undefined) {
+					return lookupArchivedDeliveryReceipt(env.harness, instanceId, detached, context);
+				}
+				const { instance } = await openInstance(instanceId, context);
+				return commitScopedDelivery(env.harness, instanceId, instance, detached, context);
+			});
+		},
+		retryScheduling: (input: RetrySchedulingInput, context: Context = BACKGROUND_CONTEXT) => {
+			const instanceId = input.instanceId;
+			const expectedTaskId = input.expectedTaskId;
+			return withInstanceLock(instanceId, async () => {
+				assertPositiveSafeTaskId(expectedTaskId);
+				const { instance } = await openInstance(instanceId, context, false);
+				// eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- validated positive safe integer TaskId.
+				return instance.retryScheduling(expectedTaskId as Parameters<NetInstance["retryScheduling"]>[0], context);
+			});
+		},
+		listRevisions: (
+			instanceId: ConversationId,
+			options: { readonly afterSeq?: number | undefined; readonly limit?: number | undefined } = {},
+			context: Context = BACKGROUND_CONTEXT,
+		) => listInstanceRevisions(env, readCatalog, instancesCache, instanceId, options, context),
+		readRevision: (instanceId: ConversationId, seq: number, context: Context = BACKGROUND_CONTEXT) =>
+			readInstanceRevision(env, readCatalog, instancesCache, instanceId, seq, context),
+		settle: (input: SettleInput, context: Context = BACKGROUND_CONTEXT) => {
+			const instanceId = input.instanceId;
+			const opId = operationId(input.operationId);
+			const result = detachAgentResult(input.result);
+			return withInstanceLock(instanceId, async () => {
+				await openInstance(instanceId, context, true);
+				return deliverAgentResult(env.harness, instanceId, opId, result, context);
+			});
+		},
+		decide: (input: DecideInput, context: Context = BACKGROUND_CONTEXT) => {
+			const instanceId = input.instanceId;
+			const opId = operationId(input.operationId);
+			const decision = detachHumanDecision(input.decision);
+			return withInstanceLock(instanceId, async () => {
+				await openInstance(instanceId, context, true);
+				return deliverHumanDecision(env.harness, instanceId, opId, decision, context);
+			});
+		},
+		abort: (input: AbortInput, context: Context = BACKGROUND_CONTEXT) => {
+			const instanceId = input.instanceId;
+			const opId = input.operationId;
+			return withInstanceLock(instanceId, async () => {
+				const { instance } = await openInstance(instanceId, context, true);
+				const status = await instance.abort(opId, context);
+				// A missing worker definition can orphan the task without calling its abort handler.
+				await withdrawQueuedAgent(env.agentPort, instanceId, operationId(opId));
+				return status;
+			});
+		},
+		resolve: async (input: ResolveInput, context: Context = BACKGROUND_CONTEXT) => {
+			const instanceId = input.instanceId;
+			const opId = input.operationId;
+			const result = detachHandlerResultSafe(input.result);
+			return withInstanceLock(instanceId, async () => {
+				const { instance } = await openInstance(instanceId, context, true);
+				await withdrawEndedAgent(env, instance, opId, context);
+				return instance.resolve(opId, result, context);
+			});
+		},
+		raiseStartLimit: (input: RaiseStartLimitInput, context: Context = BACKGROUND_CONTEXT) => {
+			const instanceId = input.instanceId;
+			const ceiling = input.ceiling;
+			return withInstanceLock(instanceId, async () => {
+				const { instance } = await openInstance(instanceId, context);
+				return instance.raiseStartLimit(ceiling, context);
+			});
+		},
 		archive: (instanceId: ConversationId, context: Context = BACKGROUND_CONTEXT) =>
 			withInstanceLock(instanceId, () =>
 				archiveInstance(env, openInstance, compiled, instancesCache, instanceId, context),
@@ -1221,7 +1385,9 @@ function createHostOperations(
 		listInstances: (options: ListInstancesOptions = {}, context: Context = BACKGROUND_CONTEXT) =>
 			listAllInstances(env, readCatalog, openInstance, options, context),
 		listVersions: async (context: Context = BACKGROUND_CONTEXT) =>
-			Object.values((await readCatalog(context)).versions).sort((left, right) => left.deployedAt - right.deployedAt),
+			Object.values((await readCatalog(context)).versions)
+				.map(cloneStoredVersion)
+				.sort((left, right) => left.deployedAt - right.deployedAt),
 		inbox: (context: Context = BACKGROUND_CONTEXT) => collectInbox(env, readCatalog, openInstance, context),
 		snapshot: (instanceId: ConversationId, context: Context = BACKGROUND_CONTEXT) =>
 			readInstanceSnapshot(env, readCatalog, instancesCache, openInstance, instanceId, context),
@@ -1248,6 +1414,148 @@ function createInstanceMutex(): <T>(instanceId: ConversationId, run: () => Promi
 				tails.delete(key);
 			}
 		}
+	};
+}
+
+const DELIVER_INPUT_KEYS = new Set(["instanceId", "integration", "deliveryKey", "events", "contentKey"]);
+
+function assertValidDeliverInputShape(input: DeliverInput): void {
+	if (!isPlainObject(input)) {
+		throw new RangeError("deliver input must be a plain object");
+	}
+	assertAllowedKeys(input, DELIVER_INPUT_KEYS, "deliver input");
+}
+
+function resolveHostIntegrationName(integration: string | undefined): string {
+	if (integration === undefined) {
+		return "host";
+	}
+	if (typeof integration !== "string" || integration.length === 0) {
+		throw new RangeError("delivery integration must be a non-empty string");
+	}
+	return integration;
+}
+
+function detachTokenSafe(token: unknown): Token {
+	if (token === undefined) {
+		throw new RangeError("invalid token value: undefined is not valid JSON");
+	}
+	const cloned = cloneJsonIterative(token);
+	if (!cloned.ok) {
+		throw new RangeError(`invalid token value: ${cloned.reason}`);
+	}
+	return cloned.value;
+}
+
+function detachSignalPayload<T>(raw: T): T {
+	const cloned = raw === undefined ? { ok: false as const, reason: "missing" } : cloneJsonIterative(raw);
+	// Preserve unknown fields for closed-schema driver validation; pass null sentinel on malformed/over-deep input so driver returns "invalid".
+	// eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- validated by driver's closed pi-schema.
+	return (cloned.ok ? cloned.value : null) as T;
+}
+
+function assertResultKeys(result: Readonly<Record<string, unknown>>): void {
+	for (const key of Object.keys(result)) {
+		if (key !== "variant" && key !== "value") {
+			throw new RangeError(`unexpected property "${key}" on resolve result`);
+		}
+	}
+}
+
+function detachHandlerResultSafe(result: HandlerResult): HandlerResult {
+	if (!isPlainObject(result) || typeof result.variant !== "string" || result.variant.length === 0) {
+		throw new RangeError("resolve result must be a plain object with a non-empty string variant");
+	}
+	assertResultKeys(result);
+	return { variant: result.variant, value: detachTokenSafe(result.value) };
+}
+
+function detachAgentResult(result: AgentResult): AgentResult {
+	return detachSignalPayload(result);
+}
+
+function detachHumanDecision(decision: HumanDecision): HumanDecision {
+	return detachSignalPayload(decision);
+}
+
+function detachJsonRecord(record: Readonly<Record<string, JsonValue>>): Record<string, JsonValue> {
+	return Object.fromEntries(Object.entries(record).map(([k, v]) => [k, copyJson(v)]));
+}
+
+function detachDeployBindings(
+	bindings: Readonly<Record<string, DeclarativeDriverBinding>>,
+): Record<string, DeclarativeDriverBinding> {
+	return Object.fromEntries(
+		Object.entries(bindings).map(([name, binding]) => [
+			name,
+			{ driver: binding.driver, config: detachJsonRecord(binding.config) },
+		]),
+	);
+}
+
+function detachDeployIngress(
+	ingress: readonly DeclarativeIngressBinding[] | undefined,
+): readonly DeclarativeIngressBinding[] | undefined {
+	if (ingress === undefined) {
+		return undefined;
+	}
+	return ingress.map((item) => ({
+		id: item.id,
+		kind: item.kind,
+		source: item.source,
+		config: detachJsonRecord(item.config),
+		...(item.instanceId !== undefined ? { instanceId: item.instanceId } : {}),
+	}));
+}
+
+function detachDeployInput(input: DeployWorkflowInput): DeployWorkflowInput {
+	const ingress = detachDeployIngress(input.ingress);
+	return {
+		workflowId: input.workflowId,
+		pnetSource: input.pnetSource,
+		bindings: detachDeployBindings(input.bindings),
+		...(input.subFiles !== undefined ? { subFiles: { ...input.subFiles } } : {}),
+		...(ingress !== undefined ? { ingress } : {}),
+		...(input.startLimit !== undefined ? { startLimit: input.startLimit } : {}),
+	};
+}
+
+function detachPlaceTokenList(place: string, tokens: unknown): readonly Token[] {
+	if (!Array.isArray(tokens) || tokens.length === 0) {
+		throw new RangeError(`initialTokens for place "${place}" must be a non-empty array`);
+	}
+	const out: Token[] = [];
+	for (let i = 0; i < tokens.length; i += 1) {
+		if (!Object.hasOwn(tokens, i)) {
+			throw new RangeError(`initialTokens for place "${place}" contains a sparse array hole`);
+		}
+		out.push(detachTokenSafe(tokens[i]));
+	}
+	return out;
+}
+
+function detachInitialMarking(initialTokens: Marking | undefined): Marking | undefined {
+	if (initialTokens === undefined) {
+		return undefined;
+	}
+	if (!isPlainObject(initialTokens)) {
+		throw new RangeError("initialTokens must be a plain object mapping places to non-empty token arrays");
+	}
+	const entries = new Map<ReturnType<typeof placeId>, readonly Token[]>();
+	for (const [place, tokens] of Object.entries(initialTokens)) {
+		entries.set(placeId(place), detachPlaceTokenList(place, tokens));
+	}
+	return materializeMarking(entries);
+}
+
+function detachStartInput(input: StartInstanceInput): StartInstanceInput {
+	const initialTokens = detachInitialMarking(input.initialTokens);
+	return {
+		workflowId: input.workflowId,
+		...(input.versionId !== undefined ? { versionId: input.versionId } : {}),
+		...(initialTokens !== undefined ? { initialTokens } : {}),
+		...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
+		...(input.metadata !== undefined ? { metadata: detachJsonRecord(input.metadata) } : {}),
 	};
 }
 
@@ -1292,22 +1600,20 @@ function validateWorkflowCandidate(env: RuntimeEnvironment, input: DeployWorkflo
 		clock: env.clock,
 		startLimit: input.startLimit ?? env.defaultStartLimit,
 	});
-	validateDeclaredIngress(env.ingressRegistry, bound.net, lowered, input.ingress);
+	validateDeclaredIngress(env.ingressRegistry, bound.net, input.ingress);
 }
 
 function validateDeclaredIngress(
 	registry: IngressRegistry,
 	net: Net,
-	lowered: LoweredNet,
 	ingress: readonly DeclarativeIngressBinding[] | undefined,
 ): void {
-	const placeIds = new Set(net.places.map((p) => p.id));
-	const reserved = buildReservedPlaceSet(lowered);
+	const sourceIds = new Set(net.transitions.filter(isSourceTransition).map((transition) => transition.id));
 	const seenIds = new Set<string>();
 	const webhookPaths = new Set<string>();
 	for (const binding of ingress ?? []) {
 		assertUniqueSensorId(seenIds, binding.id);
-		validateOneIngressBinding(registry, placeIds, reserved, webhookPaths, binding);
+		validateOneIngressBinding(registry, sourceIds, webhookPaths, binding);
 	}
 }
 
@@ -1320,8 +1626,7 @@ function assertUniqueSensorId(seenIds: Set<string>, id: string): void {
 
 function validateOneIngressBinding(
 	registry: IngressRegistry,
-	placeIds: ReadonlySet<ReturnType<typeof placeId>>,
-	reserved: ReadonlySet<ReturnType<typeof placeId>>,
+	sourceIds: ReadonlySet<ReturnType<typeof transitionId>>,
 	webhookPaths: Set<string>,
 	binding: DeclarativeIngressBinding,
 ): void {
@@ -1329,11 +1634,11 @@ function validateOneIngressBinding(
 	if (sensor === undefined) {
 		throw new Error(`unknown ingress sensor kind: ${binding.kind}`);
 	}
-	const targetPlace = placeId(binding.place);
-	if (reserved.has(targetPlace) || !placeIds.has(targetPlace)) {
-		throw new Error(`ingress "${binding.id}" targets invalid or reserved place "${binding.place}"`);
+	const targetSource = transitionId(binding.source);
+	if (!sourceIds.has(targetSource)) {
+		throw new Error(`ingress "${binding.id}" targets unknown or non-source transition "${binding.source}"`);
 	}
-	sensor.validateConfig({ ...binding.config, place: binding.place });
+	sensor.validateConfig({ ...binding.config, source: binding.source });
 	checkDuplicateWebhookPath(binding, webhookPaths);
 }
 
@@ -1348,16 +1653,27 @@ function checkDuplicateWebhookPath(binding: DeclarativeIngressBinding, webhookPa
 	webhookPaths.add(normalized);
 }
 
+type InstanceLockFn = <T>(instanceId: ConversationId, fn: () => Promise<T>) => Promise<T>;
+
 function startInstance(
 	env: RuntimeEnvironment,
 	readCatalog: (context: Context) => Promise<WorkflowCatalogState>,
 	resolveCompiledVersion: (versionId: WorkflowVersionId, context: Context) => Promise<CompiledWorkflow>,
 	instancesCache: Map<string, StoredInstanceRecord>,
+	withInstanceLock: InstanceLockFn,
 	input: StartInstanceInput,
 	context: Context,
 ): Promise<StartInstanceResult> {
 	const startContext = withHostCloseSignal(context, env.closeController.signal);
-	const started = runStartInstance(env, readCatalog, resolveCompiledVersion, instancesCache, input, startContext);
+	const started = runStartInstance(
+		env,
+		readCatalog,
+		resolveCompiledVersion,
+		instancesCache,
+		withInstanceLock,
+		input,
+		startContext,
+	);
 	env.pendingStarts.add(started);
 	return started.finally(() => {
 		env.pendingStarts.delete(started);
@@ -1369,6 +1685,7 @@ async function runStartInstance(
 	readCatalog: (context: Context) => Promise<WorkflowCatalogState>,
 	resolveCompiledVersion: (versionId: WorkflowVersionId, context: Context) => Promise<CompiledWorkflow>,
 	instancesCache: Map<string, StoredInstanceRecord>,
+	withInstanceLock: InstanceLockFn,
 	input: StartInstanceInput,
 	startContext: Context,
 ): Promise<StartInstanceResult> {
@@ -1382,8 +1699,16 @@ async function runStartInstance(
 		);
 	}
 	const mergedInitial = mergeMarkings(workflow.lowered.initial, input.initialTokens);
-	validateInitialTokens(workflow.runtime.net, workflow.lowered, mergedInitial);
-	return createAndInitializeInstance(env, workflow, mergedInitial, instancesCache, input, startContext);
+	validateInitialTokens(workflow.runtime.net, mergedInitial);
+	return createAndInitializeInstance(
+		env,
+		workflow,
+		mergedInitial,
+		instancesCache,
+		withInstanceLock,
+		input,
+		startContext,
+	);
 }
 
 async function createAndInitializeInstance(
@@ -1391,57 +1716,57 @@ async function createAndInitializeInstance(
 	workflow: CompiledWorkflow,
 	mergedInitial: Marking,
 	instancesCache: Map<string, StoredInstanceRecord>,
+	withInstanceLock: InstanceLockFn,
 	input: StartInstanceInput,
 	startContext: Context,
 ): Promise<StartInstanceResult> {
 	throwIfAborted(startContext);
 	const conversation = await env.harness.createConversation({ ownership: { kind: "ownerless" } }, startContext);
-	throwIfAborted(startContext);
-	const createdAt = env.clock.now();
-	const record = buildInitialInstanceRecord(conversation.id, workflow, createdAt, mergedInitial, input);
-	await env.harness.commit((tx) => recordInstanceInTx(tx, record), startContext);
-	instancesCache.set(String(record.instanceId), record);
-	const netInstance = workflow.runtime.instance(env.harness, record.instanceId);
-	let admissionStarted = false;
-	let admissionCommitted = false;
-	try {
+	return withInstanceLock(conversation.id, async () => {
 		throwIfAborted(startContext);
-		// Activate manifest ingress sensors with buffered emissions, admit initial tokens before flushing, then mark initialized.
-		await env.ingressManager.startForInstanceWithSignal(
-			record.instanceId,
-			workflow.version.ingress,
-			netInstance,
-			startContext.abortSignal,
-			undefined,
-			record.initialized === false
-				? async () => {
-						admissionStarted = true;
-						admissionCommitted = await enqueuePendingInitialTokens(netInstance, record, startContext);
-					}
-				: undefined,
-		);
-		if (record.initialized === false) {
-			await markInstanceInitialized(env, record.instanceId, instancesCache, startContext);
+		const createdAt = env.clock.now();
+		const record = buildInitialInstanceRecord(conversation.id, workflow, createdAt, mergedInitial, input);
+		await env.harness.commit((tx) => recordInstanceInTx(tx, record), startContext);
+		instancesCache.set(String(record.instanceId), record);
+		const netInstance = managedInstance(workflow.runtime, env.harness, record.instanceId);
+		let admissionStarted = false;
+		let admissionCommitted = false;
+		try {
+			throwIfAborted(startContext);
+			await env.ingressManager.startForInstanceWithSignal(
+				record.instanceId,
+				workflow.version.ingress,
+				netInstance,
+				startContext.abortSignal,
+				undefined,
+				async () => {
+					admissionStarted = true;
+					await admitPendingInitialTokens(env, netInstance, record, instancesCache, startContext);
+					admissionCommitted = true;
+				},
+			);
+			// Once admission commits, sensors stay active & flushed even if caller canceled right after commit.
+			throwIfAborted(startContext);
+			return {
+				instanceId: record.instanceId,
+				workflowId: record.workflowId,
+				versionId: record.versionId,
+				createdAt,
+			};
+		} catch (error) {
+			await rollbackIfUncommitted(
+				env,
+				instancesCache,
+				record,
+				netInstance,
+				admissionStarted,
+				admissionCommitted,
+				error,
+				startContext,
+			);
+			throw error;
 		}
-		return {
-			instanceId: record.instanceId,
-			workflowId: record.workflowId,
-			versionId: record.versionId,
-			createdAt,
-		};
-	} catch (error) {
-		await rollbackIfUncommitted(
-			env,
-			instancesCache,
-			record,
-			netInstance,
-			admissionStarted,
-			admissionCommitted,
-			error,
-			startContext,
-		);
-		throw error;
-	}
+	});
 }
 
 function withHostCloseSignal(context: Context, closeSignal: AbortSignal): Context {
@@ -1457,16 +1782,33 @@ function buildInitialInstanceRecord(
 	mergedInitial: Marking,
 	input: StartInstanceInput,
 ): StoredInstanceRecord {
-	const hasInitial = Object.keys(mergedInitial).length > 0;
 	const initRequestId = input.requestId ?? `init:${String(instanceId)}`;
 	return {
 		instanceId,
 		workflowId: workflow.version.workflowId,
 		versionId: workflow.version.versionId,
 		createdAt,
-		initialized: !hasInitial,
-		...(hasInitial ? { initRequestId, pendingInitialTokens: markingToJsonRecord(mergedInitial) } : {}),
+		initialized: false,
+		initRequestId,
+		pendingInitialTokens: markingToJsonRecord(mergedInitial),
 		...(input.metadata !== undefined ? { metadata: { ...input.metadata } } : {}),
+	};
+}
+
+function checkReceiptsInitialized(initialized: unknown): void {
+	if (initialized !== true) throw new BrokenNetInstance("missing delivery receipts for initialized instance");
+}
+
+/** The host creates the receipts document at admission. A fresh draft later means that receipts were lost. */
+function managedInstance(runtime: Runtime, harness: Harness, instanceId: ConversationId): NetInstance {
+	const instance = runtime.instance(harness, instanceId);
+	return {
+		...instance,
+		deliverInTx: async (tx, events, at) => {
+			const receipts = await tx.doc(DeliveryReceiptsDoc, instanceId);
+			checkReceiptsInitialized(receipts.initialized);
+			return instance.deliverInTx(tx, events, at);
+		},
 	};
 }
 
@@ -1477,44 +1819,22 @@ async function admitPendingInitialTokens(
 	instancesCache: Map<string, StoredInstanceRecord>,
 	context: Context,
 ): Promise<void> {
-	await enqueuePendingInitialTokens(netInstance, record, context);
-	await markInstanceInitialized(env, record.instanceId, instancesCache, context);
-}
-
-function resolveInitialBatch(record: StoredInstanceRecord): Batch | undefined {
-	const pending = record.pendingInitialTokens;
-	if (pending === undefined || Object.keys(pending).length === 0) {
-		return undefined;
-	}
-	return {
-		requestId: record.initRequestId ?? `init:${String(record.instanceId)}`,
-		tokens: jsonRecordToMarking(pending),
-	};
-}
-
-async function enqueuePendingInitialTokens(
-	netInstance: NetInstance,
-	record: StoredInstanceRecord,
-	context: Context,
-): Promise<boolean> {
-	const batch = resolveInitialBatch(record);
-	if (batch === undefined) {
-		return false;
-	}
-	await netInstance.enqueue(batch, context);
-	return true;
-}
-
-async function markInstanceInitialized(
-	env: RuntimeEnvironment,
-	instanceId: ConversationId,
-	instancesCache: Map<string, StoredInstanceRecord>,
-	context: Context,
-): Promise<void> {
-	const updated = await env.harness.commit((tx) => markInstanceInitializedInTx(tx, instanceId), context);
+	const initialMarking = resolveInitialMarking(record);
+	const updated = await env.harness.commit(async (tx) => {
+		const result = await netInstance.initializeInTx(tx, initialMarking);
+		const receipts = await tx.doc(DeliveryReceiptsDoc, record.instanceId);
+		if (result.kind === "initialized") receipts.initialized = true;
+		checkReceiptsInitialized(receipts.initialized);
+		return markInstanceInitializedInTx(tx, record.instanceId);
+	}, context);
 	if (updated !== undefined) {
 		instancesCache.set(String(updated.instanceId), updated);
 	}
+}
+
+function resolveInitialMarking(record: StoredInstanceRecord): Marking {
+	const pending = record.pendingInitialTokens;
+	return pending === undefined ? {} : jsonRecordToMarking(pending);
 }
 
 function markingToJsonRecord(marking: Marking): Record<string, JsonValue[]> {
@@ -1551,7 +1871,7 @@ async function rollbackIfUncommitted(
 	if (admissionCommitted) {
 		return;
 	}
-	if (admissionStarted && (await shouldPreserveAdmissionRecord(env, netInstance, record, startError, context))) {
+	if (admissionStarted && (await shouldPreserveAdmissionRecord(env, netInstance, record, context))) {
 		return;
 	}
 	await rollbackFailedStart(env, instancesCache, record.instanceId, startError, context);
@@ -1560,22 +1880,13 @@ async function rollbackIfUncommitted(
 async function shouldPreserveAdmissionRecord(
 	env: RuntimeEnvironment,
 	netInstance: NetInstance,
-	record: StoredInstanceRecord,
-	startError: unknown,
+	_record: StoredInstanceRecord,
 	context: Context,
 ): Promise<boolean> {
-	if (isPolicyThrownError(startError)) {
-		return false;
-	}
-	const batch = resolveInitialBatch(record);
-	if (batch === undefined) {
-		return false;
-	}
-	const expectedKey = tokenKey(batch.tokens);
 	const readContext = withAbortSignal(env.closeController.signal, withoutAbortSignal(context));
 	try {
 		const state = await netInstance.state(readContext);
-		return hasMatchingIngress(state.log, batch.requestId, expectedKey);
+		return state.initialized;
 	} catch (readError) {
 		return isSessionFailedError(readError);
 	}
@@ -1583,15 +1894,6 @@ async function shouldPreserveAdmissionRecord(
 
 function isSessionFailedError(error: unknown): boolean {
 	return error instanceof Error && error.name === "SessionFailed";
-}
-
-function hasMatchingIngress(
-	log: readonly { readonly kind: string; readonly requestId?: string; readonly tokens?: Marking }[],
-	requestId: string,
-	expectedKey: string,
-): boolean {
-	const entry = log.find((item) => item.kind === "ingress" && item.requestId === requestId);
-	return entry?.tokens !== undefined && tokenKey(entry.tokens) === expectedKey;
 }
 
 async function rollbackFailedStart(
@@ -1619,40 +1921,10 @@ async function rollbackFailedStart(
 	}
 }
 
-function validateInitialTokens(net: Net, lowered: LoweredNet, marking: Marking): void {
-	const places = new Map(net.places.map((p) => [p.id, p]));
-	const reserved = buildReservedPlaceSet(lowered);
-	for (const [rawPlace, tokens] of Object.entries(marking)) {
-		const id = placeId(rawPlace);
-		validatePlaceTokens(places.get(id), reserved.has(id), id, tokens);
-	}
-}
-
-function buildReservedPlaceSet(lowered: LoweredNet): ReadonlySet<ReturnType<typeof placeId>> {
-	const reserved = new Set<ReturnType<typeof placeId>>();
-	for (const handler of lowered.handlers) {
-		reserved.add(busyPlaceId(handler.id));
-		reserved.add(resultPlaceId(handler.id));
-	}
-	return reserved;
-}
-
-function validatePlaceTokens(
-	place: Net["places"][number] | undefined,
-	isReserved: boolean,
-	id: ReturnType<typeof placeId>,
-	tokens: readonly Token[],
-): void {
-	if (isReserved) {
-		throw new Error(`initial tokens cannot target reserved place ${id}`);
-	}
-	if (place === undefined) {
-		throw new Error(`initial tokens reference unknown place ${id}`);
-	}
-	for (const token of tokens) {
-		if (!place.colourSet.contains(token)) {
-			throw new Error(`token ${JSON.stringify(token)} is not valid for place ${id} (${place.colourSet.name})`);
-		}
+function validateInitialTokens(net: Net, marking: Marking): void {
+	const problems = markingProblems(net, marking);
+	if (problems.length > 0) {
+		throw new Error(`invalid initialTokens: ${problems.join("; ")}`);
 	}
 }
 
@@ -1671,18 +1943,75 @@ function mergeMarkings(base: Marking, extra: Marking | undefined): Marking {
 	if (extra === undefined) {
 		return base;
 	}
-	const combined: Record<string, Token[]> = {};
+	const combined = new Map<ReturnType<typeof placeId>, Token[]>();
 	appendMarkingEntries(combined, base);
 	appendMarkingEntries(combined, extra);
-	return combined;
+	return materializeMarking(combined);
 }
 
-function appendMarkingEntries(target: Record<string, Token[]>, source: Marking): void {
+function appendMarkingEntries(target: Map<ReturnType<typeof placeId>, Token[]>, source: Marking): void {
 	for (const [place, tokens] of Object.entries(source)) {
 		const id = placeId(place);
-		const list = target[id] ?? [];
-		list.push(...tokens);
-		target[id] = list;
+		const list = target.get(id) ?? [];
+		for (const token of tokens) {
+			list.push(token);
+		}
+		target.set(id, list);
+	}
+}
+
+function materializeMarking(entries: ReadonlyMap<ReturnType<typeof placeId>, readonly Token[]>): Marking {
+	const result: Record<string, readonly Token[]> = {};
+	for (const [id, tokens] of entries) {
+		Object.defineProperty(result, id, { value: tokens, enumerable: true, configurable: true, writable: true });
+	}
+	return result;
+}
+
+function assertOpenableInstance(
+	record: StoredInstanceRecord | undefined,
+	instanceId: ConversationId,
+	allowArchived: boolean,
+	allowUninitialized: boolean,
+): StoredInstanceRecord {
+	if (record === undefined) {
+		throw new Error(`unknown instance ${String(instanceId)}`);
+	}
+	checkInstanceStateFlags(record, instanceId, allowArchived, allowUninitialized);
+	return record;
+}
+
+function checkInstanceStateFlags(
+	record: StoredInstanceRecord,
+	instanceId: ConversationId,
+	allowArchived: boolean,
+	allowUninitialized: boolean,
+): void {
+	if (!allowArchived && record.archivedAt !== undefined) {
+		throw new Error(`instance ${String(instanceId)} is archived`);
+	}
+	if (!allowUninitialized && record.initialized === false) {
+		throw new Error(`instance ${String(instanceId)} is still starting`);
+	}
+}
+
+function cloneInstanceRecord(record: StoredInstanceRecord): StoredInstanceRecord {
+	return {
+		...record,
+		...(record.metadata !== undefined ? { metadata: detachJsonRecord(record.metadata) } : {}),
+		...(record.pendingInitialTokens !== undefined
+			? {
+					pendingInitialTokens: Object.fromEntries(
+						Object.entries(record.pendingInitialTokens).map(([k, v]) => [k, v.map((item) => copyJson(item))]),
+					),
+				}
+			: {}),
+	};
+}
+
+function assertPositiveSafeTaskId(expectedTaskId: number): void {
+	if (!Number.isSafeInteger(expectedTaskId) || expectedTaskId <= 0) {
+		throw new RangeError(`expectedTaskId must be a positive safe integer, got ${String(expectedTaskId)}`);
 	}
 }
 
@@ -1696,24 +2025,123 @@ async function archiveInstance(
 ): Promise<StoredInstanceRecord> {
 	const { record, instance } = await openInstance(instanceId, context, true);
 	if (record.archivedAt !== undefined) {
-		return record;
+		return cloneInstanceRecord(record);
 	}
+	throwIfAborted(context);
 	await assertArchivable(env.harness, instance, instanceId, context);
-	await env.ingressManager.stopForInstance(instanceId);
+	throwIfAborted(context);
+	let archivedCommitted = false;
 	try {
+		await env.ingressManager.stopForInstance(instanceId);
 		await assertArchivable(env.harness, instance, instanceId, context);
+		const archivedAt = env.clock.now();
+		const updated = await env.harness.commit((tx) => archiveInstanceInTx(tx, instanceId, archivedAt), context);
+		if (updated === undefined) {
+			throw new Error(`unknown instance ${String(instanceId)}`);
+		}
+		archivedCommitted = true;
+		instancesCache.set(String(updated.instanceId), cloneInstanceRecord(updated));
+		return cloneInstanceRecord(updated);
 	} catch (error) {
-		const workflow = compiled.get(record.versionId);
-		await env.ingressManager.startForInstance(instanceId, workflow?.version.ingress, instance).catch(() => undefined);
+		await restoreSensorsAfterFailedArchive(env, compiled, record, instance, archivedCommitted, error);
 		throw error;
 	}
-	const archivedAt = env.clock.now();
-	const updated = await env.harness.commit((tx) => archiveInstanceInTx(tx, instanceId, archivedAt), context);
-	if (updated === undefined) {
+}
+
+async function restoreSensorsAfterFailedArchive(
+	env: RuntimeEnvironment,
+	compiled: ReadonlyMap<WorkflowVersionId, CompiledWorkflow>,
+	record: StoredInstanceRecord,
+	instance: NetInstance,
+	archivedCommitted: boolean,
+	originalError: unknown,
+): Promise<void> {
+	if (archivedCommitted || env.closeController.signal.aborted) {
+		return;
+	}
+	const workflow = compiled.get(record.versionId);
+	try {
+		await env.ingressManager.startForInstance(record.instanceId, workflow?.version.ingress, instance, true);
+	} catch (restoreError) {
+		throw new AggregateError([originalError, restoreError], "archive failed and restoring ingress sensors failed", {
+			cause: restoreError,
+		});
+	}
+}
+
+async function findStoredInstanceAndVersion(
+	readCatalog: (context: Context) => Promise<WorkflowCatalogState>,
+	instancesCache: Map<string, StoredInstanceRecord>,
+	instanceId: ConversationId,
+	context: Context,
+): Promise<{ readonly record: StoredInstanceRecord; readonly version: StoredWorkflowVersion }> {
+	const record = await findInstanceRecord(readCatalog, instancesCache, instanceId, context);
+	if (record === undefined) {
 		throw new Error(`unknown instance ${String(instanceId)}`);
 	}
-	instancesCache.set(String(updated.instanceId), updated);
-	return updated;
+	if (record.initialized === false) {
+		throw new Error(`instance ${String(instanceId)} is still starting`);
+	}
+	const catalog = await readCatalog(context);
+	const version = Object.hasOwn(catalog.versions, record.versionId) ? catalog.versions[record.versionId] : undefined;
+	if (version === undefined) {
+		throw new Error(`unknown workflow version ${record.versionId}`);
+	}
+	return { record, version };
+}
+
+async function listInstanceRevisions(
+	env: RuntimeEnvironment,
+	readCatalog: (context: Context) => Promise<WorkflowCatalogState>,
+	instancesCache: Map<string, StoredInstanceRecord>,
+	instanceId: ConversationId,
+	options: { readonly afterSeq?: number | undefined; readonly limit?: number | undefined },
+	context: Context,
+): Promise<RevisionPage> {
+	if (env.revisionStore === undefined) {
+		throw new Error("historical revision paging requires SQLite-backed host storage");
+	}
+	await findStoredInstanceAndVersion(readCatalog, instancesCache, instanceId, context);
+	return env.revisionStore.listRevisions(instanceId, options, context);
+}
+
+async function readInstanceRevision(
+	env: RuntimeEnvironment,
+	readCatalog: (context: Context) => Promise<WorkflowCatalogState>,
+	instancesCache: Map<string, StoredInstanceRecord>,
+	instanceId: ConversationId,
+	seq: number,
+	context: Context,
+): Promise<MaterializedRevision> {
+	if (env.revisionStore === undefined) {
+		throw new Error("historical revision playback requires SQLite-backed host storage");
+	}
+	const { record, version } = await findStoredInstanceAndVersion(readCatalog, instancesCache, instanceId, context);
+	const fallbackBudget: StartBudget = {
+		ceiling: version.startLimit ?? env.defaultStartLimit,
+		used: 0,
+		paused: false,
+	};
+	const materialized = await env.revisionStore.readRevision(instanceId, seq, fallbackBudget, context);
+	assertRevisionGraphVersion(materialized, record.versionId);
+	return materialized;
+}
+
+function assertRevisionGraphVersion(materialized: MaterializedRevision, versionId: WorkflowVersionId): void {
+	const actual = materialized.snapshot.graphVersion;
+	if (actual !== versionId) {
+		throw new Error(
+			`revision ${String(materialized.seq)} graphVersion "${actual}" does not match instance version "${versionId}"`,
+		);
+	}
+}
+
+function checkSchedulingArchivable(instanceId: ConversationId, scheduling: SchedulingStatus): void {
+	if (scheduling.status === "scheduled" || scheduling.status === "faulted" || scheduling.status === "blocked") {
+		throw new Error(
+			`cannot archive instance ${String(instanceId)} while scheduling is ${scheduling.status}; settle or retryScheduling first`,
+		);
+	}
 }
 
 async function assertArchivable(
@@ -1722,17 +2150,17 @@ async function assertArchivable(
 	instanceId: ConversationId,
 	context: Context,
 ): Promise<void> {
-	const [budget, inFlight, pending, inspection] = await Promise.all([
-		instance.budget(context),
-		instance.inFlight(context),
-		listPendingOps(harness, instanceId, context),
-		harness.inspect(context),
-	]);
+	const [{ state, scheduling }, pending, inspection] = await readStableInstance(harness, instanceId, () =>
+		Promise.all([instance.inspect(context), listPendingOps(harness, instanceId, context), harness.inspect(context)]),
+	);
+	const { budget } = state;
+	const inFlight = Object.values(state.activeFirings);
 	if (budget.paused) {
 		throw new Error(
 			`cannot archive paused instance ${String(instanceId)} (start limit ${String(budget.ceiling)} reached); raiseStartLimit first`,
 		);
 	}
+	checkSchedulingArchivable(instanceId, scheduling);
 	const hasLiveTasks = inspection.tasks.some((task) => task.record.conversationId === instanceId);
 	if (inFlight.length > 0 || pending.length > 0 || hasLiveTasks) {
 		throw new Error(
@@ -1760,7 +2188,11 @@ type OpenInstanceFn = (
 	instanceId: ConversationId,
 	context: Context,
 	allowArchived?: boolean,
-) => Promise<{ readonly record: StoredInstanceRecord; readonly instance: NetInstance }>;
+) => Promise<{
+	readonly record: StoredInstanceRecord;
+	readonly instance: NetInstance;
+	readonly workflow: CompiledWorkflow;
+}>;
 
 async function listAllInstances(
 	env: RuntimeEnvironment,
@@ -1780,6 +2212,9 @@ async function listAllInstances(
 }
 
 function matchesInstanceFilter(record: StoredInstanceRecord, options: ListInstancesOptions): boolean {
+	if (record.initialized === false) {
+		return false;
+	}
 	if (options.includeArchived !== true && record.archivedAt !== undefined) {
 		return false;
 	}
@@ -1792,19 +2227,17 @@ async function summarizeInstance(
 	instance: NetInstance,
 	context: Context,
 ): Promise<InstanceSummary> {
-	const [budget, inFlight, pending] = await Promise.all([
-		instance.budget(context),
-		instance.inFlight(context),
-		listPendingOps(harness, record.instanceId, context),
-	]);
+	const [state, pending] = await readStableInstance(harness, record.instanceId, () =>
+		Promise.all([instance.state(context), listPendingOps(harness, record.instanceId, context)]),
+	);
 	return {
 		instanceId: record.instanceId,
 		workflowId: record.workflowId,
 		versionId: record.versionId,
 		createdAt: record.createdAt,
 		...(record.archivedAt !== undefined ? { archivedAt: record.archivedAt } : {}),
-		budget,
-		inFlightCount: inFlight.length,
+		budget: state.budget,
+		inFlightCount: Object.keys(state.activeFirings).length,
 		pendingCount: pending.length,
 	};
 }
@@ -1816,73 +2249,86 @@ async function collectInbox(
 	context: Context,
 ): Promise<InboxSnapshot> {
 	const catalog = await readCatalog(context);
-	const inspection = await env.harness.inspect(context);
-	const liveOpsByConversation = groupLiveOpsByConversation(inspection.tasks);
-	const active = Object.values(catalog.instances).filter((record) => record.archivedAt === undefined);
+	const active = Object.values(catalog.instances).filter(
+		(record) => record.archivedAt === undefined && record.initialized !== false,
+	);
 	const pendingOps: InboxPendingItem[] = [];
 	const faultedOps: FaultedOperationItem[] = [];
 	const pausedBudgets: PausedBudgetItem[] = [];
+	const schedulingFaults: SchedulingFaultItem[] = [];
+	const brokenInstances: BrokenInstanceItem[] = [];
 	for (const record of active) {
 		await collectInstanceInbox(
 			env.harness,
 			openInstance,
 			record,
-			liveOpsByConversation,
-			{ pendingOps, faultedOps, pausedBudgets },
+			{ pendingOps, faultedOps, pausedBudgets, schedulingFaults, brokenInstances },
 			context,
 		);
 	}
-	return { pendingOps, faultedOps, pausedBudgets };
+	return { pendingOps, faultedOps, pausedBudgets, schedulingFaults, brokenInstances };
 }
 
-function groupLiveOpsByConversation(
-	tasks: readonly {
-		readonly record: { readonly conversationId: ConversationId; readonly input: JsonValue };
-		readonly state: { readonly kind: string };
-	}[],
-): ReadonlyMap<string, ReadonlySet<string>> {
-	const map = new Map<string, Set<string>>();
-	for (const task of tasks) {
-		const opId = extractTaskOperationId(task.record.input);
-		const convKey = String(task.record.conversationId);
-		if (task.state.kind !== "blocked" && opId !== undefined) {
-			const set = map.get(convKey) ?? new Set<string>();
-			set.add(opId);
-			map.set(convKey, set);
-		}
-	}
-	return map;
-}
-
-function extractTaskOperationId(input: JsonValue): string | undefined {
-	if (!isJsonObject(input)) {
-		return undefined;
-	}
-	return typeof input.id === "string" && input.id !== "" ? input.id : undefined;
-}
-
-function isJsonObject(value: JsonValue): value is Readonly<Record<string, JsonValue>> {
-	return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+type InboxAccumulator = {
+	readonly pendingOps: InboxPendingItem[];
+	readonly faultedOps: FaultedOperationItem[];
+	readonly pausedBudgets: PausedBudgetItem[];
+	readonly schedulingFaults: SchedulingFaultItem[];
+	readonly brokenInstances: BrokenInstanceItem[];
+};
 
 async function collectInstanceInbox(
 	harness: Harness,
 	openInstance: OpenInstanceFn,
 	record: StoredInstanceRecord,
-	liveOpsByConversation: ReadonlyMap<string, ReadonlySet<string>>,
-	acc: {
-		readonly pendingOps: InboxPendingItem[];
-		readonly faultedOps: FaultedOperationItem[];
-		readonly pausedBudgets: PausedBudgetItem[];
-	},
+	acc: InboxAccumulator,
 	context: Context,
 ): Promise<void> {
-	const { instance } = await openInstance(record.instanceId, context);
-	const [pending, inFlight, budget] = await Promise.all([
-		listPendingOps(harness, record.instanceId, context),
-		instance.inFlight(context),
-		instance.budget(context),
-	]);
+	try {
+		const { record: currentRecord, instance } = await openInstance(record.instanceId, context, true);
+		if (currentRecord.archivedAt !== undefined) {
+			return;
+		}
+		await readActiveInstanceInbox(harness, instance, currentRecord, acc, context);
+	} catch (error) {
+		throwIfAborted(context);
+		const local = requireLocalInstanceError(error);
+		acc.brokenInstances.push({
+			instanceId: record.instanceId,
+			workflowId: record.workflowId,
+			versionId: record.versionId,
+			message: local.message,
+		});
+	}
+}
+
+// Durable 1.11 reports incompatible definitions as ordinary errors. Only these instance documents are local to the inbox row.
+const incompatibleDocument =
+	/^Document \d+ \(petrus\.(?:net-instance|scheduler|pending-ops)\) (?:has newer version \d+ than \d+|requires migration from version \d+|does not match the supplied definition semantics)$/;
+
+function requireLocalInstanceError(error: unknown): Error {
+	if (error instanceof BrokenNetInstance || (error instanceof Error && incompatibleDocument.test(error.message))) {
+		return error;
+	}
+	throw error;
+}
+
+async function readActiveInstanceInbox(
+	harness: Harness,
+	instance: NetInstance,
+	record: StoredInstanceRecord,
+	acc: InboxAccumulator,
+	context: Context,
+): Promise<void> {
+	const { pending, scheduling, budget, faulted } = await readStableInstance(harness, record.instanceId, async () => {
+		const [ops, inspection] = await Promise.all([
+			listPendingOps(harness, record.instanceId, context),
+			instance.inspect(context),
+		]);
+		const faults = await faultedFirings(harness, record, Object.values(inspection.state.activeFirings), ops, context);
+		return { pending: ops, scheduling: inspection.scheduling, budget: inspection.state.budget, faulted: faults };
+	});
+	acc.faultedOps.push(...faulted);
 	for (const op of pending) {
 		acc.pendingOps.push({ ...op, workflowId: record.workflowId, versionId: record.versionId });
 	}
@@ -1894,20 +2340,50 @@ async function collectInstanceInbox(
 			budget,
 		});
 	}
-	const liveOpIds = liveOpsByConversation.get(String(record.instanceId));
-	appendFaultedOps(record, inFlight, pending, liveOpIds, acc.faultedOps);
+	if (scheduling.status === "faulted" || scheduling.status === "blocked") {
+		acc.schedulingFaults.push({
+			instanceId: record.instanceId,
+			workflowId: record.workflowId,
+			versionId: record.versionId,
+			status: scheduling,
+		});
+	}
 }
 
-function appendFaultedOps(
+async function withdrawEndedAgent(
+	env: RuntimeEnvironment,
+	instance: NetInstance,
+	opId: string,
+	context: Context,
+): Promise<void> {
+	if (env.agentPort?.withdrawQueued === undefined) return;
+	const firing = (await instance.inFlight(context)).find((op) => op.id === opId);
+	if (firing === undefined) throw new BrokenNetInstance(`no active firing ${opId}`);
+	// Do not skip withdrawal if the coordinator ends between this read and the resolution transaction.
+	if ((await coordinatorStatus(env.harness, firing, context)) !== "terminal")
+		throw new Error(`the coordinator of firing ${opId} has not ended`);
+	await withdrawQueuedAgent(env.agentPort, instance.conversationId, operationId(opId));
+}
+
+async function coordinatorStatus(harness: Harness, op: ActiveFiring, context: Context): Promise<string | undefined> {
+	// eslint-disable-next-line @typescript-eslint/no-unsafe-type-assertion -- stored coordinatorTaskId is a Durable TaskId.
+	const task = await harness.getTask(op.coordinatorTaskId as Parameters<Harness["getTask"]>[0], context);
+	return task?.state.status;
+}
+
+async function faultedFirings(
+	harness: Harness,
 	record: StoredInstanceRecord,
-	inFlight: readonly Operation[],
+	inFlight: readonly ActiveFiring[],
 	pending: readonly PendingOp[],
-	liveOpIds: ReadonlySet<string> | undefined,
-	target: FaultedOperationItem[],
-): void {
+	context: Context,
+): Promise<FaultedOperationItem[]> {
+	const target: FaultedOperationItem[] = [];
 	const pendingIds = new Set<string>(pending.map((op) => op.operationId));
-	for (const op of inFlight) {
-		if (!pendingIds.has(op.id) && liveOpIds?.has(op.id) !== true) {
+	const candidates = inFlight.filter((op) => !pendingIds.has(op.id));
+	for (const op of candidates) {
+		const status = await coordinatorStatus(harness, op, context);
+		if (status === undefined || status === "terminal") {
 			target.push({
 				instanceId: record.instanceId,
 				workflowId: record.workflowId,
@@ -1918,6 +2394,7 @@ function appendFaultedOps(
 			});
 		}
 	}
+	return target;
 }
 
 async function readInstanceSnapshot(
@@ -1929,16 +2406,13 @@ async function readInstanceSnapshot(
 	context: Context,
 ): Promise<InstanceSnapshot | undefined> {
 	const record = await findInstanceRecord(readCatalog, instancesCache, instanceId, context);
-	if (record === undefined) {
+	if (record === undefined || record.initialized === false) {
 		return undefined;
 	}
 	const { instance } = await openInstance(instanceId, context, true);
-	const [state, budget, inFlight, pendingOps] = await Promise.all([
-		instance.state(context),
-		instance.budget(context),
-		instance.inFlight(context),
-		listPendingOps(env.harness, instanceId, context),
-	]);
+	const [{ state, scheduling }, pendingOps] = await readStableInstance(env.harness, instanceId, () =>
+		Promise.all([instance.inspect(context), listPendingOps(env.harness, instanceId, context)]),
+	);
 	return {
 		instanceId: record.instanceId,
 		workflowId: record.workflowId,
@@ -1946,9 +2420,10 @@ async function readInstanceSnapshot(
 		createdAt: record.createdAt,
 		...(record.archivedAt !== undefined ? { archivedAt: record.archivedAt } : {}),
 		state,
-		budget,
-		inFlight,
+		budget: state.budget,
+		inFlight: Object.values(state.activeFirings),
 		pendingOps,
+		scheduling,
 	};
 }
 
@@ -1959,10 +2434,20 @@ function subscribeListener(set: Set<() => void>, listener: () => void): () => vo
 	};
 }
 
+function invokeVoidListenerRaw(listener: () => unknown): unknown {
+	return listener();
+}
+
 function notifyChangeListeners(listeners: ReadonlySet<() => void>): void {
 	for (const listener of [...listeners]) {
 		try {
-			listener();
+			const outcome = invokeVoidListenerRaw(listener);
+			if (outcome !== undefined) {
+				Promise.resolve(outcome).then(
+					() => undefined,
+					() => undefined,
+				);
+			}
 		} catch {
 			// Isolate host commit observers from listener errors.
 		}

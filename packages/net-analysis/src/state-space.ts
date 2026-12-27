@@ -1,5 +1,5 @@
 import type { BindingElement, Marking, Net, Token, Transition, TransitionId } from "@petrus/petri-net";
-import { enabledElements, fire, tokenKey } from "@petrus/petri-net";
+import { enabledAutomaticElements, fire, isHandlerTransition, tokenKey } from "@petrus/petri-net";
 
 /** A state of a state space: the index of its marking in `StateSpace.markings`. The initial marking is state 0. */
 export type StateId = number;
@@ -132,9 +132,7 @@ type Search = {
  * A `maxStates` that is not a positive integer is a bug in the caller, so it throws a RangeError.
  */
 export function exploreStateSpace(net: Net, initial: Marking, limits: StateSpaceLimits): StateSpace {
-	if (!Number.isSafeInteger(limits.maxStates) || limits.maxStates < 1) {
-		throw new RangeError(`maxStates must be a positive integer, not ${String(limits.maxStates)}`);
-	}
+	validateExplorationInput(net, limits);
 	const transitions = new Map(net.transitions.map((transition) => [transition.id, transition]));
 	const root = cloneMarking(initial);
 	const search: Search = { markings: [root], parents: [undefined], successors: [], index: new Map() };
@@ -151,6 +149,21 @@ export function exploreStateSpace(net: Net, initial: Marking, limits: StateSpace
 	return { ...space, complete: true };
 }
 
+function validateExplorationInput(net: Net, limits: StateSpaceLimits): void {
+	if (!Number.isSafeInteger(limits.maxStates) || limits.maxStates < 1) {
+		throw new RangeError(`maxStates must be a positive integer, not ${String(limits.maxStates)}`);
+	}
+	requirePlainNet(net);
+}
+
+function requirePlainNet(net: Net): void {
+	if (net.transitions.some(isHandlerTransition)) {
+		throw new RangeError(
+			"exploreStateSpace requires a plain net without variant transitions; use createAnalysisContext",
+		);
+	}
+}
+
 /** The outgoing edges of one state, or `undefined` when a new marking would exceed the limit. */
 function successorsOf(
 	search: Search,
@@ -159,7 +172,7 @@ function successorsOf(
 	maxStates: number,
 ): readonly Edge[] | undefined {
 	const edges: Edge[] = [];
-	for (const element of enabledElements(state.net, state.marking)) {
+	for (const element of enabledAutomaticElements(state.net, state.marking)) {
 		const edge = edgeTo(search, { from: state.from, element }, occur(transitions, element, state.marking), maxStates);
 		if (edge === undefined) {
 			return undefined;
@@ -189,9 +202,12 @@ function edgeTo(search: Search, occurrence: Omit<Edge, "to">, next: Marking, max
 /** Fires an element that `enabledElements` listed. A failure would be a bug in `petri-net`, so it throws. */
 function occur(transitions: ReadonlyMap<TransitionId, Transition>, element: BindingElement, marking: Marking): Marking {
 	const transition = transitions.get(element.transition);
-	const fired = transition === undefined ? undefined : fire(transition, element.binding, marking);
+	const fired =
+		transition === undefined || isHandlerTransition(transition)
+			? undefined
+			: fire(transition, element.binding, marking);
 	if (fired?.ok !== true) {
-		// Stryker disable next-line StringLiteral: enabledElements lists only elements that fire, so no test reaches this line.
+		// Stryker disable next-line StringLiteral: enabledAutomaticElements lists only elements that fire, so no test reaches this line.
 		throw new Error(`the enabled element of ${element.transition} did not fire`);
 	}
 	return fired.value;

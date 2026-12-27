@@ -54,6 +54,8 @@ test("a human decision sends the chosen variant with its trimmed note, and an em
 				pendingOp({ operationId: "op-2", allowedVariants: ["yes", "no"] }),
 			],
 			faultedOps: [],
+			schedulingFaults: [],
+			brokenInstances: [],
 			pausedBudgets: [],
 		},
 	});
@@ -88,7 +90,9 @@ test("approval notes stay scoped to their instance when two instances share an o
 		prompt: "Approve PR 45?",
 		allowedVariants: ["yes"],
 	});
-	const host = fakeHost({ inbox: { pendingOps: [op8, op45], faultedOps: [], pausedBudgets: [] } });
+	const host = fakeHost({
+		inbox: { pendingOps: [op8, op45], faultedOps: [], schedulingFaults: [], brokenInstances: [], pausedBudgets: [] },
+	});
 	show(host);
 	const cards = await screen.findAllByRole("listitem", { name: "Decision approve/1" });
 	expect(cards).toHaveLength(2);
@@ -100,7 +104,13 @@ test("approval notes stay scoped to their instance when two instances share an o
 		target: { value: "only for instance 8" },
 	});
 	// Instance 8 settles elsewhere; only instance 45 remains with the same operationId.
-	host.state.inbox = { pendingOps: [op45], faultedOps: [], pausedBudgets: [] };
+	host.state.inbox = {
+		pendingOps: [op45],
+		faultedOps: [],
+		schedulingFaults: [],
+		brokenInstances: [],
+		pausedBudgets: [],
+	};
 	host.push("api/events/inbox", host.state.inbox);
 	await waitFor(() => {
 		expect(screen.getAllByRole("listitem", { name: "Decision approve/1" })).toHaveLength(1);
@@ -116,13 +126,21 @@ test("approval notes stay scoped to their instance when two instances share an o
 });
 
 test("a successful command loads the inbox, the alerts and the instances again", async () => {
-	const host = fakeHost({ inbox: { pendingOps: [pendingOp()], faultedOps: [], pausedBudgets: [] } });
+	const host = fakeHost({
+		inbox: {
+			pendingOps: [pendingOp()],
+			faultedOps: [],
+			schedulingFaults: [],
+			brokenInstances: [],
+			pausedBudgets: [],
+		},
+	});
 	show(host);
 	const decision = await card("Decision op-1");
 	await waitFor(() => {
 		expect(host.gets("api/instances")).toBe(1);
 	});
-	host.state.inbox = { pendingOps: [], faultedOps: [], pausedBudgets: [] };
+	host.state.inbox = { pendingOps: [], faultedOps: [], schedulingFaults: [], brokenInstances: [], pausedBudgets: [] };
 	fireEvent.click(within(decision).getByRole("button", { name: "yes" }));
 	expect(await screen.findByText("Nothing needs you.")).toBeDefined();
 	expect([host.gets("api/inbox"), host.gets("api/alerts"), host.gets("api/instances")]).toStrictEqual([2, 2, 2]);
@@ -133,6 +151,8 @@ test("abort ends a pending operation and a faulted one", async () => {
 		inbox: {
 			pendingOps: [pendingOp({ operationId: "op-3", kind: "agent", transition: "draft" })],
 			faultedOps: [faultedOp()],
+			schedulingFaults: [],
+			brokenInstances: [],
 			pausedBudgets: [],
 		},
 	});
@@ -152,6 +172,8 @@ test("resolve sends the chosen variant with the JSON value, and a value that is 
 		inbox: {
 			pendingOps: [],
 			faultedOps: [faultedOp({ allowedVariants: ["passed", "failed"] }), faultedOp({ operationId: "op-10" })],
+			schedulingFaults: [],
+			brokenInstances: [],
 			pausedBudgets: [],
 		},
 	});
@@ -188,6 +210,8 @@ test("a paused budget offers twice its ceiling, takes only a higher whole ceilin
 		inbox: {
 			pendingOps: [],
 			faultedOps: [],
+			schedulingFaults: [],
+			brokenInstances: [],
 			pausedBudgets: [{ instanceId: 4, workflowId: "scale", budget: { ceiling: 8, used: 8, paused: true } }],
 		},
 	});
@@ -212,6 +236,8 @@ test("Open Chat asks Antigravity to open the conversation of an agent operation 
 		inbox: {
 			pendingOps: [pendingOp({ operationId: "op-3", kind: "agent", conversationId: "conv-3" })],
 			faultedOps: [],
+			schedulingFaults: [],
+			brokenInstances: [],
 			pausedBudgets: [],
 		},
 		alerts: [{ at: 42, conversationId: "conv-7", operationIds: ["op-5", "op-6"], reason: "stopped early" }],
@@ -270,6 +296,8 @@ test("standalone, with no bridge, the panel hides Open Chat and Open .pnet", asy
 		inbox: {
 			pendingOps: [pendingOp({ operationId: "op-3", kind: "agent", conversationId: "conv-3" })],
 			faultedOps: [],
+			schedulingFaults: [],
+			brokenInstances: [],
 			pausedBudgets: [],
 		},
 		instances: [instance({ metadata: { netFile: "/work/review.pnet" } })],
@@ -297,6 +325,8 @@ test("each push of the inbox feed replaces the inbox and loads the instances aga
 	host.push("api/events/inbox", {
 		pendingOps: [pendingOp({ operationId: "op-8" })],
 		faultedOps: [],
+		schedulingFaults: [],
+		brokenInstances: [],
 		pausedBudgets: [],
 	});
 	expect(await card("Decision op-8")).toBeDefined();
@@ -304,7 +334,13 @@ test("each push of the inbox feed replaces the inbox and loads the instances aga
 	expect(await screen.findByRole("tab", { name: "Instances (1)" })).toBeDefined();
 	host.fail("api/events/inbox");
 	expect(screen.getByTitle("Inbox feed").textContent).toBe("Offline");
-	host.push("api/events/inbox", { pendingOps: "none", faultedOps: [], pausedBudgets: [] });
+	host.push("api/events/inbox", {
+		pendingOps: "none",
+		faultedOps: [],
+		schedulingFaults: [],
+		brokenInstances: [],
+		pausedBudgets: [],
+	});
 	expect(screen.getByRole("alert").textContent).toContain(
 		'The host sent an unexpected answer: "/pendingOps" expected array, got string',
 	);
@@ -314,7 +350,13 @@ test("each push of the inbox feed replaces the inbox and loads the instances aga
 
 test("an { ok: false } answer is shown until dismissed, and so are a failed command and a body that is no JSON", async () => {
 	const host = fakeHost({
-		inbox: { pendingOps: [pendingOp()], faultedOps: [], pausedBudgets: [] },
+		inbox: {
+			pendingOps: [pendingOp()],
+			faultedOps: [],
+			schedulingFaults: [],
+			brokenInstances: [],
+			pausedBudgets: [],
+		},
 		answers: { "api/alerts": { ok: false, error: "the store is down" } },
 	});
 	show(host);
@@ -397,4 +439,57 @@ test("defaults to the Antigravity theme, tracks host theme-change polarity, and 
 	fireEvent.change(select, { target: { value: "system" } });
 	expect(panel?.getAttribute("data-panel-theme")).toBe("system");
 	expect(document.documentElement.getAttribute("data-theme")).toBeNull();
+});
+
+test("only a faulted scheduler offers retry, fenced by the displayed task ID", async () => {
+	const host = fakeHost({
+		inbox: {
+			pendingOps: [],
+			faultedOps: [],
+			pausedBudgets: [],
+			schedulingFaults: [
+				{ instanceId: 4, workflowId: "review", status: { status: "blocked", taskId: 15, blocked: "missing_task" } },
+				{
+					instanceId: 5,
+					workflowId: "build",
+					status: { status: "faulted", taskId: 26, reason: "selection failed" },
+				},
+			],
+			brokenInstances: [{ instanceId: 6, workflowId: "ship", message: "missing scheduler" }],
+		},
+	});
+	show(host);
+	await screen.findByRole("tab", { name: "Needs You (3)" });
+	expect(screen.getByText(/missing scheduler/u)).toBeDefined();
+	expect(screen.getByText(/missing_task/u)).toBeDefined();
+	expect(screen.getByText(/selection failed/u)).toBeDefined();
+	fireEvent.click(screen.getByRole("button", { name: "Retry scheduling" }));
+	expect(host.rpc("retryScheduling")).toStrictEqual([{ instanceId: "5", expectedTaskId: 26 }]);
+});
+
+test("typed decisions keep the value and note after rejection", async () => {
+	const host = fakeHost({
+		answers: { "api/rpc/decide": { ok: true, value: { accepted: false, status: "invalid" } } },
+	});
+	host.state.inbox = {
+		...host.state.inbox,
+		pendingOps: [
+			pendingOp({ allowedVariants: ["publish"], nullAcceptedVariants: [], variantColourNames: { publish: "Item" } }),
+		],
+	};
+	show(host);
+	const decision = within(await card("Decision op-1"));
+	const note = decision.getByRole<HTMLTextAreaElement>("textbox", { name: "Note for op-1" });
+	fireEvent.change(note, { target: { value: "keep this" } });
+	const value = decision.getByRole<HTMLInputElement>("textbox", { name: /publish.*Item/u });
+	fireEvent.click(decision.getByRole("button", { name: "publish" }));
+	expect(host.rpc("decide")).toHaveLength(0);
+	fireEvent.change(value, { target: { value: JSON.stringify("ord-2") } });
+	fireEvent.click(decision.getByRole("button", { name: "publish" }));
+	await screen.findByText(/rejected.*invalid/u);
+	expect(note.value).toBe("keep this");
+	expect(value.value).toBe(JSON.stringify("ord-2"));
+	expect(host.rpc("decide")).toStrictEqual([
+		{ instanceId: "1", operationId: "op-1", decision: { variant: "publish", value: "ord-2", note: "keep this" } },
+	]);
 });

@@ -4,18 +4,19 @@ import fc from "fast-check";
 import type { ColourSet, Marking, Net, Place, Token } from "@petrus/petri-net";
 import { definitionOrder, placeId, tokenKey, transitionId } from "@petrus/petri-net";
 import type {
-	Batch,
+	ActiveFiring,
+	CompletedFiring,
 	Execution,
 	ExecutionInput,
 	HandlerResult,
 	HandlerTransition,
-	NetInstanceState,
+	NetInstanceSnapshot,
 	RuntimeOptions,
+	SourceEvent,
 } from "../src/index.ts";
-import { execution, withHandlers } from "../src/index.ts";
-import { startedOperations } from "../src/operations.ts";
+import { execution } from "../src/index.ts";
 import type { Disk, TestClock } from "./disk.ts";
-import { context, createClock, createDisk, enqueueAndSettle, inProcess } from "./disk.ts";
+import { context, createClock, createDisk, deliverAndSettle, inProcess } from "./disk.ts";
 import type { Fault, RuntimeFactory } from "./properties.ts";
 import { everyCommitHeld, faultArbitrary, lastState } from "./properties.ts";
 
@@ -32,6 +33,26 @@ export const slots: Place = { id: placeId("slots"), colourSet: slot };
 export const finished: Place = { id: placeId("finished"), colourSet: job };
 export const receipts: Place = { id: placeId("receipts"), colourSet: receipt };
 export const refused: Place = { id: placeId("refused"), colourSet: job };
+
+export const enqueueJobSource: HandlerTransition<never> = {
+	id: transitionId("enqueue_job"),
+	variables: {},
+	guard: () => true,
+	inputs: [],
+	variants: {
+		ok: { value: job, outputs: [{ place: queue, expression: (_b, value) => [value] }] },
+	},
+};
+
+export const addSlotSource: HandlerTransition<never> = {
+	id: transitionId("add_slot"),
+	variables: {},
+	guard: () => true,
+	inputs: [],
+	variants: {
+		ok: { value: slot, outputs: [{ place: slots, expression: (_b, value) => [value] }] },
+	},
+};
 
 /**
  * Work on one job takes the job and a slot. The outside service ends it as `done` with a receipt, or as `refused`;
@@ -64,21 +85,24 @@ export const work: HandlerTransition<"j" | "s"> = {
 	},
 };
 
-/** The net without its handler transition. The runtime adds it from the handler. */
-export const jobsNet: Net = { places: [queue, slots, finished, receipts, refused], transitions: [] };
+/** Unified authored net with sources and the `work` handler. */
+export const jobsNet: Net = {
+	places: [queue, slots, finished, receipts, refused],
+	transitions: [enqueueJobSource, addSlotSource, work],
+};
 
-/** The plain net that the runtime runs, for replay. */
-export const plainJobsNet: Net = withHandlers(jobsNet, [work]);
-
-/** The host's first batch: the jobs, and the two slots. */
-export function firstBatch(jobs: readonly string[]): Batch {
-	return { requestId: "first", tokens: { [queue.id]: jobs, [slots.id]: ["slot", "slot"] } };
+/** First host delivery: all jobs and two slots in one atomic batch. */
+export function firstEvents(jobs: readonly string[]): readonly SourceEvent[] {
+	return [
+		...jobs.map((value) => ({ transition: enqueueJobSource.id, result: { variant: "ok", value } })),
+		{ transition: addSlotSource.id, result: { variant: "ok", value: "slot" } },
+		{ transition: addSlotSource.id, result: { variant: "ok", value: "slot" } },
+	];
 }
 
-/** One more job, which the host sends while handlers run. */
-const lateBatch: Batch = { requestId: "late", tokens: { [queue.id]: ["j4"] } };
-
-const hostRequestIds = new Set([firstBatch([]).requestId, lateBatch.requestId]);
+const lateEvents: readonly SourceEvent[] = [
+	{ transition: enqueueJobSource.id, result: { variant: "ok", value: "j4" } },
+];
 
 export function jobsOptions(service: Service, clock: TestClock): RuntimeOptions {
 	return {
@@ -92,31 +116,54 @@ export function jobsOptions(service: Service, clock: TestClock): RuntimeOptions 
 	};
 }
 
-/** The error of the service's one outage: the first run of job j2 fails. */
 class Outage extends Error {
 	override readonly name = "Outage";
 }
 
-/** The service outside the net, as the test sees it. */
 export type Service = {
 	readonly execution: Execution;
-	/** How often the handler ran for each operation. */
 	readonly calls: () => ReadonlyMap<string, number>;
-	/** The job of each operation that the service did, by operation id. It does each one once (lookup-first). */
 	readonly effects: () => ReadonlyMap<string, Token>;
-	/** Handler runs that began before the occurrence that started them was committed. */
 	readonly early: () => readonly string[];
-	/** The most handlers that ran at once. */
 	readonly mostAtOnce: () => number;
 };
 
-/**
- * A service that refuses job j3 and does every other job once: a second run of an operation finds the receipt of
- * the first. The first run of job j2 throws an `Outage`. `history` gives the committed states, so a run can tell
- * whether its operation was committed. `pause` is where a handler waits, so a scheduler can end handlers in any order.
- */
+/** Collects every internal firing reserved across the revision history. */
+export function reservedFirings(history: readonly NetInstanceSnapshot[]): readonly ActiveFiring[] {
+	const seen = new Map<string, ActiveFiring>();
+	for (const snapshot of history) {
+		collectReservedFrom(snapshot, seen);
+	}
+	return [...seen.values()];
+}
+
+function collectReservedFrom(snapshot: NetInstanceSnapshot, seen: Map<string, ActiveFiring>): void {
+	const change = snapshot.lastChange;
+	if (change?.kind !== "reserve") return;
+	for (const id of change.started) {
+		addActiveFiring(snapshot.activeFirings[id], seen);
+	}
+}
+
+function addActiveFiring(firing: ActiveFiring | undefined, seen: Map<string, ActiveFiring>): void {
+	if (firing !== undefined && !seen.has(firing.id)) {
+		seen.set(firing.id, firing);
+	}
+}
+
+/** Collects every internal firing completed across the revision history. */
+export function completedInternalFirings(history: readonly NetInstanceSnapshot[]): readonly CompletedFiring[] {
+	const result: CompletedFiring[] = [];
+	for (const snapshot of history) {
+		if (snapshot.lastChange?.kind === "complete") {
+			result.push(...snapshot.lastChange.completed);
+		}
+	}
+	return result;
+}
+
 export function createService(
-	history: () => readonly NetInstanceState[],
+	history: () => readonly NetInstanceSnapshot[],
 	pause: () => Promise<void> = () => Promise.resolve(),
 ): Service {
 	const calls = new Map<string, number>();
@@ -127,7 +174,7 @@ export function createService(
 	let mostAtOnce = 0;
 	let outage = true;
 	const run = async ({ binding, id: operationId }: ExecutionInput): Promise<HandlerResult> => {
-		const committed = startedOperations(new Set([work.id]), lastState(history()).log);
+		const committed = reservedFirings(history());
 		if (!committed.some(({ id, binding: b }) => id === operationId && tokenKey(b) === tokenKey(binding))) {
 			early.push(operationId);
 		}
@@ -144,23 +191,22 @@ export function createService(
 		version: 1,
 		initial: () => ({ phase: "run" }),
 		phases: {
-			run: async ({ input }, runtime, context) => {
+			run: async ({ input }, runtime, ctx) => {
 				let result: HandlerResult;
 				try {
 					result = await run(input);
 				} catch (error) {
 					if (!(error instanceof Outage)) throw error;
-					await runtime.sleepUntil(runtime.now() + 10, { phase: "run" }, context);
+					await runtime.sleepUntil(runtime.now() + 10, { phase: "run" }, ctx);
 					return;
 				}
-				await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result } }), context);
+				await runtime.commit(() => ({ status: "terminal", outcome: { status: "completed", result } }), ctx);
 			},
 		},
-		abort: async (_task, runtime, context) => {
-			await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context);
+		abort: async (_task, runtime, ctx) => {
+			await runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), ctx);
 		},
 	});
-	/** The service's answer: the outage once for j2, a refusal for j3, else the receipt of the operation's first run. */
 	function answer(j: Token, operationId: string, count: number): HandlerResult {
 		if (j === "j2" && outage) {
 			outage = false;
@@ -183,7 +229,6 @@ export function createService(
 	};
 }
 
-/** The marking after all jobs: every job finished or refused, both slots back, nothing busy and no result waiting. */
 function expectedMarking(jobs: readonly string[]): string {
 	const done = jobs.filter((j) => j !== "j3");
 	return sortedMarking({
@@ -193,7 +238,6 @@ function expectedMarking(jobs: readonly string[]): string {
 	});
 }
 
-/** The marking as text with each token list sorted, and each receipt as the word `receipt`, since its run varies. */
 function sortedMarking(marking: Marking): string {
 	return JSON.stringify(
 		Object.entries(marking)
@@ -205,38 +249,37 @@ function sortedMarking(marking: Marking): string {
 	);
 }
 
-/**
- * `jobs` are all the jobs the host sent. At every commit the marking is the replay of the log and the net is quiet;
- * each job ran once in the net and ended; each started operation has one result, under its own request id; the
- * service did nothing for an operation that the log does not hold; and no handler ran before its occurrence was
- * committed.
- */
 function handlersHeld(
 	net: Net,
-	history: readonly NetInstanceState[],
+	history: readonly NetInstanceSnapshot[],
 	service: Service,
 	jobs: readonly string[],
 ): boolean {
 	const final = lastState(history);
+	const stranded = Object.keys(final.activeFirings).find((id) => !service.calls().has(id));
+	if (stranded !== undefined) {
+		throw new Error(`reserved firing ${stranded} never reached the service`);
+	}
 	return (
-		everyCommitHeld(net, definitionOrder, history) &&
+		everyCommitHeld(net, history) &&
 		sortedMarking(final.marking) === expectedMarking(jobs) &&
-		operationsHeld(final, service, jobs.length)
+		Object.keys(final.activeFirings).length === 0 &&
+		operationsHeld(history, service, jobs.length)
 	);
 }
 
-/** Each started operation has one result under its own request id, and the service did only committed operations. */
-function operationsHeld(final: NetInstanceState, service: Service, jobCount: number): boolean {
-	const started = startedOperations(new Set([work.id]), final.log);
-	const results = final.log.flatMap((entry) =>
-		entry.kind === "ingress" && !hostRequestIds.has(entry.requestId) ? [entry.requestId] : [],
-	);
+function operationsHeld(history: readonly NetInstanceSnapshot[], service: Service, jobCount: number): boolean {
+	const [early] = service.early();
+	if (early !== undefined) {
+		throw new Error(`the service ran before reservation committed: ${early}`);
+	}
+	const started = reservedFirings(history);
+	const completed = completedInternalFirings(history).map(({ id }) => id);
 	const jobOf = new Map(started.map((operation) => [operation.id, operation.binding.j]));
 	return (
 		started.length === jobCount &&
-		JSON.stringify(results.sort()) === JSON.stringify(started.map(({ id }) => `result:${id}`).sort()) &&
-		[...service.effects()].every(([id, j]) => jobOf.get(id) === j) &&
-		service.early().length === 0
+		JSON.stringify(completed.toSorted()) === JSON.stringify(started.map(({ id }) => id).toSorted()) &&
+		[...service.effects()].every(([id, j]) => jobOf.get(id) === j)
 	);
 }
 
@@ -244,64 +287,39 @@ const jobsArbitrary: fc.Arbitrary<readonly string[]> = fc.shuffledSubarray(["j1"
 	minLength: 1,
 });
 
-/**
- * The first process dies before or after any of its commits lands, and the service has its outage. Each process
- * enqueues the first batch, which adds nothing after a crash, and settles; after a crash a new process does the same.
- * Then every handler property holds (see `handlersHeld`): work in flight at the crash runs again and ends once.
- */
 export function handlerFaultProperty(factory: RuntimeFactory): fc.IAsyncProperty<[readonly string[], Fault]> {
 	return fc.asyncProperty(jobsArbitrary, faultArbitrary(64), async (jobs, fault) => {
 		const clock = createClock();
 		const service = createService(() => disk.history());
 		const runtime = factory(jobsOptions(service, clock));
 		const disk: Disk = createDisk([runtime.extension], clock);
-		await enqueueAndSettle(disk, { [fault.kind]: fault.commit }, runtime, firstBatch(jobs));
-		return handlersHeld(runtime.net, disk.history(), service, jobs);
+		await deliverAndSettle(disk, { [fault.kind]: fault.commit }, runtime, "first", firstEvents(jobs));
+		return handlersHeld(runtime.net, disk.checkedHistory(), service, jobs);
 	});
 }
 
-/** The race property's checks, after the last settle. */
-function raceHeld(net: Net, disk: Disk, service: Service, jobs: readonly string[]): boolean {
-	return (
-		handlersHeld(net, disk.history(), service, [...jobs, "j4"]) &&
-		disk.reports().length === 0 &&
-		ranOnceEach(lastState(disk.history()), service) &&
-		service.mostAtOnce() <= 2
-	);
-}
-
-/** Each operation's handler ran once, and the operation of job j2 twice: the outage, then the run that ended it. */
-function ranOnceEach(final: NetInstanceState, service: Service): boolean {
-	const jobOf = new Map(startedOperations(new Set([work.id]), final.log).map(({ id, binding }) => [id, binding.j]));
-	return [...service.calls()].every(([id, count]) => count === (jobOf.get(id) === "j2" ? 2 : 1));
-}
-
-/**
- * The scheduler ends each handler run, and the host sends a late batch of one more job at a time the scheduler
- * chooses, while workers run. The native task catches the outage and retries after its explicit Durable sleep.
- * After a last settle every handler property holds (see `handlersHeld`), each operation's handler ran once (twice
- * for the outage), and the two slots kept at most two handlers running at once.
- */
-export function handlerRaceProperty(factory: RuntimeFactory): fc.IAsyncProperty<[fc.Scheduler, readonly string[]]> {
-	return fc.asyncProperty(
-		fc.scheduler(),
-		fc.shuffledSubarray(["j1", "j2", "j3"], { minLength: 1 }),
-		async (scheduler, jobs) => {
-			const clock = createClock();
-			const service = createService(
-				() => disk.history(),
-				() => scheduler.schedule(Promise.resolve(), "handler"),
-			);
-			const runtime = factory(jobsOptions(service, clock));
-			const disk: Disk = createDisk([runtime.extension], clock);
-			const outcome = await inProcess(disk, {}, async ({ harness, settle }) => {
-				const instance = runtime.instance(harness, (await harness.root(context)).id);
-				await instance.enqueue(firstBatch(jobs), context);
-				const late = scheduler.schedule(Promise.resolve(), "late").then(() => instance.enqueue(lateBatch, context));
-				await scheduler.waitFor(Promise.all([settle(), late]));
-				await scheduler.waitFor(settle());
-			});
-			return outcome === "done" && raceHeld(runtime.net, disk, service, jobs);
-		},
-	);
+export function handlerRaceProperty(factory: RuntimeFactory): fc.IAsyncProperty<[readonly string[], fc.Scheduler]> {
+	const initialJobs = fc.shuffledSubarray(["j1", "j2", "j3"], { minLength: 1 });
+	return fc.asyncProperty(initialJobs, fc.scheduler(), async (jobs, scheduler) => {
+		const clock = createClock();
+		const service = createService(
+			() => disk.history(),
+			() => scheduler.schedule(Promise.resolve()),
+		);
+		const runtime = factory(jobsOptions(service, clock));
+		const disk = createDisk([runtime.extension], clock);
+		await inProcess(disk, {}, async ({ harness, settle }) => {
+			const cid = (await harness.root(context)).id;
+			const inst = runtime.instance(harness, cid);
+			await inst.deliver(firstEvents(jobs), context);
+			const late = scheduler.scheduleFunction(async () => inst.deliver(lateEvents, context))();
+			await scheduler.waitFor(Promise.all([late, settle()]));
+			await settle();
+		});
+		return (
+			handlersHeld(runtime.net, disk.checkedHistory(), service, [...jobs, "j4"]) &&
+			disk.reports().length === 0 &&
+			service.mostAtOnce() <= 2
+		);
+	});
 }

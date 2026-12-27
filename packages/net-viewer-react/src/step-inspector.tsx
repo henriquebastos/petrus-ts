@@ -1,18 +1,23 @@
 import type { ReactElement } from "react";
-import type { ViewBusy, ViewFrame, ViewMarking } from "@petrus/net-view-model";
+import type {
+	ViewArcMovement,
+	ViewCompletedFiring,
+	ViewFrame,
+	ViewInFlight,
+	ViewMarking,
+	ViewTestEvidence,
+} from "@petrus/net-view-model";
 import { markingChange } from "@petrus/net-view-model";
 import type { ClockText } from "./clock-text.ts";
 
-/**
- * Selects the node of a place or a transition that a frame names. A frame knows names and the selection is the
- * id of a node, so the viewer looks the node up.
- */
-type SelectNamed = (kind: "place" | "transition", name: string) => void;
+type SelectNamed = (kind: "place" | "transition" | "handler", name: string) => void;
 
 const labelCaptions: Readonly<Record<ViewFrame["kind"], string>> = {
 	initial: "Label",
-	ingress: "Label",
-	occurrence: "Fired",
+	external: "Source",
+	reserve: "Reserved",
+	complete: "Completed",
+	budget: "Budget",
 };
 
 /** The longest JSON text that the rail shows on one line. */
@@ -45,7 +50,7 @@ function SelectableName({
 	name,
 	onSelectNamed,
 }: {
-	readonly kind: "place" | "transition";
+	readonly kind: "place" | "transition" | "handler";
 	readonly name: string;
 	readonly onSelectNamed: SelectNamed;
 }): ReactElement {
@@ -161,38 +166,37 @@ function BindingSection({ binding }: { readonly binding: ViewFrame["binding"] })
 	);
 }
 
-function ResultSection({ frame }: { readonly frame: ViewFrame }): ReactElement | null {
-	if (frame.kind !== "occurrence" || frame.result === undefined) return null;
+function ResultValueSection({ value }: { readonly value: unknown }): ReactElement {
 	return (
 		<section className="step-section">
-			<h3>Result</h3>
-			<JsonValue value={frame.result} label="Frame result" />
+			<h3>Result value</h3>
+			<JsonValue value={value} label="Result value" />
 		</section>
 	);
 }
 
-function InFlightSection({
-	busy,
+function MovementsList({
+	title,
+	movements,
 	onSelectNamed,
 }: {
-	readonly busy: ViewBusy | undefined;
+	readonly title: string;
+	readonly movements: readonly ViewArcMovement[];
 	readonly onSelectNamed: SelectNamed;
 }): ReactElement | null {
-	const entries = busy === undefined ? [] : Object.entries(busy).filter(([, tokens]) => tokens.length > 0);
-	if (entries.length === 0) return null;
+	if (movements.length === 0) return null;
 	return (
-		<section className="step-section" aria-label="In-flight at this frame">
+		<section className="step-section" aria-label={title}>
 			<h3>
-				In-flight at this frame{" "}
-				<span className="count">{entries.reduce((sum, [, list]) => sum + list.length, 0)}</span>
+				{title} <span className="count">{movements.length}</span>
 			</h3>
-			{entries.map(([transition, tokens]) => (
-				<div key={transition} className="change-place">
+			{movements.map((movement) => (
+				<div key={movement.arcId} className="change-place" data-arc-id={movement.arcId}>
 					<div className="change-row">
-						<SelectableName kind="transition" name={transition} onSelectNamed={onSelectNamed} />
-						<span className="change-delta">{tokens.length}</span>
+						<SelectableName kind="place" name={movement.place} onSelectNamed={onSelectNamed} />
+						<span className="change-delta">{movement.tokens.length}</span>
 					</div>
-					{tokens.map((token, index) => (
+					{movement.tokens.map((token, index) => (
 						<JsonValue key={index} value={token} />
 					))}
 				</div>
@@ -201,24 +205,142 @@ function InFlightSection({
 	);
 }
 
-function OccurrenceFacts({ frame }: { readonly frame: ViewFrame }): ReactElement | null {
-	if (frame.kind !== "occurrence") return null;
+function TestsList({
+	tests,
+	onSelectNamed,
+}: {
+	readonly tests: readonly ViewTestEvidence[];
+	readonly onSelectNamed: SelectNamed;
+}): ReactElement | null {
+	if (tests.length === 0) return null;
+	return (
+		<section className="step-section" aria-label="Tested conditions">
+			<h3>
+				Tested conditions <span className="count">{tests.length}</span>
+			</h3>
+			{tests.map((item) => (
+				<div key={item.arcId} className="change-place" data-test-kind={item.kind} data-arc-id={item.arcId}>
+					<div className="change-row">
+						<SelectableName kind="place" name={item.place} onSelectNamed={onSelectNamed} />
+						<span className="change-delta">{item.kind}</span>
+					</div>
+					{item.tokens.map((token, index) => (
+						<JsonValue key={index} value={token} />
+					))}
+				</div>
+			))}
+		</section>
+	);
+}
+
+type Firing = ViewCompletedFiring | ViewInFlight;
+
+function FiringEvidence({
+	firing,
+	onSelectNamed,
+}: {
+	readonly firing: Firing;
+	readonly onSelectNamed: SelectNamed;
+}): ReactElement {
 	return (
 		<>
-			{frame.phase !== undefined && (
-				<>
-					<dt>Phase</dt>
-					<dd>{frame.phase}</dd>
-				</>
-			)}
-			{frame.variant !== undefined && (
-				<>
-					<dt>Variant</dt>
-					<dd>{frame.variant}</dd>
-				</>
+			<MovementsList title="Consumed inputs" movements={firing.inputs ?? []} onSelectNamed={onSelectNamed} />
+			<TestsList tests={firing.tests ?? []} onSelectNamed={onSelectNamed} />
+			{"outputs" in firing && (
+				<MovementsList title="Produced outputs" movements={firing.outputs} onSelectNamed={onSelectNamed} />
 			)}
 		</>
 	);
+}
+
+function firingId(firing: Firing): string {
+	return "id" in firing ? firing.id : firing.opId;
+}
+
+function StartedFiring({
+	firing,
+	onSelectNamed,
+}: {
+	readonly firing: Firing;
+	readonly onSelectNamed: SelectNamed;
+}): ReactElement {
+	const source = "id" in firing;
+	const id = firingId(firing);
+	return (
+		<div className="step-section" role="group" aria-label={`Firing ${id}`}>
+			<dl className="step-facts">
+				<dt>{source ? labelCaptions.external : labelCaptions.reserve}</dt>
+				<dd>
+					<SelectableName kind="transition" name={firing.transition} onSelectNamed={onSelectNamed} />
+				</dd>
+				<dt>{source ? "Firing" : "Operation"}</dt>
+				<dd>{id}</dd>
+				{source && (
+					<>
+						<dt>Variant</dt>
+						<dd>{firing.variant}</dd>
+					</>
+				)}
+			</dl>
+			<BindingSection binding={firing.binding} />
+			{source && <ResultValueSection value={firing.value} />}
+			<FiringEvidence firing={firing} onSelectNamed={onSelectNamed} />
+		</div>
+	);
+}
+
+function startedFirings(frame: ViewFrame): readonly Firing[] | undefined {
+	if (frame.kind === "external") return frame.completed;
+	if (frame.kind !== "reserve") return undefined;
+	const active = new Map(frame.inFlight.map((firing) => [firing.opId, firing]));
+	if (frame.started === undefined) {
+		return [active.get(frame.opId) ?? { opId: frame.opId, transition: frame.label, binding: frame.binding }];
+	}
+	return frame.started.flatMap((id) => active.get(id) ?? []);
+}
+
+function FiringDetails({
+	frame,
+	onSelectNamed,
+}: {
+	readonly frame: ViewFrame;
+	readonly onSelectNamed: SelectNamed;
+}): ReactElement {
+	const started = startedFirings(frame);
+	if (started !== undefined) {
+		return (
+			<>
+				{started.map((firing) => (
+					<StartedFiring key={firingId(firing)} firing={firing} onSelectNamed={onSelectNamed} />
+				))}
+			</>
+		);
+	}
+	return (
+		<>
+			<BindingSection binding={frame.binding} />
+			{frame.kind === "complete" && <ResultValueSection value={frame.value} />}
+			{frame.completed?.map((firing) => (
+				<FiringEvidence key={firing.id} firing={firing} onSelectNamed={onSelectNamed} />
+			))}
+		</>
+	);
+}
+
+function LabelValue({
+	frame,
+	onSelectNamed,
+}: {
+	readonly frame: ViewFrame;
+	readonly onSelectNamed: SelectNamed;
+}): ReactElement {
+	if (frame.kind === "external" && frame.completed === undefined) {
+		return <SelectableName kind="transition" name={frame.label} onSelectNamed={onSelectNamed} />;
+	}
+	if (frame.kind === "complete") {
+		return <SelectableName kind="handler" name={frame.label} onSelectNamed={onSelectNamed} />;
+	}
+	return <strong>{frame.label}</strong>;
 }
 
 function Facts({
@@ -236,15 +358,22 @@ function Facts({
 			<dd className="step-kind" data-kind={frame.kind}>
 				{frame.kind}
 			</dd>
-			<dt>{labelCaptions[frame.kind]}</dt>
-			<dd>
-				{frame.kind === "occurrence" ? (
-					<SelectableName kind="transition" name={frame.label} onSelectNamed={onSelectNamed} />
-				) : (
-					<strong>{frame.label}</strong>
-				)}
-			</dd>
-			<OccurrenceFacts frame={frame} />
+			{frame.kind !== "reserve" && (
+				<>
+					<dt>{labelCaptions[frame.kind]}</dt>
+					<dd>
+						<LabelValue frame={frame} onSelectNamed={onSelectNamed} />
+					</dd>
+				</>
+			)}
+			{frame.kind === "complete" && (
+				<>
+					<dt>Operation</dt>
+					<dd>{frame.opId}</dd>
+					<dt>Variant</dt>
+					<dd>{frame.variant}</dd>
+				</>
+			)}
 			<dt>Time</dt>
 			<dd>{frame.at === null ? "not started" : clock(frame.at)}</dd>
 		</dl>
@@ -267,17 +396,23 @@ export function StepInspector({
 	readonly clock: ClockText;
 	readonly onSelectNamed: SelectNamed;
 }): ReactElement {
+	const hasPriorFrame = cursor > 0 || frame.kind === "initial";
 	return (
 		<section className="step-inspector" aria-label="Frame inspector">
 			<header className="step-header">
 				Frame {cursor} / {last}
 			</header>
 			<Facts frame={frame} clock={clock} onSelectNamed={onSelectNamed} />
-			<BindingSection binding={frame.binding} />
-			<ResultSection frame={frame} />
-			<InFlightSection busy={frame.busy} onSelectNamed={onSelectNamed} />
-			<MarkingChangeSection before={before} after={frame.marking} onSelectNamed={onSelectNamed} />
-			<EnabledSection enabled={frame.enabled} onSelectNamed={onSelectNamed} />
+			<FiringDetails frame={frame} onSelectNamed={onSelectNamed} />
+			{hasPriorFrame && <MarkingChangeSection before={before} after={frame.marking} onSelectNamed={onSelectNamed} />}
+			{frame.enabledError !== undefined ? (
+				<section className="step-section" aria-label="Inspection error">
+					<h3>Enabled inspection error</h3>
+					<p className="empty">{frame.enabledError}</p>
+				</section>
+			) : (
+				<EnabledSection enabled={frame.enabled} onSelectNamed={onSelectNamed} />
+			)}
 		</section>
 	);
 }

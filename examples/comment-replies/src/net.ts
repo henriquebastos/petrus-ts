@@ -1,4 +1,4 @@
-import type { ColourSet, Net, Place, Transition } from "@petrus/petri-net";
+import type { ColourSet, HandlerTransition, Net, Place, Transition } from "@petrus/petri-net";
 import { placeId, transitionId } from "@petrus/petri-net";
 import type { Schema, Static } from "@earendil-works/pi-schema";
 import { compile, int, obj } from "@earendil-works/pi-schema";
@@ -25,7 +25,7 @@ function colourSet(name: string, schema: Schema): ColourSet {
 }
 
 export const free: Place = { id: placeId("free"), colourSet: colourSet("PullRequest", PullRequest) };
-export const comments: Place = { id: placeId("comments"), colourSet: colourSet("Comment", Comment) };
+const comments: Place = { id: placeId("comments"), colourSet: colourSet("Comment", Comment) };
 export const replies: Place = { id: placeId("replies"), colourSet: colourSet("Reply", Reply) };
 
 /** The reply a comment is owed. The guard has checked the comment, so another value here is a bug in the net. */
@@ -60,4 +60,16 @@ const answer: Transition<"c" | "p"> = {
 	],
 };
 
-export const net: Net = { places: [free, comments, replies], transitions: [answer] };
+function source(name: string, place: Place): HandlerTransition<never> {
+	return {
+		id: transitionId(name),
+		variables: {},
+		guard: () => true,
+		inputs: [],
+		variants: { ok: { value: place.colourSet, outputs: [{ place, expression: (_binding, value) => [value] }] } },
+	};
+}
+
+export const opened = source("opened", free);
+export const commented = source("commented", comments);
+export const net: Net = { places: [free, comments, replies], transitions: [opened, commented, answer] };

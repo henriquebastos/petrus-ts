@@ -1,3 +1,4 @@
+import { createDriverTestRuntime } from "./disk.ts";
 import type {
 	ConversationId,
 	DocumentAddress,
@@ -15,7 +16,6 @@ import { readNet } from "@petrus/net-text";
 import type { ColourSet, Place, Token } from "@petrus/petri-net";
 import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
 import type { HandlerTransition } from "@petrus/runtime";
-import { createRuntime } from "@petrus/runtime";
 import { describe, expect, test, vi } from "vitest";
 import type {
 	AgentDispatchHandle,
@@ -94,7 +94,7 @@ async function verifyCrashDeduplicationAtCommit(lowered: LoweredNet, commitIndex
 	);
 	const { disk: freshDisk, runtime: freshRuntime } = createRuntimeDisk(
 		(nonce) =>
-			createRuntime({
+			createDriverTestRuntime({
 				name: "agent-crash-sweep",
 				nonce: `sweep-${String(commitIndex)}-${nonce}`,
 				net: freshBound.net,
@@ -121,7 +121,7 @@ async function verifyCrashDeduplicationAtCommit(lowered: LoweredNet, commitIndex
 
 async function verifyReopenAndSettle(
 	disk: ReturnType<typeof createDisk>,
-	runtime: () => ReturnType<typeof createRuntime>,
+	runtime: () => ReturnType<typeof createDriverTestRuntime>,
 	port: ReturnType<typeof scriptedAgentPort>,
 ): Promise<void> {
 	const second = await disk.open();
@@ -161,7 +161,7 @@ describe("agent driver", () => {
 			createDefaultDriverRegistry(),
 			{ clock, agentPort: port },
 		);
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "agent-basic",
 			nonce: "a1",
 			net: bound.net,
@@ -308,7 +308,7 @@ describe("agent driver", () => {
 			createDefaultDriverRegistry(),
 			{ clock, agentPort: port },
 		);
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "agent-send",
 			nonce: "a2",
 			net: bound.net,
@@ -356,7 +356,7 @@ describe("agent driver", () => {
 			createDefaultDriverRegistry(),
 			{ clock, agentPort: port },
 		);
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "agent-abort",
 			nonce: "a4",
 			net: bound.net,
@@ -407,7 +407,7 @@ describe("agent driver", () => {
 			createDefaultDriverRegistry(),
 			{ clock, agentPort: port },
 		);
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "agent-timeout",
 			nonce: "a5",
 			net: bound.net,
@@ -459,7 +459,7 @@ handler [work]
 			createDefaultDriverRegistry(),
 			{ clock: clock2, agentPort: scriptedAgentPort() },
 		);
-		const rt2 = createRuntime({
+		const rt2 = createDriverTestRuntime({
 			name: "agent-no-to",
 			nonce: "a6",
 			net: bound2.net,
@@ -535,7 +535,7 @@ handler [work]
 			createDefaultDriverRegistry(),
 			{ clock, agentPort: port },
 		);
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "agent-explicit-to",
 			nonce: "a7",
 			net: bound.net,
@@ -598,7 +598,7 @@ handler [work]
 			createDefaultDriverRegistry(),
 			{ clock, agentPort: port },
 		);
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "agent-multi-instance",
 			nonce: "a-multi",
 			net: bound.net,
@@ -670,7 +670,7 @@ handler [work]
 			createDefaultDriverRegistry(),
 			{ clock, agentPort: fastPort },
 		);
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "agent-fast",
 			nonce: "a-fast",
 			net: bound.net,
@@ -707,7 +707,7 @@ handler [work]
 			createDefaultDriverRegistry(),
 			{ clock, agentPort: port },
 		);
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "agent-shared-and-raw",
 			nonce: "a-raw",
 			net: bound.net,
@@ -772,7 +772,7 @@ handler [work]
 			createDefaultDriverRegistry(),
 			{ clock: expClock, agentPort: slowLookupPort },
 		);
-		const expRuntime = createRuntime({
+		const expRuntime = createDriverTestRuntime({
 			name: "agent-exp-dispatch",
 			nonce: "a-exp",
 			net: expBound.net,
@@ -907,7 +907,7 @@ async function verifyDispatchRejection(lowered: LoweredNet, mode: "lookup" | "sp
 		clock,
 		agentPort: failingPort,
 	});
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: `agent-rej-${mode}`,
 		nonce: `rej-${mode}`,
 		net: bound.net,
@@ -943,7 +943,7 @@ async function verifyUncooperativePortDeadline(lowered: LoweredNet): Promise<voi
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: uncooperativePort },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-uncoop",
 		nonce: "a-uncoop",
 		net: bound.net,
@@ -1002,7 +1002,7 @@ async function verifySignalWinsOverDispatchTimeout(lowered: LoweredNet): Promise
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-sig-wins",
 		nonce: "a-sig-wins",
 		net: bound.net,
@@ -1061,7 +1061,7 @@ async function verifySignalWinsAfterPostDeliveryCrashReopen(lowered: LoweredNet)
 		);
 		const { disk: freshDisk, runtime } = createRuntimeDisk(
 			(nonce) =>
-				createRuntime({
+				createDriverTestRuntime({
 					name: "agent-crash-del",
 					nonce: `a-cd-${String(commitIndex)}-${nonce}`,
 					net: bound.net,
@@ -1134,7 +1134,7 @@ async function verifyConcurrentSendAmbiguityAndConditionalUpdate(lowered: Lowere
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-send-ambig",
 		nonce: "a-sa",
 		net: bound.net,
@@ -1245,7 +1245,7 @@ async function verifyHangingSpawnTimeout(lowered: LoweredNet): Promise<void> {
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: hangingPort },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-hang-to",
 		nonce: "a-hang",
 		net: bound.net,
@@ -1303,7 +1303,7 @@ async function verifyAtomicDeliveryBeatsDispatchFailure(lowered: LoweredNet): Pr
 		createDefaultDriverRegistry(),
 		{ clock: clock1, agentPort: port1 },
 	);
-	const rt1 = createRuntime({
+	const rt1 = createDriverTestRuntime({
 		name: "agent-del-vs-fail-1",
 		nonce: "adf-1",
 		net: bound1.net,
@@ -1359,7 +1359,7 @@ async function verifyLateRejectionAfterDeadlineStillRoutesToTimeoutVariant(lower
 		createDefaultDriverRegistry(),
 		{ clock: skewedClock, agentPort: lateRejectPort },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-late-reject-to",
 		nonce: "alrt-1",
 		net: bound.net,
@@ -1400,7 +1400,7 @@ async function verifyDeliveryBlockedAfterDispatchFailureCrashReopen(lowered: Low
 		);
 		const { disk, runtime } = createRuntimeDisk(
 			(nonce) =>
-				createRuntime({
+				createDriverTestRuntime({
 					name: "agent-fail-wake-reopen",
 					nonce: `afwr-${String(commitIndex)}-${nonce}`,
 					net: bound.net,
@@ -1438,7 +1438,7 @@ async function verifyDeliveryBlockedAfterDispatchFailureCrashReopen(lowered: Low
 
 async function tryAssertDispatchFailedWakeBlocked(
 	reopened: Awaited<ReturnType<ReturnType<typeof createDisk>["open"]>>,
-	runtime: ReturnType<typeof createRuntime>,
+	runtime: ReturnType<typeof createDriverTestRuntime>,
 	convId: Parameters<typeof listPendingOps>[1],
 ): Promise<boolean> {
 	const op = (await listPendingOps(reopened.harness, convId, context))[0];
@@ -1498,7 +1498,7 @@ async function verifyImmediateSleepingDeadlineAcrossCrashReopen(lowered: Lowered
 		);
 		const { disk, runtime } = createRuntimeDisk(
 			(nonce) =>
-				createRuntime({
+				createDriverTestRuntime({
 					name: "agent-deadline-reopen",
 					nonce: `adr-${String(commitIndex)}-${nonce}`,
 					net: bound.net,
@@ -1564,7 +1564,7 @@ async function verifyPersistedAgentConfigAcrossReopen(lowered: LoweredNet): Prom
 			createDefaultDriverRegistry(),
 			{ clock, agentPort: firstPort },
 		);
-		const firstRuntime = createRuntime({
+		const firstRuntime = createDriverTestRuntime({
 			name: "agent-reopen-cfg",
 			nonce: `arc-${String(commitIndex)}`,
 			net: firstBound.net,
@@ -1602,7 +1602,7 @@ async function verifyPersistedAgentConfigAcrossReopen(lowered: LoweredNet): Prom
 			createDefaultDriverRegistry(),
 			{ clock, agentPort: secondPort },
 		);
-		const secondRuntime = createRuntime({
+		const secondRuntime = createDriverTestRuntime({
 			name: "agent-reopen-cfg",
 			nonce: `arc-reopen-${String(commitIndex)}`,
 			net: secondBound.net,
@@ -1647,7 +1647,7 @@ async function verifyFaultedTaskReconciliation(lowered: LoweredNet): Promise<voi
 	);
 	const { disk, runtime } = createRuntimeDisk(
 		(nonce) =>
-			createRuntime({
+			createDriverTestRuntime({
 				name: "agent-fault-reconcile",
 				nonce: `afr-${nonce}`,
 				net: bound.net,
@@ -1668,7 +1668,7 @@ async function verifyFaultedTaskReconciliation(lowered: LoweredNet): Promise<voi
 
 async function parkAgentOpForFault(
 	disk: ReturnType<typeof createDisk>,
-	runtime: () => ReturnType<typeof createRuntime>,
+	runtime: () => ReturnType<typeof createDriverTestRuntime>,
 ): Promise<{
 	readonly convId: Parameters<typeof listPendingOps>[1];
 	readonly op: NonNullable<Awaited<ReturnType<typeof listPendingOps>>[number]>;
@@ -1730,7 +1730,7 @@ async function verifyCoordinatorAbortClosesAgentDelivery(lowered: LoweredNet): P
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: scriptedAgentPort() },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-coord-abort",
 		nonce: "aca-1",
 		net: bound.net,
@@ -1799,7 +1799,7 @@ async function verifyPreDeadlineRecoveryDoesNotRepeatDispatch(lowered: LoweredNe
 		);
 		const { disk, runtime } = createRuntimeDisk(
 			(nonce) =>
-				createRuntime({
+				createDriverTestRuntime({
 					name: "agent-predl-nodup",
 					nonce: `apn-${String(commitIndex)}-${nonce}`,
 					net: bound.net,
@@ -1855,13 +1855,13 @@ async function verifyMultiRuntimeAndFailClosedAgentValidation(): Promise<void> {
 		t: HandlerTransition,
 		out: Place,
 		nonce: string,
-	): { readonly rt: ReturnType<typeof createRuntime>; readonly disk: ReturnType<typeof createDisk> } => {
+	): { readonly rt: ReturnType<typeof createDriverTestRuntime>; readonly disk: ReturnType<typeof createDisk> } => {
 		const exec = agentDriver.bind(
 			t,
 			{ prompt: "Score {{x}}" },
 			{ namespace: "shared-agent-ns", clock, agentPort: scriptedAgentPort() },
 		);
-		const rt = createRuntime({
+		const rt = createDriverTestRuntime({
 			name: `agent-iso-${nonce}`,
 			nonce,
 			net: { places: [inPlace, out], transitions: [] },
@@ -1952,7 +1952,7 @@ async function tryVerifyPreDispatchAtCommit(lowered: LoweredNet, commitIndex: nu
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: firstPort },
 	);
-	const rt1 = createRuntime({
+	const rt1 = createDriverTestRuntime({
 		name: "agent-pre-dispatch",
 		nonce: `apd1-${String(commitIndex)}`,
 		net: bound1.net,
@@ -1990,7 +1990,7 @@ async function verifyColdPreDispatchSettle(
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: coldPort },
 	);
-	const rt2 = createRuntime({
+	const rt2 = createDriverTestRuntime({
 		name: "agent-pre-dispatch",
 		nonce: `apd2-${String(commitIndex)}`,
 		net: bound2.net,
@@ -2221,7 +2221,7 @@ async function tryVerifyDelayedSnapshotAtCommit(lowered: LoweredNet, commitIndex
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: hangingPort },
 	);
-	const rt1 = createRuntime({
+	const rt1 = createDriverTestRuntime({
 		name: "agent-delayed-snap",
 		nonce: `ads1-${String(commitIndex)}`,
 		net: bound.net,
@@ -2279,7 +2279,7 @@ async function runDelayedSnapshotAbortCheck(
 		releaseSnapshot = resolve;
 	});
 	const delayedBacking = delayedPendingOpsStorage(sharedStorage, notifySnapshot, waitForRelease);
-	const rt2 = createRuntime({
+	const rt2 = createDriverTestRuntime({
 		name: "agent-delayed-snap",
 		nonce: `ads2-${String(commitIndex)}`,
 		net: bound.net,
@@ -2341,7 +2341,7 @@ async function verifyScriptedStoreSetMustResolveBeforeSettlement(lowered: Lowere
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port },
 	);
-	const rt = createRuntime({
+	const rt = createDriverTestRuntime({
 		name: "agent-store-fail",
 		nonce: "asf-1",
 		net: bound.net,
@@ -2491,7 +2491,7 @@ async function verifySuspendedCanceledWriteDoesNotOverwriteRetryWinner(lowered: 
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port1 },
 	);
-	const rt1 = createRuntime({
+	const rt1 = createDriverTestRuntime({
 		name: "agent-atomic-set",
 		nonce: "aas-1",
 		net: bound1.net,
@@ -2519,7 +2519,7 @@ async function verifySuspendedCanceledWriteDoesNotOverwriteRetryWinner(lowered: 
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port2 },
 	);
-	const rt2 = createRuntime({
+	const rt2 = createDriverTestRuntime({
 		name: "agent-atomic-set",
 		nonce: "aas-2",
 		net: bound2.net,
@@ -2613,7 +2613,7 @@ async function verifyDelayedNextIdAbortAcrossRestartDoesNotPublishSecondDispatch
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port1 },
 	);
-	const rt1 = createRuntime({
+	const rt1 = createDriverTestRuntime({
 		name: "agent-delayed-nextid",
 		nonce: "adn-1",
 		net: bound1.net,
@@ -2642,7 +2642,7 @@ async function verifyDelayedNextIdAbortAcrossRestartDoesNotPublishSecondDispatch
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port2 },
 	);
-	const rt2 = createRuntime({
+	const rt2 = createDriverTestRuntime({
 		name: "agent-delayed-nextid",
 		nonce: "adn-2",
 		net: bound2.net,
@@ -2695,7 +2695,7 @@ async function tryVerifyDispatchFailureAbortAtCommit(lowered: LoweredNet, commit
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: failingPort },
 	);
-	const rt1 = createRuntime({
+	const rt1 = createDriverTestRuntime({
 		name: "agent-fail-abort",
 		nonce: `afa1-${String(commitIndex)}`,
 		net: bound.net,
@@ -2715,7 +2715,7 @@ async function tryVerifyDispatchFailureAbortAtCommit(lowered: LoweredNet, commit
 	if (crashed !== "crashed") {
 		return false;
 	}
-	const rt2 = createRuntime({
+	const rt2 = createDriverTestRuntime({
 		name: "agent-fail-abort",
 		nonce: `afa2-${String(commitIndex)}`,
 		net: bound.net,
@@ -2772,7 +2772,7 @@ async function verifyScriptedSettlePendingSupportsTypedTransitions(): Promise<vo
 		{ prompt: "Score {{x}}" },
 		{ namespace: "typed-scripted", clock, agentPort: port },
 	);
-	const rt = createRuntime({
+	const rt = createDriverTestRuntime({
 		name: "typed-scripted",
 		nonce: "ts-1",
 		net: { places: [inPlace, outPlace], transitions: [] },
@@ -2818,7 +2818,7 @@ async function verifyConcurrentAgentAbortDeliverRace(lowered: LoweredNet): Promi
 	);
 	const { disk, runtime: rt } = createRuntimeDisk(
 		(nonce) =>
-			createRuntime({
+			createDriverTestRuntime({
 				name: "agent-concurrent-race",
 				nonce: `acr-${nonce}`,
 				net: bound.net,
@@ -2856,7 +2856,7 @@ async function verifyConcurrentAgentAbortDeliverRace(lowered: LoweredNet): Promi
 }
 
 async function verifyPausedAgentDeliverThenAbort(
-	rt: () => ReturnType<typeof createRuntime>,
+	rt: () => ReturnType<typeof createDriverTestRuntime>,
 	disk: ReturnType<typeof createDisk>,
 	proc1: Awaited<ReturnType<ReturnType<typeof createDisk>["open"]>>,
 	convId: ConversationId,
@@ -2924,7 +2924,7 @@ async function verifyScriptedStoreWithoutNextIdProducesUniqueIdsAcrossRestart(lo
 				createDefaultDriverRegistry(),
 				{ clock, agentPort: port },
 			);
-			const rt = createRuntime({
+			const rt = createDriverTestRuntime({
 				name: `agent-uniq-${label}`,
 				nonce,
 				net: bound.net,
@@ -3017,7 +3017,7 @@ async function verifyProtoBindingKeySurvivesRestart(): Promise<void> {
 				{ prompt: "Check proto binding" },
 				{ namespace: "proto-test", clock, agentPort: activePort },
 			);
-			return createRuntime({
+			return createDriverTestRuntime({
 				name: "proto-test",
 				nonce,
 				net: { places: [inPlace, okPlace, failPlace], transitions: [] },
@@ -3089,7 +3089,7 @@ async function verifyForeignEnumVsNumericTransitionRejected(): Promise<void> {
 		{ prompt: "Score item" },
 		{ namespace: "score-ns", clock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "score-ns",
 		nonce: "sn-1",
 		net: { places: [inPlace, outPlace], transitions: [] },
@@ -3152,7 +3152,7 @@ async function verifySameIdSameColourNameDifferentPredicateAgentRejected(): Prom
 		{ prompt: "Grade agent" },
 		{ namespace: "grade-a", clock, agentPort: scriptedAgentPort() },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "grade-a",
 		nonce: "ga-1",
 		net: { places: [inPlace, outPlace], transitions: [] },
@@ -3223,7 +3223,7 @@ async function verifyReversedRegistrationOrderAcrossProcesses(): Promise<void> {
 	// Process 1: bind workflow A first, then workflow B. Enqueue into workflow A.
 	const wfA1 = makeWorkflow("wf-rev-a", "A", clock);
 	const wfB1 = makeWorkflow("wf-rev-b", "Z", clock);
-	const rtA1 = createRuntime({
+	const rtA1 = createDriverTestRuntime({
 		name: "wf-rev-a",
 		nonce: "p1-a",
 		net: { places: [wfA1.inPlace, wfA1.outPlace], transitions: [] },
@@ -3232,7 +3232,7 @@ async function verifyReversedRegistrationOrderAcrossProcesses(): Promise<void> {
 		clock,
 		startLimit: 10,
 	});
-	const rtB1 = createRuntime({
+	const rtB1 = createDriverTestRuntime({
 		name: "wf-rev-b",
 		nonce: "p1-b",
 		net: { places: [wfB1.inPlace, wfB1.outPlace], transitions: [] },
@@ -3256,7 +3256,7 @@ async function verifyReversedRegistrationOrderAcrossProcesses(): Promise<void> {
 	// Process 2 (simulated restart): register workflow B FIRST, then workflow A SECOND (reversed order!).
 	const wfB2 = makeWorkflow("wf-rev-b", "Z", clock);
 	const wfA2 = makeWorkflow("wf-rev-a", "A", clock);
-	const rtB2 = createRuntime({
+	const rtB2 = createDriverTestRuntime({
 		name: "wf-rev-b",
 		nonce: "p2-b",
 		net: { places: [wfB2.inPlace, wfB2.outPlace], transitions: [] },
@@ -3265,7 +3265,7 @@ async function verifyReversedRegistrationOrderAcrossProcesses(): Promise<void> {
 		clock,
 		startLimit: 10,
 	});
-	const rtA2 = createRuntime({
+	const rtA2 = createDriverTestRuntime({
 		name: "wf-rev-a",
 		nonce: "p2-a",
 		net: { places: [wfA2.inPlace, wfA2.outPlace], transitions: [] },
@@ -3336,7 +3336,7 @@ async function verifyAgentDispatchEarlyTimerDoesNotAbortPrematurely(lowered: Low
 		createDefaultDriverRegistry(),
 		{ clock: earlyClock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-early-timer",
 		nonce: "aet-1",
 		net: bound.net,
@@ -3398,7 +3398,7 @@ async function verifySameNamespaceCollidingAgentAndRejectedBindGuard(): Promise<
 		{ namespace: "shared-col-a", clock, agentPort: scriptedAgentPort() },
 	);
 	expect(execZ.extension.name).toBeDefined();
-	const rt = createRuntime({
+	const rt = createDriverTestRuntime({
 		name: "shared-col-a",
 		nonce: "sca-1",
 		net: { places: [inPlace, outA], transitions: [] },
@@ -3450,7 +3450,7 @@ async function verifySameNamespaceCollidingAgentAndRejectedBindGuard(): Promise<
 			{ namespace: "shared-col-ag-only", clock, agentPort: scriptedAgentPort() },
 		),
 	).toThrow('timeout variant "missing" is not declared');
-	const rtGuard = createRuntime({
+	const rtGuard = createDriverTestRuntime({
 		name: "shared-col-ag",
 		nonce: "scag-1",
 		net: { places: [inPlace, outA], transitions: [] },
@@ -3516,7 +3516,7 @@ async function verifyAttachedHarnessesIsolatedAcrossColdRestart(): Promise<void>
 		{ prompt: "Store 1 P1" },
 		{ namespace: "iso-ns", clock, agentPort: scriptedAgentPort() },
 	);
-	const rt1 = createRuntime({
+	const rt1 = createDriverTestRuntime({
 		name: "iso-rt",
 		nonce: "iso-same",
 		net: { places: [inPlace, outA], transitions: [] },
@@ -3550,7 +3550,7 @@ async function verifyAttachedHarnessesIsolatedAcrossColdRestart(): Promise<void>
 		{ prompt: "Store 2 P2" },
 		{ namespace: "iso-ns", clock, agentPort: fresh.scriptedAgentPort() },
 	);
-	const rtA2 = createRuntime({
+	const rtA2 = createDriverTestRuntime({
 		name: "iso-rt",
 		nonce: "iso-same",
 		net: { places: [inPlace, outA], transitions: [] },
@@ -3559,7 +3559,7 @@ async function verifyAttachedHarnessesIsolatedAcrossColdRestart(): Promise<void>
 		clock,
 		startLimit: 10,
 	});
-	const rtZ2 = createRuntime({
+	const rtZ2 = createDriverTestRuntime({
 		name: "iso-rt",
 		nonce: "iso-same",
 		net: { places: [inPlace, outZ], transitions: [] },
@@ -3689,7 +3689,7 @@ async function verifyRawAgentSignalInsideSpawnSurvivesSpawnRejection(lowered: Lo
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-raw-sig-fail",
 		nonce: "arsf-1",
 		net: bound.net,
@@ -3723,7 +3723,7 @@ async function verifyPersistedAgentAbortVariantAcrossReopen(lowered: LoweredNet)
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: scriptedAgentPort() },
 	);
-	const rt1 = createRuntime({
+	const rt1 = createDriverTestRuntime({
 		name: "agent-reopen-abort",
 		nonce: "ara-1",
 		net: boundWithAbort.net,
@@ -3752,7 +3752,7 @@ async function verifyPersistedAgentAbortVariantAcrossReopen(lowered: LoweredNet)
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: scriptedAgentPort() },
 	);
-	const rt2 = createRuntime({
+	const rt2 = createDriverTestRuntime({
 		name: "agent-reopen-abort",
 		nonce: "ara-2",
 		net: boundNoAbort.net,
@@ -3782,7 +3782,7 @@ async function verifyUpdateConversationRefusesDispatchFailed(lowered: LoweredNet
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: scriptedAgentPort() },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-inv-df",
 		nonce: "adf-1",
 		net: bound.net,
@@ -3863,7 +3863,7 @@ async function verifyAgentCapExhaustionCancelsBeforeDeadline(lowered: LoweredNet
 		createDefaultDriverRegistry(),
 		{ clock: driftClock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-cap-32",
 		nonce: "ac32-1",
 		net: bound.net,
@@ -3926,7 +3926,7 @@ async function verifyAgentCompensatedTimerRejectsSurprise100msSpike(lowered: Low
 		createDefaultDriverRegistry(),
 		{ clock: driftClock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-spike-33",
 		nonce: "as33-1",
 		net: bound.net,
@@ -4004,7 +4004,7 @@ async function verifyAgentDispatchAllowsCompletionBeforeDeadline(
 		createDefaultDriverRegistry(),
 		{ clock: driftClock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-drift-complete-800",
 		nonce: "adc800-1",
 		net: bound.net,
@@ -4111,7 +4111,7 @@ async function verifyNestedCaughtBindRollback(namespace: string): Promise<void> 
 		env,
 	);
 	expect(caughtNested).toBe(true);
-	const rt = createRuntime({
+	const rt = createDriverTestRuntime({
 		name: `${namespace}-rt`,
 		nonce: `${namespace}-r1`,
 		net: boundOuter.net,
@@ -4194,7 +4194,7 @@ async function verifyAtomicTwoHandlerBindRollback(namespace: string): Promise<vo
 		registry,
 		env,
 	);
-	const rt = createRuntime({
+	const rt = createDriverTestRuntime({
 		name: `${namespace}-rt`,
 		nonce: `${namespace}-r1`,
 		net: boundA.net,
@@ -4296,7 +4296,7 @@ async function verifyAgentDispatchDriftNeverOvershootsDeadline(
 		createDefaultDriverRegistry(),
 		{ clock: driftClock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: `agent-drift-${tag}`,
 		nonce: `ad-${tag}-1`,
 		net: bound.net,
@@ -4386,7 +4386,7 @@ async function verifyOverlappingRawSignalCommitBeatsDispatchFailure(lowered: Low
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-overlap-sig",
 		nonce: "aos-1",
 		net: bound.net,
@@ -4442,7 +4442,7 @@ async function verifyInstanceAbortDuringLookupSkipsSpawn(lowered: LoweredNet): P
 	const clock = createClock(0);
 	const holder: {
 		harness: Awaited<ReturnType<ReturnType<typeof createDisk>["open"]>>["harness"] | undefined;
-		runtime: ReturnType<typeof createRuntime> | undefined;
+		runtime: ReturnType<typeof createDriverTestRuntime> | undefined;
 	} = { harness: undefined, runtime: undefined };
 	let spawnCalls = 0;
 	const port: AgentPort = {
@@ -4465,7 +4465,7 @@ async function verifyInstanceAbortDuringLookupSkipsSpawn(lowered: LoweredNet): P
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-abort-lookup",
 		nonce: "aal-1",
 		net: bound.net,
@@ -4523,7 +4523,7 @@ async function verifyRawAgentSignalDuringLookupSkipsSpawn(lowered: LoweredNet): 
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-rawsig-lookup",
 		nonce: "arl-1",
 		net: bound.net,
@@ -4601,7 +4601,7 @@ async function verifySessionLineHeldPastDeadlineSkipsDispatch(
 		clock,
 		agentPort: port,
 	});
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: `agent-held-line-${mode}`,
 		nonce: `ahl-${mode}-1`,
 		net: bound.net,
@@ -4678,7 +4678,7 @@ async function verifyMicrotaskDeadlineInterleavingSkipsPort(
 		clock: interleavedClock,
 		agentPort: port,
 	});
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: `agent-mt-${mode}`,
 		nonce: `amt-${mode}-1`,
 		net: bound.net,
@@ -4750,7 +4750,7 @@ async function verifyThirtyDayAgentTimeoutSurvives32BitTimerClamping(lowered: Lo
 		createDefaultDriverRegistry(),
 		{ clock: clampingClock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-30d",
 		nonce: "a30d-1",
 		net: bound.net,
@@ -4821,7 +4821,7 @@ async function verifyColdRestartScriptedSendPreservesConversationId(lowered: Low
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port1 },
 	);
-	const rt1 = createRuntime({
+	const rt1 = createDriverTestRuntime({
 		name: "agent-send-restart",
 		nonce: "asr-1",
 		net: bound1.net,
@@ -4852,7 +4852,7 @@ async function verifyColdRestartScriptedSendPreservesConversationId(lowered: Low
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port2 },
 	);
-	const rt2 = createRuntime({
+	const rt2 = createDriverTestRuntime({
 		name: "agent-send-restart",
 		nonce: "asr-2",
 		net: bound2.net,
@@ -4901,7 +4901,7 @@ async function verifyColdRestartScriptedSpawnOmitsConversationId(lowered: Lowere
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port1 },
 	);
-	const rt1 = createRuntime({
+	const rt1 = createDriverTestRuntime({
 		name: "agent-spawn-restart",
 		nonce: "aspr-1",
 		net: bound1.net,
@@ -4933,7 +4933,7 @@ async function verifyColdRestartScriptedSpawnOmitsConversationId(lowered: Lowere
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port2 },
 	);
-	const rt2 = createRuntime({
+	const rt2 = createDriverTestRuntime({
 		name: "agent-spawn-restart",
 		nonce: "aspr-2",
 		net: bound2.net,
@@ -5025,7 +5025,7 @@ async function tryCrashBeforeDispatchAndRecover(
 ): Promise<boolean> {
 	const attemptStorage = new MemoryStorage();
 	let convId: ConversationId | undefined;
-	const rt1 = createRuntime({
+	const rt1 = createDriverTestRuntime({
 		name: `agent-stor-${errorKind}`,
 		nonce: `as-${errorKind}-1-${String(commitIndex)}`,
 		net: bound.net,
@@ -5053,7 +5053,7 @@ async function tryCrashBeforeDispatchAndRecover(
 }
 
 async function hasUndispatchedPendingOp(
-	rt: ReturnType<typeof createRuntime>,
+	rt: ReturnType<typeof createDriverTestRuntime>,
 	storage: MemoryStorage,
 	convId: ConversationId,
 	clock: ReturnType<typeof createClock>,
@@ -5075,7 +5075,7 @@ async function verifyRecoveryAfterInjectedStorageFault(
 	const faultyStorage = wrapStorageFailOnceOnPendingOps(storage, () =>
 		errorKind === "request" ? new StorageRequestError("transient read error") : new Error("transient storage I/O"),
 	);
-	const rt2 = createRuntime({
+	const rt2 = createDriverTestRuntime({
 		name: `agent-stor-${errorKind}`,
 		nonce: `as-${errorKind}-2`,
 		net: bound.net,
@@ -5090,7 +5090,7 @@ async function verifyRecoveryAfterInjectedStorageFault(
 	await proc2.harness.close(context).catch(() => undefined);
 
 	// Reopen on healthy storage: PendingOpsDoc MUST NOT have dispatchFailed, and op MUST settle cleanly to `approved`!
-	const rt3 = createRuntime({
+	const rt3 = createDriverTestRuntime({
 		name: `agent-stor-${errorKind}`,
 		nonce: `as-${errorKind}-3`,
 		net: bound.net,
@@ -5132,7 +5132,7 @@ async function verifyAgentDeliveryRejectsNonEnumerableAccessorAndSymbolProps(low
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-strict-props",
 		nonce: "asp-1",
 		net: bound.net,
@@ -5237,7 +5237,7 @@ async function verifySinglePortInfraError(
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: `agent-infra-${tag}`,
 		nonce: `ai-${tag}-1`,
 		net: bound.net,
@@ -5294,7 +5294,7 @@ async function verifyPersistentStorageRequestErrorStopsAfterBoundedBackoff(lower
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-persist-err",
 		nonce: "ape-1",
 		net: bound.net,
@@ -5350,7 +5350,7 @@ async function verifyPersistentStorageRequestErrorCapsBackoffAtDeadline(lowered:
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-persist-cap",
 		nonce: "apc-1",
 		net: bound.net,
@@ -5444,7 +5444,7 @@ async function verifyAgentThrowingColourPredicateFaultsTask(): Promise<void> {
 		{ prompt: "Buggy" },
 		{ namespace: "abug", clock, agentPort: scriptedAgentPort() },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-bug-pred",
 		nonce: "abp-1",
 		net: { places: [inPlace, outPlace], transitions: [] },
@@ -5502,14 +5502,17 @@ async function runAgentTimeoutStorageFaultCase(
 ): Promise<void> {
 	const storage = new MemoryStorage();
 	const port = scriptedAgentPort();
-	const makeRuntime = (nonce: string, clock: ReturnType<typeof createClock>): ReturnType<typeof createRuntime> => {
+	const makeRuntime = (
+		nonce: string,
+		clock: ReturnType<typeof createClock>,
+	): ReturnType<typeof createDriverTestRuntime> => {
 		const bound = bindLoweredNet(
 			lowered,
 			{ review: { driver: "agent", config: { prompt: `Timeout ${name} {{x}}`, timeoutMs: 100 } } },
 			createDefaultDriverRegistry(),
 			{ clock, agentPort: port },
 		);
-		return createRuntime({
+		return createDriverTestRuntime({
 			name,
 			nonce,
 			net: bound.net,
@@ -5561,14 +5564,17 @@ async function runAgentTimeoutExhaustedCase(
 ): Promise<void> {
 	const storage = new MemoryStorage();
 	const port = scriptedAgentPort();
-	const makeRuntime = (nonce: string, clock: ReturnType<typeof createClock>): ReturnType<typeof createRuntime> => {
+	const makeRuntime = (
+		nonce: string,
+		clock: ReturnType<typeof createClock>,
+	): ReturnType<typeof createDriverTestRuntime> => {
 		const bound = bindLoweredNet(
 			lowered,
 			{ review: { driver: "agent", config: { prompt: `Exhaust ${name} {{x}}`, timeoutMs: 100 } } },
 			createDefaultDriverRegistry(),
 			{ clock, agentPort: port },
 		);
-		return createRuntime({
+		return createDriverTestRuntime({
 			name,
 			nonce,
 			net: bound.net,
@@ -5636,14 +5642,17 @@ async function runAgentAbortFaultCase(
 ): Promise<void> {
 	const storage = new MemoryStorage();
 	const port = scriptedAgentPort();
-	const makeRuntime = (nonce: string, clock: ReturnType<typeof createClock>): ReturnType<typeof createRuntime> => {
+	const makeRuntime = (
+		nonce: string,
+		clock: ReturnType<typeof createClock>,
+	): ReturnType<typeof createDriverTestRuntime> => {
 		const bound = bindLoweredNet(
 			lowered,
 			{ review: { driver: "agent", config: { prompt: `Abort ${name} {{x}}`, abortVariant: "aborted" } } },
 			createDefaultDriverRegistry(),
 			{ clock, agentPort: port },
 		);
-		return createRuntime({
+		return createDriverTestRuntime({
 			name,
 			nonce,
 			net: bound.net,
@@ -5701,14 +5710,17 @@ async function verifyAgentAbortPreservesDeliveredResultAcrossStorageErrors(lower
 	// after 3+ transient StorageRequestErrors during abort settlement.
 	const storage = new MemoryStorage();
 	const port = scriptedAgentPort();
-	const makeRuntime = (nonce: string, clock: ReturnType<typeof createClock>): ReturnType<typeof createRuntime> => {
+	const makeRuntime = (
+		nonce: string,
+		clock: ReturnType<typeof createClock>,
+	): ReturnType<typeof createDriverTestRuntime> => {
 		const bound = bindLoweredNet(
 			lowered,
 			{ review: { driver: "agent", config: { prompt: "Abort keep result {{x}}", abortVariant: "aborted" } } },
 			createDefaultDriverRegistry(),
 			{ clock, agentPort: port },
 		);
-		return createRuntime({
+		return createDriverTestRuntime({
 			name: "agent-abort-keep",
 			nonce,
 			net: bound.net,
@@ -5781,7 +5793,7 @@ async function verifyAgentDispatchErrorRedactsSecrets(lowered: LoweredNet): Prom
 		createDefaultDriverRegistry(),
 		{ clock, agentPort: port },
 	);
-	const runtime = createRuntime({
+	const runtime = createDriverTestRuntime({
 		name: "agent-err-redact",
 		nonce: "aer-1",
 		net: bound.net,

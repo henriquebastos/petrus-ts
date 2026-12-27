@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { createModels } from "@earendil-works/pi-ai";
 import type { SessionEnd } from "@earendil-works/pi-durable";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
-import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import { openHostStorage } from "@petrus/host";
 import type { Place } from "@petrus/petri-net";
 import { definitionOrder, placeId } from "@petrus/petri-net";
 import { createRuntime } from "@petrus/runtime";
@@ -113,20 +113,24 @@ async function otherNetIn(state: string): Promise<void> {
 	});
 	const registry = createRegistry();
 	registry.install(runtime.extension);
-	const storage = await openNodeSqliteStorage(state);
+	const opened = await openHostStorage({ sqlitePath: state }, context);
+	const { storage } = opened;
 	const harness = await Harness.open(storage, { models: createModels(), registry, now: clock.now }, context);
 	const root = await harness.root(context);
-	await runtime.instance(harness, root.id).enqueue({ requestId: "thing", tokens: { [things.id]: [1] } }, context);
+	await runtime.instance(harness, root.id).initialize({ [things.id]: [1] }, context);
 	await harness.close(context);
+	await opened.close(context);
 }
 
 /** Leaves a state at the path whose root conversation holds an entry of the kind of a note that holds no note. */
 async function unfitNoteIn(state: string): Promise<void> {
-	const storage = await openNodeSqliteStorage(state);
+	const opened = await openHostStorage({ sqlitePath: state }, context);
+	const { storage } = opened;
 	const harness = await Harness.open(storage, { models: createModels(), registry: createRegistry() }, context);
 	const root = await harness.root(context);
 	await root.commit((tx) => tx.appendEntry(root.id, { kind: "petrus.markdown-chat.note", data: "no note" }), context);
 	await harness.close(context);
+	await opened.close(context);
 }
 
 describe("exitCode", () => {
@@ -431,7 +435,10 @@ describe("runCommand", () => {
 			url,
 			events,
 			view,
-			labels: () => view().recording?.frames.map(({ label }) => label) ?? [],
+			labels: () =>
+				view().recording?.frames.map((frame) =>
+					frame.kind === "complete" ? `${frame.label}:${frame.variant}` : frame.label,
+				) ?? [],
 			texts: () => view().notes.map(({ text }) => text),
 		};
 	}
@@ -450,25 +457,17 @@ describe("runCommand", () => {
 		expect(view.status).toStrictEqual({ type: "following" });
 		expect(view.instance?.startsWith(`${statePath(file)}@`)).toBe(true);
 		expect(view.recording?.title).toBe("chat.md");
-		// A save can come at any time; the token of the cycle orders the rest. The index of a result varies with the saves.
-		const turn = display
-			.labels()
-			.filter((label) => !label.startsWith("save:"))
-			.map((label) => label.replace(/\/\d+$/, ""));
-		expect(turn.slice(0, 14)).toStrictEqual([
+		// A save can come at any time; the token of the cycle orders the rest.
+		const turn = display.labels().filter((label) => label !== "save");
+		expect(turn.slice(0, 9)).toStrictEqual([
 			"Initial marking",
-			"start",
 			"read",
-			"result:read",
 			"read:message",
 			"answer",
-			"result:answer",
 			"answer:answered",
 			"publish",
-			"result:publish",
 			"publish:published",
 			"read",
-			"result:read",
 			"read:nothing",
 		]);
 		expect(view.recording?.committedMarking).toStrictEqual({ idle: ["turn"] });

@@ -11,10 +11,11 @@ export type {
 	Statement,
 	Term,
 	VariantArc,
-	WeightedPlace,
+	VariantParam,
+	WeightedTerm,
 } from "./document.ts";
 export type { DeclaredInvariant } from "./fusion.ts";
-export type { HandlerResultArc, HandlerSpec, HandlerVariant } from "./handlers.ts";
+export type { HandlerIncidence } from "./handlers.ts";
 export type { LoweredNet, NetSources } from "./lower.ts";
 export { lowerNet } from "./lower.ts";
 export type { ParsedNet } from "./parse.ts";

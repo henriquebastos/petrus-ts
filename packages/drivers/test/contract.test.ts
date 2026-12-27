@@ -1,3 +1,4 @@
+import { createDriverTestRuntime } from "./disk.ts";
 import { defineExtension, defineSignal, defineTask } from "@earendil-works/pi-durable";
 import type { Schema } from "@earendil-works/pi-schema";
 import { arr, bytes, compile, obj, recursive, str, union, unknown } from "@earendil-works/pi-schema";
@@ -5,7 +6,7 @@ import type { LoweredNet } from "@petrus/net-text";
 import { readNet } from "@petrus/net-text";
 import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
 import type { Clock, ExecutionInput, HandlerResult } from "@petrus/runtime";
-import { createRuntime, execution } from "@petrus/runtime";
+import { execution } from "@petrus/runtime";
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
 import type { DriverExtension } from "../src/index.ts";
@@ -179,7 +180,7 @@ describe("driver contract and bindLoweredNet", () => {
 		);
 
 		expect(bound.extensions).toStrictEqual([helperExtension]);
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "workflow-test",
 			nonce: "n1",
 			net: bound.net,
@@ -342,6 +343,24 @@ describe("driver contract and bindLoweredNet", () => {
 				{ clock, agentPort: scriptedAgentPort() },
 			),
 		).toThrow('shell driver for "custom_check" requires env.shellRunner');
+
+		// Typed source handlers need no driver binding and reject explicit bindings; ordinary routes need none either.
+		const sourceNet = readNet(
+			[
+				'colour Order = "a" | "b"',
+				"place (paid): Order",
+				"place (done): Order",
+				"handler [arrive]",
+				"  variant ok(o: Order): -o-> (paid)",
+				"(paid) -o-> [route] -o-> (done)",
+			].join("\n"),
+		);
+		if (!sourceNet.ok) throw new Error("expected valid net");
+		const boundSourceOnly = bindLoweredNet(sourceNet.value, {}, registry, { clock });
+		expect(boundSourceOnly.executions).toStrictEqual([]);
+		expect(() =>
+			bindLoweredNet(sourceNet.value, { arrive: { driver: "delay", config: { delayMs: 1 } } }, registry, { clock }),
+		).toThrow("source transition(s) cannot have driver bindings: arrive");
 	});
 
 	test("renderTemplate interpolates nested binding paths safely and blocks prototype keys", () => {
@@ -862,7 +881,7 @@ describe("driver contract and bindLoweredNet", () => {
 		mutableConfig.env.MODE = "mutated";
 		mutableConfig.envAllowlist.length = 0;
 
-		const runtime = createRuntime({
+		const runtime = createDriverTestRuntime({
 			name: "snapshot-test",
 			nonce: "snap-1",
 			net: bound.net,

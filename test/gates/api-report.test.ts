@@ -23,7 +23,9 @@ test.concurrent("a new runtime export fails the default API check (all packages)
 
 	const updated = await runScript(script, ["--package=runtime", "--update"], root);
 	expect(updated.exitCode).toBe(0);
-	expect(readFileSync(join(root, "packages/runtime/api/runtime.api.md"), "utf8")).toContain("export const stepLimit");
+	expect(readFileSync(join(root, "packages/runtime/api/runtime.api.md"), "utf8")).toContain(
+		"export const plantedRuntimeExport",
+	);
 	expect((await runScript(script, ["--package", "runtime"], root)).exitCode).toBe(0);
 });
 

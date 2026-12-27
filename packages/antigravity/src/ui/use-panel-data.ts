@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import type { ArchiveArgs, AbortArgs, ControlApi, DecideArgs, RaiseStartLimitArgs, ResolveArgs } from "./api.ts";
+import type {
+	ArchiveArgs,
+	AbortArgs,
+	ControlApi,
+	DecideArgs,
+	RaiseStartLimitArgs,
+	ResolveArgs,
+	RetrySchedulingArgs,
+} from "./api.ts";
 import type { OpenEvents } from "./seams.ts";
 import type { ApiResult, WireAlert, WireInbox, WireInstance, WireInstanceSnapshot } from "./wire.ts";
 import { inboxSchema, readJsonText } from "./wire.ts";
@@ -9,10 +17,11 @@ export type FeedState = "connecting" | "live" | "offline";
 
 /** The operator's commands. Each reports a failure through the panel's error, and a success refreshes the panel. */
 export type Commands = {
-	readonly decide: (args: DecideArgs) => void;
+	readonly decide: (args: DecideArgs, onAccepted?: () => void) => void;
 	readonly abort: (args: AbortArgs) => void;
 	readonly resolve: (args: ResolveArgs) => void;
 	readonly raiseStartLimit: (args: RaiseStartLimitArgs) => void;
+	readonly retryScheduling: (args: RetrySchedulingArgs) => void;
 	readonly archive: (args: ArchiveArgs) => void;
 };
 
@@ -29,7 +38,13 @@ export type PanelData = {
 	readonly commands: Commands;
 };
 
-const emptyInbox: WireInbox = { pendingOps: [], faultedOps: [], pausedBudgets: [] };
+const emptyInbox: WireInbox = {
+	pendingOps: [],
+	faultedOps: [],
+	pausedBudgets: [],
+	schedulingFaults: [],
+	brokenInstances: [],
+};
 
 /** Follows the inbox feed. Each message is a whole `InboxSnapshot`; a message that is none is reported. */
 function useInboxFeed(
@@ -73,15 +88,19 @@ function applier(
 
 function useCommands(api: ControlApi, refresh: () => void, report: (error: string) => void): Commands {
 	return useMemo(() => {
-		const run = (call: Promise<ApiResult<unknown>>): void => {
+		const run = (call: Promise<ApiResult<unknown>>, onAccepted?: () => void): void => {
 			void call.then((result) => {
-				if (result.ok) refresh();
-				else report(result.error);
+				if (!result.ok) {
+					report(result.error);
+					return;
+				}
+				onAccepted?.();
+				refresh();
 			});
 		};
 		return {
-			decide: (args) => {
-				run(api.decide(args));
+			decide: (args, onAccepted) => {
+				run(api.decide(args), onAccepted);
 			},
 			abort: (args) => {
 				run(api.abort(args));
@@ -91,6 +110,9 @@ function useCommands(api: ControlApi, refresh: () => void, report: (error: strin
 			},
 			raiseStartLimit: (args) => {
 				run(api.raiseStartLimit(args));
+			},
+			retryScheduling: (args) => {
+				run(api.retryScheduling(args));
 			},
 			archive: (args) => {
 				run(api.archive(args));

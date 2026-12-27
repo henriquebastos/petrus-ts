@@ -27,6 +27,6 @@ marking initial (gate.review_ready) <- 0
 marking initial (gate.ci_green) <- 0
 marking initial (gate.needs_human) <- 1, 2
 final (head) + (gate.review_ready) + (gate.ci_green) + (gate.decided), (head) + (gate.review_ready) + (gate.ci_green) + (gate.pr_aborted)
-invariant "one head" (head) = 1
-invariant "one review ready" (gate.review_ready) = 1
-invariant "one ci green" (gate.ci_green) = 1
+invariant "one head" (head) + [gate.join] + [advance] + [reviewed] + [greened] = 1
+invariant "one review ready" (gate.review_ready) + [gate.join] + [reviewed] = 1
+invariant "one ci green" (gate.ci_green) + [gate.join] + [greened] = 1

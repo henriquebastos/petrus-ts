@@ -4,6 +4,7 @@ import type { Binding, Result, Token } from "@petrus/petri-net";
 import { tokenKey } from "@petrus/petri-net";
 import type { CelProblem } from "../src/cel.ts";
 import { compileCel, fromCel, toCel } from "../src/cel.ts";
+import { lowerExpression } from "../src/expressions.ts";
 
 /** The value of `source` for the binding, as a token key, or the message of its failure. */
 function run(source: string, binding: Binding): Result<string, string> {
@@ -52,6 +53,26 @@ const tokenArbitrary: fc.Arbitrary<Token> = fc.letrec<{ token: Token }>((tie) =>
 })).token;
 
 describe("examples", () => {
+	test("an empty domain prevents enumeration of the preceding domains", () => {
+		let reads = 0;
+		const numbers = Object.defineProperty([1], 0, {
+			get: () => {
+				reads += 1;
+				return 1;
+			},
+		});
+		const expression = { source: "x + y", span: { start: 0, end: 7, line: 1, column: 1 } };
+		const variables = new Map([
+			["x", numbers],
+			["y", []],
+		]);
+		expect(lowerExpression(expression, variables, () => undefined).ok).toBe(true);
+		expect(reads).toBe(0);
+		variables.set("y", [2]);
+		expect(lowerExpression(expression, variables, () => undefined).ok).toBe(true);
+		expect(reads).toBeGreaterThan(0);
+	});
+
 	test("a safe integer is a CEL int and any other number a double, so int arithmetic needs an integer", () => {
 		expect(run("a + 1", { a: 41 })).toStrictEqual({ ok: true, value: "42" });
 		expect(run("a / 2", { a: 7 })).toStrictEqual({ ok: true, value: "3" });

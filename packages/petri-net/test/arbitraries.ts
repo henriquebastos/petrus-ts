@@ -9,6 +9,7 @@ import type {
 	OutputArc,
 	Place,
 	PlaceId,
+	PlainTransition,
 	SelectionPolicy,
 	Token,
 	Transition,
@@ -98,7 +99,7 @@ const expressionArcArbitrary: fc.Arbitrary<ExpressionInputArc> = fc.record({
  * A transition whose variables are exactly the variables on its variable input arcs, all of colour set Value.
  * Some input arcs compute their tokens from the binding instead.
  */
-export const transitionArbitrary: fc.Arbitrary<Transition> = fc
+export const transitionArbitrary: fc.Arbitrary<PlainTransition> = fc
 	.record({
 		id: fc.constantFrom("t1", "t2", "t3").map(transitionId),
 		inputs: fc.array(fc.oneof({ arbitrary: variableArcArbitrary, weight: 3 }, expressionArcArbitrary), {
@@ -109,6 +110,7 @@ export const transitionArbitrary: fc.Arbitrary<Transition> = fc
 			maxLength: 3,
 		}),
 	})
+	.filter((transition) => transition.inputs.length > 0 || transition.outputs.length > 0)
 	.map((transition) => ({
 		...transition,
 		variables: Object.fromEntries(
@@ -181,7 +183,7 @@ export const policyArbitrary: fc.Arbitrary<SelectionPolicy> = fc.constantFrom<Se
 );
 
 /** A marking, a transition, and a binding picked mostly from the marking's tokens. */
-export const firingArbitrary: fc.Arbitrary<{ marking: Marking; transition: Transition; binding: Binding }> = fc
+export const firingArbitrary: fc.Arbitrary<{ marking: Marking; transition: PlainTransition; binding: Binding }> = fc
 	.tuple(markingArbitrary, transitionArbitrary, choiceArbitrary)
 	.map(([marking, transition, choice]) => ({
 		marking,

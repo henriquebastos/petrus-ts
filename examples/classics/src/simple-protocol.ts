@@ -149,10 +149,9 @@ const wait: HandlerTransition<"packet"> = {
 	},
 };
 
-/** The net without its handler transitions; the runtime adds them from `simpleProtocolHandlers`. */
 export const simpleProtocol: Net = {
 	places: [packetsToSend, nextSend, a, b, c, d, dataReceived, nextRec, sent],
-	transitions: [sendPacket, receivePacket, receiveAck],
+	transitions: [sendPacket, receivePacket, receiveAck, transmitPacket, transmitAck, wait],
 };
 
 /** The data to send, as numbered packets from 1; nothing received yet, and packet 1 expected and sent next. */

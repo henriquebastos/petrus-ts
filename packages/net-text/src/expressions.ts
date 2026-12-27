@@ -72,6 +72,9 @@ type Problem = { readonly code: string; readonly message: string };
 /** Each binding of the variables, or the count of them when it is above `maxBindings`. */
 function bindingsOf(names: readonly string[], variables: VariableValues): readonly Binding[] | number {
 	const domains = names.map((name) => [name, variables.get(name) ?? []] as const);
+	if (domains.some(([, values]) => values.length === 0)) {
+		return [];
+	}
 	const count = domains.reduce((product, [, values]) => product * values.length, 1);
 	return count > maxBindings ? count : product(domains);
 }

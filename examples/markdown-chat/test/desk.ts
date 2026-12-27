@@ -3,11 +3,10 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
 import type { CommitPublication, Conversation, SessionEnd, Storage } from "@earendil-works/pi-durable";
 import { createRegistry, Harness, MemoryStorage, SessionFailed } from "@earendil-works/pi-durable";
-import type { PlaceId } from "@petrus/petri-net";
 import { definitionOrder } from "@petrus/petri-net";
 import type { NetInstance } from "@petrus/runtime";
-import { busyPlaceId, createRuntime } from "@petrus/runtime";
-import { arr, compile, map, obj, unknown } from "@earendil-works/pi-schema";
+import { openHostStorage, deliverScopedInTx, hostIntegrationScope } from "@petrus/host";
+import { createRuntime, parseNetInstanceRecord } from "@petrus/runtime";
 import { durableAssistant } from "../src/durable-assistant.ts";
 import type { ChatFile, Unanswered } from "../src/net.ts";
 import {
@@ -28,14 +27,14 @@ import { textOf } from "./faux-model.ts";
 /** The context of every Durable call in the tests. */
 export const context: Context = BACKGROUND_CONTEXT;
 
-/** The places that hold the token of the cycle: `idle`, the two places between the handlers, and the handlers' busy places. */
-export const cyclePlaces: readonly PlaceId[] = [
+/** The cycle states: `idle`, the places between handlers, and the in-flight handler activations `[read]`, `[answer]`, `[publish]`. */
+export const cyclePlaces: readonly string[] = [
 	idle.id,
-	busyPlaceId(read.id),
+	`[${read.id}]`,
 	messages.id,
-	busyPlaceId(answer.id),
+	`[${answer.id}]`,
 	replies.id,
-	busyPlaceId(publish.id),
+	`[${publish.id}]`,
 ];
 
 /** The user's messages in the transcript that the storage holds, oldest first. No host may be open over it. */
@@ -46,6 +45,15 @@ export async function askedIn(storage: Storage): Promise<readonly string[]> {
 		return view.messages.flatMap((message) => (message.role === "user" ? [textOf(message)] : []));
 	} finally {
 		await harness.close(context);
+	}
+}
+
+export async function askedInFile(sqlitePath: string): Promise<readonly string[]> {
+	const opened = await openHostStorage({ sqlitePath }, context);
+	try {
+		return await askedIn(opened.storage);
+	} finally {
+		await opened.close(context);
 	}
 }
 
@@ -70,11 +78,11 @@ const commitBudget = 200;
 export type Process = {
 	readonly instance: NetInstance;
 	readonly conversation: Conversation;
-	/** Enqueues the first token of the cycle, as the host does at each start. */
+	/** Initializes the cycle with one token, as the host does at each start. */
 	readonly start: () => Promise<void>;
-	/** Enqueues one "the file was saved" under the request id `save:<name>`. */
+	/** Delivers a save under the file integration and the given key. */
 	readonly saved: (name: string) => Promise<void>;
-	/** The transitions that fired in the net instance, in the order of its log. A handler's end is `<transition>:<variant>`. */
+	/** The transitions that fired in the net instance, in revision order. A handler's end is `<transition>:<variant>`. */
 	readonly fired: () => Promise<readonly string[]>;
 	/** Runs the tasks until no task is left. It rejects with `Crashed` when the process died. */
 	readonly settle: () => Promise<void>;
@@ -109,6 +117,7 @@ export function createDesk(retryDelayMs = 0): Desk {
 	const unanswered: Unanswered[] = [];
 	const published: number[] = [];
 	const history: PlaceCounts[] = [];
+	const fired: string[] = [];
 	let time = 0;
 	let opens = 0;
 	const clock = { now: () => time };
@@ -151,7 +160,7 @@ export function createDesk(retryDelayMs = 0): Desk {
 				context,
 			);
 			harness.observeCommits({
-				advance: (publication) => history.push(...markingsIn(publication)),
+				advance: (publication) => history.push(...markingsIn(publication, fired)),
 				end: () => undefined,
 			});
 			const conversation = await harness
@@ -165,15 +174,20 @@ export function createDesk(retryDelayMs = 0): Desk {
 			return {
 				instance,
 				conversation,
-				fired: async () => {
-					const { log } = await instance.state(context);
-					return log.flatMap((entry) => (entry.kind === "occurrence" ? [String(entry.transition)] : []));
-				},
+				fired: () => Promise.resolve([...fired]),
 				start: async () => {
-					await instance.enqueue({ requestId: "start", tokens: initialMarking }, context);
+					await instance.initialize(initialMarking, context);
 				},
 				saved: async (name) => {
-					await instance.enqueue({ requestId: `save:${name}`, tokens: oneSave }, context);
+					await harness.commit(
+						(tx) =>
+							deliverScopedInTx(tx, instance.conversationId, instance, {
+								integration: hostIntegrationScope("file"),
+								deliveryKey: name,
+								events: [oneSave],
+							}),
+						context,
+					);
 				},
 				settle: () =>
 					settled(harness, (at) => {
@@ -199,24 +213,35 @@ export function isPlantedCrash(error: unknown): boolean {
 /** The kind of the Durable document that holds a net instance, so the history can tell it from Durable's own. */
 const netInstanceKind = "petrus.net-instance";
 
-/** What the history reads of a stored net instance: its marking, a list of tokens for each place. */
-const isStoredNetInstance = compile(obj({ marking: map(arr(unknown())) }, { open: true })).check;
-
-/** The markings of the net instances that a commit stored. */
-function markingsIn(publication: CommitPublication): readonly PlaceCounts[] {
+function markingsIn(publication: CommitPublication, fired: string[]): readonly PlaceCounts[] {
 	return publication.changes.flatMap((change) =>
 		change.type === "document" && change.kind === "change" && change.record.kind === netInstanceKind
-			? [placeCounts(change.value)]
+			? [placeCounts(change.value, fired)]
 			: [],
 	);
 }
 
-/** Another shape throws: an empty marking would let an invariant pass without checking anything. */
-function placeCounts(stored: unknown): PlaceCounts {
-	if (!isStoredNetInstance(stored)) {
-		throw new TypeError("a stored net instance has no marking");
+function placeCounts(stored: unknown, fired: string[]): PlaceCounts {
+	const state = parseNetInstanceRecord(stored, { ceiling: 0, used: 0, paused: false });
+	const counts: Record<string, number> = Object.fromEntries(
+		Object.entries(state.marking).map(([place, tokens]) => [place, tokens.length]),
+	);
+	for (const op of Object.values(state.activeFirings)) {
+		const key = `[${op.transition}]`;
+		counts[key] = (counts[key] ?? 0) + 1;
 	}
-	return Object.fromEntries(Object.entries(stored.marking).map(([place, tokens]) => [place, tokens.length]));
+	recordFirings(state, fired);
+	return counts;
+}
+function recordFirings(state: ReturnType<typeof parseNetInstanceRecord>, fired: string[]): void {
+	const change = state.lastChange;
+	if (change?.kind === "reserve")
+		fired.push(
+			...Object.values(state.activeFirings)
+				.filter((op) => change.started.includes(op.id))
+				.map((op) => op.transition),
+		);
+	if (change?.kind === "complete") fired.push(...change.completed.map((op) => op.transition + ":" + op.variant));
 }
 
 /**

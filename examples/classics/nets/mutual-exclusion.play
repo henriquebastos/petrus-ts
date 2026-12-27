@@ -3,19 +3,19 @@
 play takes_turns "The lock passes from one process to the next"
 net "mutual-exclusion.pnet"
 
-fire [critical] process = "p2"
-expect (critical_busy) == "p2"
+reserve [critical] process = "p2"
+expect [critical] count 1
 expect (mutex) empty
 expect not enabled [critical]
 
-fire [critical_left]
+complete [critical] left
 expect (mutex) == "lock"
 expect (finished) == "p2"
 
-fire [critical] process = "p1"
-fire [critical_left]
-fire [critical] process = "p3"
-fire [critical_left]
+reserve [critical] process = "p1"
+complete [critical] left
+reserve [critical] process = "p3"
+complete [critical] left
 expect (finished) == "p1", "p2", "p3"
 expect (mutex) count 1
 expect quiescent

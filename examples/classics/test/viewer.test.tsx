@@ -40,7 +40,7 @@ afterEach(cleanup);
 const timer: PlayTimer = () => () => undefined;
 
 const recording: Recording = {
-	format: "petrus-recording-1",
+	format: "petrus-recording-2",
 	source: "UI fixture",
 	title: "Producer & consumer",
 	nodes: [
@@ -53,25 +53,31 @@ const recording: Recording = {
 		{ id: "slot", source: "place:free", target: "transition:produce", label: "slot" },
 	],
 	frames: [
-		{ kind: "initial", label: "Empty instance", at: null, binding: {}, marking: {}, enabled: [] },
+		{ kind: "initial", label: "Empty instance", at: null, binding: {}, marking: {}, enabled: [], inFlight: [] },
 		{
-			kind: "ingress",
+			kind: "external",
 			label: "initial-orders",
 			at: 0,
 			binding: {},
 			marking: { orders: ["first", "first"], free: ["slot", "slot"] },
 			enabled: [{ transition: "produce", binding: { order: "first", slot: "slot" } }],
+			inFlight: [],
 		},
 		{
-			kind: "occurrence",
+			kind: "complete",
+			opId: "produce/2",
+			variant: "ok",
+			value: null,
 			label: "produce",
 			at: 1,
 			binding: { order: "first" },
 			marking: { orders: ["first", { next: "second" }], free: ["slot"] },
 			enabled: [],
+			inFlight: [],
 		},
 	],
 	committedMarking: { orders: ["first", { next: "second" }], free: ["slot"] },
+	committedInFlight: [],
 };
 
 test("navigates both history boundaries and preserves duplicate and changed token values", () => {

@@ -1,15 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createModels } from "@earendil-works/pi-ai";
-import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import { openDemoStorage } from "@petrus/example-pr-review/demo-storage";
 import { definitionOrder } from "@petrus/petri-net";
 import type { Marking, Net } from "@petrus/petri-net";
 import type { Clock, Execution } from "@petrus/runtime";
 import { createRuntime } from "@petrus/runtime";
-import { equal } from "@earendil-works/pi-schema";
 import type { Recording } from "@petrus/net-view-model";
-import { projectNet } from "@petrus/net-view-model";
-import { replay } from "@petrus/runtime-replay";
 
 /** Runs a classical net on Durable and checks replay against the committed state. */
 export async function recordRun(
@@ -28,33 +24,13 @@ export async function recordRun(
 		clock,
 		startLimit: 10_000,
 	});
-	const net = runtime.net;
-	const registry = createRegistry();
-	registry.install(runtime.extension);
-	const context = BACKGROUND_CONTEXT;
-	const harness = await Harness.open(
-		new MemoryStorage(),
-		{ models: createModels(), registry, now: clock.now },
-		context,
-	);
+	const session = await openDemoStorage(runtime, { now: clock.now });
 	try {
-		const instance = runtime.instance(harness, (await harness.root(context)).id);
-		await instance.enqueue({ requestId: "initial", tokens: marking }, context);
-		await harness.waitForIdle(context);
-		const state = await instance.state(context);
-		const frames = replay(net, state.log);
-		if (!equal(frames.at(-1)?.marking, state.marking)) throw new Error("Replay differs from the committed marking");
-		if ((await instance.inFlight(context)).length !== 0)
-			throw new Error("The recording ended with unfinished operations");
-		return {
-			format: "petrus-recording-1",
-			source: "Generated from the local Petrus TS source",
-			title,
-			...projectNet(net),
-			frames,
-			committedMarking: Object.fromEntries(Object.entries(state.marking).map(([id, tokens]) => [id, [...tokens]])),
-		};
+		await session.instance.initialize(marking, BACKGROUND_CONTEXT);
+		session.harness.resume();
+		await session.harness.waitForIdle(BACKGROUND_CONTEXT);
+		return await session.recording(title, "Generated from the local Petrus TS source");
 	} finally {
-		await harness.close(context);
+		await session.close();
 	}
 }

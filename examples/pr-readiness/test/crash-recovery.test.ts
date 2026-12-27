@@ -129,7 +129,7 @@ describe("pr-readiness real OS SIGKILL crash recovery across all five durability
 				expect(tokensAt(snap.state.marking, placeId("gate.decided"))).toStrictEqual([1]);
 				expect(readSpawnLog(agentStore)).toHaveLength(1);
 				expect(readFileSync(reportPath, "utf8").match(/<!-- petrus-op=\d+:[^\s]+ -->/g)).toHaveLength(1);
-				assertReplayMatchesState(snap.state);
+				await assertReplayMatchesState(host, snap);
 			} finally {
 				await host.close(ctx);
 			}
@@ -183,7 +183,7 @@ describe("pr-readiness real OS SIGKILL crash recovery across all five durability
 				}
 				expect(readSpawnLog(agentStore)).toHaveLength(1);
 				expect(await listPendingOps(host.harness, instanceId, ctx)).toStrictEqual([]);
-				assertReplayMatchesState(snap.state);
+				await assertReplayMatchesState(host, snap);
 			} finally {
 				await host.close(ctx);
 			}
@@ -241,7 +241,7 @@ describe("pr-readiness real OS SIGKILL crash recovery across all five durability
 				expect(tokensAt(snapA.state.marking, placeId("gate.decided"))).toStrictEqual([1]);
 				expect(readSpawnLog(agentsA)).toHaveLength(1);
 				expect(readFileSync(reportA, "utf8").match(/<!-- petrus-op=\d+:[^\s]+ -->/g)).toHaveLength(1);
-				assertReplayMatchesState(snapA.state);
+				await assertReplayMatchesState(hostA, snapA);
 			} finally {
 				await hostA.close(ctx);
 			}
@@ -283,7 +283,7 @@ describe("pr-readiness real OS SIGKILL crash recovery across all five durability
 				expect(tokensAt(snapB.state.marking, placeId("gate.decided"))).toStrictEqual([1]);
 				expect(readSpawnLog(agentsB)).toHaveLength(1);
 				expect(readFileSync(reportB, "utf8").match(/<!-- petrus-op=\d+:[^\s]+ -->/g)).toHaveLength(1);
-				assertReplayMatchesState(snapB.state);
+				await assertReplayMatchesState(hostB, snapB);
 			} finally {
 				await hostB.close(ctx);
 			}
@@ -333,7 +333,7 @@ describe("pr-readiness real OS SIGKILL crash recovery across all five durability
 				expect(snap.pendingOps).toStrictEqual([]);
 				expect((await host.inbox(ctx)).faultedOps).toStrictEqual([]);
 				expect(readSpawnLog(agentStore)).toHaveLength(1);
-				assertReplayMatchesState(snap.state);
+				await assertReplayMatchesState(host, snap);
 			} finally {
 				await host.close(ctx);
 			}
@@ -395,7 +395,7 @@ describe("pr-readiness real OS SIGKILL crash recovery across all five durability
 				expect(snap.pendingOps).toStrictEqual([]);
 				expect((await host.inbox(ctx)).faultedOps).toStrictEqual([]);
 				expect(readSpawnLog(agentStore)).toHaveLength(1);
-				assertReplayMatchesState(snap.state);
+				await assertReplayMatchesState(host, snap);
 			} finally {
 				await host.close(ctx);
 			}

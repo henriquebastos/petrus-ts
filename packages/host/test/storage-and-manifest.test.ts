@@ -105,7 +105,7 @@ options = [{ variant = "publish", label = "Publish" }, { variant = "hold", label
 [[ingress]]
 id = "repo-commits"
 kind = "git.local"
-place = "Commits"
+source = "git_commit"
 [ingress.config]
 repoPath = "/tmp/repo"
 emitInitial = true

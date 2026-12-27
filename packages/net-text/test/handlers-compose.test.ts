@@ -1,16 +1,31 @@
 import { fc, test } from "@fast-check/vitest";
 import { describe, expect } from "vitest";
-import type { Binding, Marking, Net, Place, Token, Transition } from "@petrus/petri-net";
+import type {
+	Binding,
+	HandlerTransition,
+	HandlerVariant,
+	Marking,
+	Net,
+	Place,
+	PlaceId,
+	Token,
+	Transition,
+} from "@petrus/petri-net";
 import {
+	completeTransition,
 	enabledElements,
 	fire,
+	fireSource,
+	isHandlerTransition,
+	isSourceTransition,
 	markingProblems,
 	netProblems,
 	placeId,
+	reserveTransition,
 	tokensAt,
 	transitionId,
 } from "@petrus/petri-net";
-import type { HandlerSpec, HandlerVariant, LoweredNet, NetDocument, ReadNetFile, Span } from "../src/index.ts";
+import type { LoweredNet, NetDocument, ReadNetFile, Span } from "../src/index.ts";
 import { formatDiagnostic, lowerNet, parseNet, printNet, readNet } from "../src/index.ts";
 
 function mustLower(source: string, file?: string, files?: Readonly<Record<string, string>>): LoweredNet {
@@ -48,7 +63,18 @@ function mustTransition(net: Net, name: string): Transition {
 	return found;
 }
 
-function mustVariant(handler: HandlerSpec, name: string): HandlerVariant {
+function mustHandler(net: Net, name: string): HandlerTransition {
+	const found = net.transitions.find(
+		(transition): transition is HandlerTransition =>
+			transition.id === transitionId(name) && isHandlerTransition(transition),
+	);
+	if (found === undefined) {
+		throw new Error(`handler ${name} not found`);
+	}
+	return found;
+}
+
+function mustVariant(handler: HandlerTransition, name: string): HandlerVariant {
 	const found = handler.variants[name];
 	if (found === undefined) {
 		throw new Error(`variant ${name} not found`);
@@ -66,6 +92,9 @@ function mustSpan<K>(map: ReadonlyMap<K, Span>, key: K): Span {
 
 function fireNamed(net: Net, name: string, binding: Binding, marking: Marking): Marking {
 	const transition = mustTransition(net, name);
+	if (isHandlerTransition(transition)) {
+		throw new Error(`${name} is a handler transition`);
+	}
 	const fired = fire(transition, binding, marking);
 	if (!fired.ok) {
 		throw new Error(`${name} does not fire`);
@@ -73,21 +102,81 @@ function fireNamed(net: Net, name: string, binding: Binding, marking: Marking): 
 	return fired.value;
 }
 
+function reserveNamed(net: Net, name: string, binding: Binding, marking: Marking): Marking {
+	const handler = mustHandler(net, name);
+	const reserved = reserveTransition(handler, binding, marking);
+	if (!reserved.ok) {
+		throw new Error(`${name} cannot be reserved`);
+	}
+	return reserved.value.marking;
+}
+
+function completeNamed(
+	net: Net,
+	name: string,
+	binding: Binding,
+	variant: string,
+	marking: Marking,
+	value: Token = null,
+): Marking {
+	const handler = mustHandler(net, name);
+	const completed = completeTransition(handler, binding, { variant, value }, marking);
+	if (!completed.ok) {
+		throw new Error(`${name}:${variant} cannot complete`);
+	}
+	return completed.value.marking;
+}
+
 function readMap(files: Readonly<Record<string, string>>): ReadNetFile {
 	return (path) => files[path];
 }
 
+function expectDeltas(
+	net: Net,
+	before: Marking,
+	after: Marking,
+	column: ReadonlyMap<PlaceId, number> | undefined,
+): void {
+	for (const { id } of net.places) {
+		expect(tokensAt(after, id).length - tokensAt(before, id).length).toBe(column?.get(id) ?? 0);
+	}
+}
+
+function stepHandlerAndCheckIncidence(
+	lowered: LoweredNet,
+	handler: HandlerTransition,
+	binding: Binding,
+	marking: Marking,
+	step: number,
+): Marking {
+	const reserved = reserveNamed(lowered.net, handler.id, binding, marking);
+	const inc = lowered.handlerIncidence.get(handler.id);
+	expectDeltas(lowered.net, marking, reserved, inc?.inputs);
+	const variantNames = Object.keys(handler.variants);
+	const variant = variantNames[step % variantNames.length];
+	if (variant === undefined) {
+		return reserved;
+	}
+	const completed = completeNamed(lowered.net, handler.id, binding, variant, reserved);
+	expectDeltas(lowered.net, reserved, completed, inc?.variants.get(variant));
+	return completed;
+}
+
 function stepAndCheckIncidence(lowered: LoweredNet, marking: Marking, step: number): Marking | undefined {
-	const enabled = enabledElements(lowered.analysisNet, marking);
+	const enabled = enabledElements(lowered.net, marking);
 	const element = enabled[step % Math.max(enabled.length, 1)];
 	if (element === undefined) {
 		return undefined;
 	}
-	const next = fireNamed(lowered.analysisNet, element.transition, element.binding, marking);
-	const column = lowered.incidence.get(element.transition);
-	for (const { id } of lowered.analysisNet.places) {
-		expect(tokensAt(next, id).length - tokensAt(marking, id).length).toBe(column?.get(id) ?? 0);
+	const handler = lowered.net.transitions.find(
+		(transition): transition is HandlerTransition =>
+			transition.id === element.transition && isHandlerTransition(transition),
+	);
+	if (handler !== undefined) {
+		return stepHandlerAndCheckIncidence(lowered, handler, element.binding, marking, step);
 	}
+	const next = fireNamed(lowered.net, element.transition, element.binding, marking);
+	expectDeltas(lowered.net, marking, next, lowered.incidence.get(element.transition));
 	return next;
 }
 
@@ -109,16 +198,16 @@ describe("declarative handler transitions", () => {
 		'marking initial (waiting) <- "p1", "p2"',
 		'marking initial (mutex) <- "lock"',
 		"final (done) + (mutex), (failed) + (mutex), (done) + (failed) + (mutex)",
-		'invariant "one holder" (mutex) + (work:busy) = 1',
-		'invariant "all processes" (waiting) + (work:busy) + (done) + (failed) = 2',
+		'invariant "one holder" (mutex) + [work] = 1',
+		'invariant "all processes" (waiting) + [work] + (done) + (failed) = 2',
 	].join("\n");
 
-	test("lowers handler [t] into a pure base net and handler specs", () => {
+	test("lowers handler [t] into unified net.transitions without synthetic places", () => {
 		const lowered = mustLower(mutexHandler);
 		expect(netProblems(lowered.net)).toStrictEqual([]);
 		expect(markingProblems(lowered.net, lowered.initial)).toStrictEqual([]);
 		expect(lowered.net.places.map(({ id }) => id)).toStrictEqual(["waiting", "mutex", "done", "failed"]);
-		expect(lowered.net.transitions).toStrictEqual([]);
+		expect(lowered.net.transitions).toStrictEqual(lowered.handlers);
 		expect(lowered.handlers).toHaveLength(1);
 		const work = lowered.handlers[0];
 		if (work === undefined) {
@@ -132,6 +221,7 @@ describe("declarative handler transitions", () => {
 		const errVariant = mustVariant(work, "err");
 		expect(okVariant.value.name).toBe("UNIT");
 		expect(okVariant.value.contains(null)).toBe(true);
+		expect(okVariant.domain).toStrictEqual([null]);
 		expect(
 			okVariant.outputs.map((arc) => [arc.place.id, arc.expression({ p: "p1", l: "lock" }, null)]),
 		).toStrictEqual([
@@ -146,63 +236,58 @@ describe("declarative handler transitions", () => {
 		]);
 	});
 
-	test("projects handler [t] into a closed 2PL analysisNet and exact incidence matrix", () => {
+	test("executes handler [t] via reserveHandler/completeHandler and records handlerIncidence and handlerWeights", () => {
 		const lowered = mustLower(mutexHandler);
-		expect(netProblems(lowered.analysisNet)).toStrictEqual([]);
-		expect(markingProblems(lowered.analysisNet, lowered.initial)).toStrictEqual([]);
-		expect(lowered.analysisNet.places.map(({ id }) => id)).toStrictEqual([
-			"waiting",
-			"mutex",
-			"done",
-			"failed",
-			"work:busy",
-		]);
-		expect(lowered.analysisNet.transitions.map(({ id }) => id)).toStrictEqual(["work", "work:ok", "work:err"]);
+		expect(netProblems(lowered.net)).toStrictEqual([]);
+		expect(markingProblems(lowered.net, lowered.initial)).toStrictEqual([]);
 
-		const m1 = fireNamed(lowered.analysisNet, "work", { p: "p1", l: "lock" }, lowered.initial);
-		expect(m1).toStrictEqual({ waiting: ["p2"], "work:busy": [{ p: "p1", l: "lock" }] });
-		const m2 = fireNamed(lowered.analysisNet, "work:ok", { busy: { p: "p1", l: "lock" } }, m1);
+		const m1 = reserveNamed(lowered.net, "work", { p: "p1", l: "lock" }, lowered.initial);
+		expect(m1).toStrictEqual({ waiting: ["p2"] });
+		const m2 = completeNamed(lowered.net, "work", { p: "p1", l: "lock" }, "ok", m1);
 		expect(m2).toStrictEqual({ waiting: ["p2"], done: ["p1"], mutex: ["lock"] });
-		const m3 = fireNamed(lowered.analysisNet, "work", { p: "p2", l: "lock" }, m2);
-		const m4 = fireNamed(lowered.analysisNet, "work:err", { busy: { p: "p2", l: "lock" } }, m3);
+		const m3 = reserveNamed(lowered.net, "work", { p: "p2", l: "lock" }, m2);
+		const m4 = completeNamed(lowered.net, "work", { p: "p2", l: "lock" }, "err", m3);
 		expect(m4).toStrictEqual({ done: ["p1"], failed: ["p2"], mutex: ["lock"] });
 
-		expect(lowered.incidence.get(transitionId("work"))).toStrictEqual(
-			new Map([
+		expect(lowered.incidence.size).toBe(0);
+		expect(lowered.handlerIncidence.get(transitionId("work"))).toStrictEqual({
+			inputs: new Map([
 				[placeId("waiting"), -1],
 				[placeId("mutex"), -1],
-				[placeId("work:busy"), 1],
 			]),
-		);
-		expect(lowered.incidence.get(transitionId("work:ok"))).toStrictEqual(
-			new Map([
-				[placeId("done"), 1],
-				[placeId("mutex"), 1],
-				[placeId("work:busy"), -1],
+			variants: new Map([
+				[
+					"ok",
+					new Map([
+						[placeId("done"), 1],
+						[placeId("mutex"), 1],
+					]),
+				],
+				[
+					"err",
+					new Map([
+						[placeId("failed"), 1],
+						[placeId("mutex"), 1],
+					]),
+				],
 			]),
-		);
-		expect(lowered.incidence.get(transitionId("work:err"))).toStrictEqual(
-			new Map([
-				[placeId("failed"), 1],
-				[placeId("mutex"), 1],
-				[placeId("work:busy"), -1],
-			]),
-		);
-		expect(lowered.invariants[0]?.weights).toStrictEqual({ mutex: 1, "work:busy": 1 });
+		});
+		expect(lowered.invariants[0]?.weights).toStrictEqual({ mutex: 1 });
+		expect(lowered.invariants[0]?.handlerWeights).toStrictEqual({ work: 1 });
 	});
 
-	test("points handler start, busy place and variant transitions at their declaration spans", () => {
+	test("points handler and variant lines at their exact declaration spans", () => {
 		const { sources } = mustLower(mutexHandler);
 		const at = (span: Span | undefined): readonly [string, number, number] | undefined =>
 			span === undefined ? undefined : [mutexHandler.slice(span.start, span.end), span.line, span.column];
-		expect(at(sources.places.get(placeId("work:busy")))).toStrictEqual(["handler [work]", 11, 1]);
+		expect(sources.places.has(placeId("work:busy"))).toBe(false);
 		expect(at(sources.transitions.get(transitionId("work")))).toStrictEqual(["handler [work]", 11, 1]);
-		expect(at(sources.transitions.get(transitionId("work:ok")))).toStrictEqual([
+		expect(at(sources.variants.get(transitionId("work"))?.get("ok"))).toStrictEqual([
 			"variant ok: -p-> (done), -l-> (mutex)",
 			12,
 			3,
 		]);
-		expect(at(sources.transitions.get(transitionId("work:err")))).toStrictEqual([
+		expect(at(sources.variants.get(transitionId("work"))?.get("err"))).toStrictEqual([
 			"variant err: -p-> (failed), -l-> (mutex)",
 			13,
 			3,
@@ -233,59 +318,38 @@ describe("declarative handler transitions", () => {
 		].join("\n");
 		const lowered = mustLower(source);
 		expect(netProblems(lowered.net)).toStrictEqual([]);
-		expect(netProblems(lowered.analysisNet)).toStrictEqual([]);
-		expect(lowered.analysisNet.transitions.map(({ id }) => id)).toContain(transitionId("prep"));
-		expect(lowered.analysisNet.transitions.map(({ id }) => id)).toContain(transitionId("tick"));
-		const prepped = fireNamed(lowered.analysisNet, "prep", { n: 1 }, lowered.initial);
-		const busyBump = fireNamed(lowered.analysisNet, "bump", { n: 1 }, prepped);
-		expect(fireNamed(lowered.analysisNet, "bump:ok", { busy: { n: 1 } }, busyBump)).toStrictEqual({
+		expect(lowered.net.transitions.map(({ id }) => id)).toStrictEqual(["prep", "bump", "ping", "tick"]);
+		expect(lowered.handlers.map(({ id }) => id)).toStrictEqual(["bump", "ping", "tick"]);
+		const prepped = fireNamed(lowered.net, "prep", { n: 1 }, lowered.initial);
+		const busyBump = reserveNamed(lowered.net, "bump", { n: 1 }, prepped);
+		expect(completeNamed(lowered.net, "bump", { n: 1 }, "ok", busyBump)).toStrictEqual({
 			out_m: [2],
 			ready: [null],
 		});
-		expect(fireNamed(lowered.analysisNet, "bump:drop", { busy: { n: 1 } }, busyBump)).toStrictEqual({
+		expect(completeNamed(lowered.net, "bump", { n: 1 }, "drop", busyBump)).toStrictEqual({
 			ready: [null],
 		});
-		const busyPing = fireNamed(lowered.analysisNet, "ping", {}, prepped);
-		expect(busyPing).toStrictEqual({ in_n: [1], "ping:busy": [{}] });
-		expect(fireNamed(lowered.analysisNet, "ping:ok", { busy: {} }, busyPing)).toStrictEqual({
+		const busyPing = reserveNamed(lowered.net, "ping", {}, prepped);
+		expect(busyPing).toStrictEqual({ in_n: [1] });
+		expect(completeNamed(lowered.net, "ping", {}, "ok", busyPing)).toStrictEqual({
 			in_n: [1],
 			pong: [null],
 		});
-		const ticked = fireNamed(lowered.analysisNet, "tick", {}, lowered.initial);
-		expect(fireNamed(lowered.analysisNet, "tick:ok", { busy: {} }, ticked)).toStrictEqual({
+		const tick = mustHandler(lowered.net, "tick");
+		expect(isSourceTransition(tick)).toBe(true);
+		const ticked = fireSource(tick, {}, { variant: "ok", value: null }, lowered.initial);
+		expect(ticked.ok).toBe(true);
+		if (!ticked.ok) throw new Error("expected source tick");
+		expect(ticked.value.marking).toStrictEqual({
 			start: [1],
 			ready: [null],
 			ticks: [null],
 		});
-		expect(mustPlace(lowered.analysisNet, "pong").colourSet.name).toBe("UNIT");
-		expect(lowered.incidence.get(transitionId("bump:drop"))).toStrictEqual(new Map([[placeId("bump:busy"), -1]]));
+		expect(mustPlace(lowered.net, "pong").colourSet.name).toBe("UNIT");
+		expect(lowered.handlerIncidence.get(transitionId("bump"))?.variants.get("drop")).toStrictEqual(new Map());
 	});
 
-	test("validates busy binding colour set and throws TypeError when an end receives a non-binding", () => {
-		const lowered = mustLower(mutexHandler);
-		const busy = mustPlace(lowered.analysisNet, "work:busy");
-		expect(busy.colourSet.name).toBe("work binding");
-		expect(busy.colourSet.contains({ p: "p1", l: "lock" })).toBe(true);
-		expect(busy.colourSet.contains(null)).toBe(false);
-		expect(busy.colourSet.contains("p1")).toBe(false);
-		expect(busy.colourSet.contains(["p1"])).toBe(false);
-		expect(busy.colourSet.contains({ p: "p1" })).toBe(false);
-		expect(busy.colourSet.contains({ p: "p1", wrong: "lock" })).toBe(false);
-		expect(busy.colourSet.contains({ p: "bad", l: "lock" })).toBe(false);
-
-		const end = mustTransition(lowered.analysisNet, "work:ok");
-		const firstOutput = end.outputs[0];
-		if (firstOutput === undefined) {
-			throw new Error("missing output arc");
-		}
-		expect(end.guard({ busy: { p: "p1", l: "lock" } })).toBe(true);
-		expect(() => firstOutput.expression({ busy: "not-a-binding" })).toThrow(
-			new TypeError("work: busy token is not a binding"),
-		);
-		expect(() => firstOutput.expression({})).toThrow(new TypeError("work: busy token is not a binding"));
-	});
-
-	test("enforces the handler guard on the busy place colour set and busy unpacking", () => {
+	test("enforces the handler guard on reserveTransition and rejects bad completions", () => {
 		const source = [
 			"colour Num = 0 | 1 | 2",
 			"place (in_n): Num",
@@ -297,17 +361,15 @@ describe("declarative handler transitions", () => {
 			"marking initial (in_n) <- 0, 1",
 		].join("\n");
 		const lowered = mustLower(source);
-		const busy = mustPlace(lowered.analysisNet, "div:busy");
-		expect(busy.colourSet.contains({ x: 1 })).toBe(true);
-		expect(busy.colourSet.contains({ x: 0 })).toBe(false);
-		const end = mustTransition(lowered.analysisNet, "div:ok");
-		const firstOutput = end.outputs[0];
-		if (firstOutput === undefined) {
-			throw new Error("missing output arc");
-		}
-		expect(() => firstOutput.expression({ busy: { x: 0 } })).toThrow(
-			new TypeError("div: busy token is not a binding"),
-		);
+		const div = mustHandler(lowered.net, "div");
+		expect(reserveTransition(div, { x: 0 }, lowered.initial).ok).toBe(false);
+		const reserved = reserveNamed(lowered.net, "div", { x: 1 }, lowered.initial);
+		expect(completeNamed(lowered.net, "div", { x: 1 }, "ok", reserved)).toStrictEqual({
+			in_n: [0],
+			out_n: [2],
+		});
+		expect(completeTransition(div, { x: 1 }, { variant: "ok", value: "bad" }, reserved).ok).toBe(false);
+		expect(completeTransition(div, { x: 1 }, { variant: "missing", value: null }, reserved).ok).toBe(false);
 	});
 
 	test("registers implicit places in statement order and stops attaching variants after unrelated statements", () => {
@@ -366,6 +428,27 @@ describe("declarative handler transitions", () => {
 		]);
 	});
 
+	test("reports the first missing part of a typed variant parameter and rejects literal names", () => {
+		const source = [
+			"variant ok(: Flag):",
+			"variant ok(v Flag):",
+			"variant ok(v: ):",
+			"variant ok(v: Flag:",
+			"variant ok(true: Flag):",
+			"variant ok(false: Flag):",
+			"variant ok(null: Flag):",
+		].join("\n");
+		expect(errorLines(source)).toStrictEqual([
+			"f.pnet:1:12: error[PT103]: expected the name of the variant value parameter, found `:`",
+			"f.pnet:2:14: error[PT103]: expected `:` and the colour set of the variant value, found `Flag`",
+			"f.pnet:3:15: error[PT103]: expected the colour set of the variant value, found `)`",
+			"f.pnet:4:19: error[PT103]: expected `)`, found `:`",
+			"f.pnet:5:12: error[PT103]: variant parameter name cannot be the literal `true`",
+			"f.pnet:6:12: error[PT103]: variant parameter name cannot be the literal `false`",
+			"f.pnet:7:12: error[PT103]: variant parameter name cannot be the literal `null`",
+		]);
+	});
+
 	test("reports handler and variant semantic errors at their exact spans", () => {
 		const semanticBad = [
 			'colour A = "a"',
@@ -401,13 +484,156 @@ describe("declarative handler transitions", () => {
 		]);
 	});
 
-	test("plain nets keep analysisNet identical to net and empty handlers", () => {
-		const lowered = mustLower("(a) -> [t] -> (b)\n");
+	test("plain nets have empty handlers and populate two-phase handlerIncidence for consuming transitions", () => {
+		const lowered = mustLower("[arrive] -> (a) -> [t] -> (b)\n");
 		expect(lowered.handlers).toStrictEqual([]);
-		expect(lowered.analysisNet).toBe(lowered.net);
+		expect(lowered.incidence.get(transitionId("arrive"))).toStrictEqual(new Map([[placeId("a"), 1]]));
+		expect(lowered.handlerIncidence.has(transitionId("arrive"))).toBe(false);
+		expect(lowered.handlerIncidence.get(transitionId("t"))).toStrictEqual({
+			inputs: new Map([[placeId("a"), -1]]),
+			variants: new Map([["done", new Map([[placeId("b"), 1]])]]),
+		});
 	});
 
-	test("printNet round-trips handler, variant, use and fuse statements", () => {
+	test("an arc between two plain transitions leaves both isolated", () => {
+		expect(errorLines("[open] -> [close]")).toStrictEqual([
+			"f.pnet:1:2: error[PT216]: transition open has neither consuming inputs nor outputs",
+			"f.pnet:1:8: error[PT203]: an arc must join a place and a transition, not two transitions",
+			"f.pnet:1:12: error[PT216]: transition close has neither consuming inputs nor outputs",
+		]);
+	});
+
+	test("a source needs outputs on only one variant and a sink needs none", () => {
+		const source = [
+			"handler [arrive]",
+			"variant accept: -> (inbox)",
+			"variant ignore:",
+			"(inbox) -> [discard]",
+			"handler [discard]",
+			"variant done:",
+		].join("\n");
+		const lowered = mustLower(source);
+		expect(netProblems(lowered.net)).toStrictEqual([]);
+		expect(mustVariant(mustHandler(lowered.net, "arrive"), "ignore").outputs).toStrictEqual([]);
+		expect(lowered.handlerIncidence.get(transitionId("discard"))).toStrictEqual({
+			inputs: new Map([[placeId("inbox"), -1]]),
+			variants: new Map([["done", new Map()]]),
+		});
+	});
+
+	test("an unknown variant colour gives no value to check in a CEL output", () => {
+		const source = "handler [arrive]\nvariant ok(value: Missing): -`value`-> (received)";
+		expect(errorLines(source)).toStrictEqual(["f.pnet:2:19: error[PT202]: colour set Missing is not declared"]);
+		expect(errorLines(`colour Missing = 1\n${source}`)).toStrictEqual([
+			"f.pnet:3:30: error[PT211]: the expression gives 1 for value = 1; it is not in UNIT, the colour set of place received",
+		]);
+	});
+
+	test("supports typed variant payloads, typed sources, plain [t] invariants, and rejects source [s] invariants and isolated transitions", () => {
+		const typedSource = [
+			'net typed_events "Typed events"',
+			'colour Order = "a" | "b"',
+			"place (paid): Order",
+			"place (done): Order",
+			"handler [payment_received]",
+			"  variant ok(o: Order): -o-> (paid)",
+			"(paid) -o-> [route] -o-> (done)",
+			'invariant "conservation" (paid) + [route] + (done) = 0',
+		].join("\n");
+		const lowered = mustLower(typedSource);
+		expect(netProblems(lowered.net)).toStrictEqual([]);
+		const source = mustHandler(lowered.net, "payment_received");
+		expect(isSourceTransition(source)).toBe(true);
+		expect(lowered.handlerIncidence.has(source.id)).toBe(false);
+		expect(source.variants.ok?.value.name).toBe("Order");
+		expect(source.variants.ok?.domain).toStrictEqual(["a", "b"]);
+		const fired = fireSource(source, {}, { variant: "ok", value: "a" }, {});
+		expect(fired.ok).toBe(true);
+		if (!fired.ok) throw new Error("expected typed source firing");
+		expect(fired.value.marking).toStrictEqual({ paid: ["a"] });
+
+		const printed = printNet(parseNet(typedSource).document);
+		expect(printed).toContain("variant ok(o: Order): -o-> (paid)");
+
+		const badTyped = [
+			'colour Order = "a" | "b"',
+			"place (paid): Order",
+			"(paid) -o-> [work]",
+			"handler [work]",
+			"  variant ok(o: Missing): -o-> (paid)",
+			"handler [empty_source]",
+			"  variant noop:",
+			"handler [source_ev]",
+			"  variant ok(o: Order): -o-> (paid)",
+			'invariant "bad_source" [source_ev] = 0',
+		].join("\n");
+		expect(errorLines(badTyped)).toStrictEqual([
+			"f.pnet:5:14: error[PT201]: variant parameter o shadows an input variable of work",
+			"f.pnet:5:17: error[PT202]: colour set Missing is not declared",
+			"f.pnet:6:1: error[PT216]: transition empty_source has neither consuming inputs nor outputs",
+			"f.pnet:10:25: error[PT208]: transition source_ev is a source and has no in-flight activations",
+		]);
+
+		// Shadowed payload with a guard that throws on the shadowed domain must not crash lowering.
+		const shadowCrash = [
+			"colour One = 1",
+			"colour Zero = 0",
+			"place (in_p): One",
+			"place (out_p): One",
+			"(in_p) -x-> [work]",
+			"guard [work] `1 / x > 0`",
+			"handler [work]",
+			"  variant ok(x: Zero): -`x`-> (out_p)",
+		].join("\n");
+		expect(errorLines(shadowCrash)).toStrictEqual([
+			"f.pnet:8:14: error[PT201]: variant parameter x shadows an input variable of work",
+		]);
+
+		// Preserves exact first-use transition order across mixed plain and handler transitions.
+		const mixedOrder = [
+			"(p) -> [first_handler]",
+			"handler [first_handler]",
+			"  variant ok: -> (q)",
+			"(p) -> [second_plain] -> (q)",
+		].join("\n");
+		expect(mustLower(mixedOrder).net.transitions.map(({ id }) => id)).toStrictEqual([
+			"first_handler",
+			"second_plain",
+		]);
+	});
+
+	test("reports invariant transition weight errors for unknown transitions, sources, and overflow", () => {
+		const badInv = [
+			"place (p): UNIT",
+			"(p) -> [plain] -> (p)",
+			"(p) -> [h]",
+			"handler [h]",
+			"  variant ok: -> (p)",
+			'invariant "unknown" [missing] = 1',
+			'invariant "plain_ok" (p) + [plain] = 1',
+			'invariant "overflow" 9007199254740991 [h] + 2 [h] = 0',
+			'invariant "cancel" 9007199254740991 [h] + [h] - [h] = 0',
+			'invariant "zero" [h] - [h] = 0',
+		].join("\n");
+		expect(errorLines(badInv)).toStrictEqual([
+			"f.pnet:6:22: error[PT208]: transition missing is not in the net",
+			"f.pnet:8:48: error[PT214]: the weights of handler h add up to a number beyond ±9007199254740991; write smaller weights",
+		]);
+
+		const goodCancel = [
+			"place (p): UNIT",
+			"(p) -> [h]",
+			"handler [h]",
+			"  variant ok: -> (p)",
+			'invariant "cancel" 9007199254740991 [h] + [h] - [h] = 0',
+			'invariant "zero" [h] - [h] = 0',
+		].join("\n");
+		const lowered = mustLower(goodCancel);
+		expect(lowered.invariants[0]?.handlerWeights).toStrictEqual({ h: 9007199254740991 });
+		expect(lowered.invariants[1]?.handlerWeights).toStrictEqual({ h: 0 });
+	});
+
+	test("printNet round-trips handler, variant, [h] invariant, use and fuse statements", () => {
 		const source = [
 			"net composed",
 			'use a = "./a.pnet"',
@@ -416,6 +642,7 @@ describe("declarative handler transitions", () => {
 			"handler [work]",
 			"variant ok: -x-> (out), -> (done)",
 			"variant lost:",
+			'invariant "live" (in) + [work] + 2 (out) - 3 [work] = 1',
 		].join("\n");
 		const parsed = parseNet(source);
 		expect(parsed.diagnostics).toStrictEqual([]);
@@ -428,7 +655,7 @@ describe("declarative handler transitions", () => {
 		fc.integer({ min: 1, max: 2 }),
 		fc.integer({ min: 0, max: 2 }),
 	])(
-		"generated handler nets lower to well-formed nets whose analysisNet firings match the incidence matrix",
+		"generated handler nets lower to well-formed nets whose reserve/complete steps match handlerIncidence",
 		(withGuard, initialCount, okCount, errCount) => {
 			const lines = [
 				'colour Item = "a" | "b"',
@@ -444,8 +671,7 @@ describe("declarative handler transitions", () => {
 			];
 			const lowered = mustLower(lines.join("\n"));
 			expect(netProblems(lowered.net)).toStrictEqual([]);
-			expect(netProblems(lowered.analysisNet)).toStrictEqual([]);
-			expect(markingProblems(lowered.analysisNet, lowered.initial)).toStrictEqual([]);
+			expect(markingProblems(lowered.net, lowered.initial)).toStrictEqual([]);
 			let marking: Marking | undefined = lowered.initial;
 			for (let step = 0; step < 6 && marking !== undefined; step += 1) {
 				marking = stepAndCheckIncidence(lowered, marking, step);
@@ -497,8 +723,8 @@ describe("modular composition via use and fuse", () => {
 		'use b = "./sub-b.pnet"',
 		"fuse a.out = b.ready",
 		"final (b.done)",
-		'invariant "flow" (a.in) + (a.step:busy) + (a.out) + (b.mid) + (b.done) = 1',
-		'invariant "via alias" (a.in) + (a.step:busy) + (b.ready) + (b.mid) + (b.done) = 1',
+		'invariant "flow" (a.in) + [a.step] + (a.out) + (b.mid) + (b.done) = 1',
+		'invariant "via alias" (a.in) + [a.step] + (b.ready) + (b.mid) + (b.done) = 1',
 	].join("\n");
 
 	const pipelineFiles = { "dir/sub-a.pnet": subA, "dir/sub-b.pnet": subB };
@@ -506,44 +732,22 @@ describe("modular composition via use and fuse", () => {
 	test("composes modules via port fusion, verifies ColourSet equivalence and fires end to end", () => {
 		const lowered = mustLower(pipelineMain, "dir/main.pnet", pipelineFiles);
 		expect(netProblems(lowered.net)).toStrictEqual([]);
-		expect(netProblems(lowered.analysisNet)).toStrictEqual([]);
 		expect(markingProblems(lowered.net, lowered.initial)).toStrictEqual([]);
-		expect(markingProblems(lowered.analysisNet, lowered.initial)).toStrictEqual([]);
 
 		expect(lowered.net.places.map(({ id }) => id)).toStrictEqual(["a.in", "a.out", "b.mid", "b.done"]);
-		expect(lowered.analysisNet.places.map(({ id }) => id)).toStrictEqual([
-			"a.in",
-			"a.out",
-			"b.mid",
-			"b.done",
-			"a.step:busy",
-		]);
-		expect(lowered.net.transitions.map(({ id }) => id)).toStrictEqual(["b.pass", "b.pair", "b.finish"]);
+		expect(lowered.net.transitions.map(({ id }) => id)).toStrictEqual(["a.step", "b.pass", "b.pair", "b.finish"]);
 		expect(lowered.handlers.map(({ id }) => id)).toStrictEqual(["a.step"]);
-		expect(lowered.analysisNet.transitions.map(({ id }) => id)).toStrictEqual([
-			"a.step",
-			"a.step:ok",
-			"b.pass",
-			"b.pair",
-			"b.finish",
-		]);
 
 		const aOut = mustPlace(lowered.net, "a.out");
 		const bMid = mustPlace(lowered.net, "b.mid");
 		expect(aOut.colourSet).toBe(bMid.colourSet);
-		expect(mustPlace(lowered.analysisNet, "a.step:busy").colourSet.name).toBe("a.step binding");
 		expect(lowered.whyNotIn(aOut.colourSet, { id: 9, tag: "x" })).toBe("field id holds 9, which is not in Id");
-		const handler = lowered.handlers[0];
-		if (handler === undefined) {
-			throw new Error("missing handler");
-		}
+		const handler = mustHandler(lowered.net, "a.step");
 		expect(mustVariant(handler, "ok").outputs[0]?.place).toBe(aOut);
-		expect(lowered.incidence.get(transitionId("a.step"))).toStrictEqual(
-			new Map([
-				[placeId("a.in"), -1],
-				[placeId("a.step:busy"), 1],
-			]),
-		);
+		expect(lowered.handlerIncidence.get(transitionId("a.step"))).toStrictEqual({
+			inputs: new Map([[placeId("a.in"), -1]]),
+			variants: new Map([["ok", new Map([[placeId("a.out"), 1]])]]),
+		});
 		expect(lowered.incidence.get(transitionId("b.pass"))).toStrictEqual(
 			new Map([
 				[placeId("a.out"), -1],
@@ -552,18 +756,18 @@ describe("modular composition via use and fuse", () => {
 		);
 
 		const token = { id: 1, tag: "x" };
-		const m1 = fireNamed(lowered.analysisNet, "a.step", { i: token }, lowered.initial);
-		const m2 = fireNamed(lowered.analysisNet, "a.step:ok", { busy: { i: token } }, m1);
-		const m3 = fireNamed(lowered.analysisNet, "b.pass", { p: token }, m2);
-		const m4 = fireNamed(lowered.analysisNet, "b.finish", { p: token }, m3);
+		const m1 = reserveNamed(lowered.net, "a.step", { i: token }, lowered.initial);
+		const m2 = completeNamed(lowered.net, "a.step", { i: token }, "ok", m1);
+		const m3 = fireNamed(lowered.net, "b.pass", { p: token }, m2);
+		const m4 = fireNamed(lowered.net, "b.finish", { p: token }, m3);
 		expect(m4).toStrictEqual({ "b.done": [token] });
 		expect(lowered.invariants[1]?.weights).toStrictEqual({
 			"a.in": 1,
-			"a.step:busy": 1,
 			"a.out": 1,
 			"b.mid": 1,
 			"b.done": 1,
 		});
+		expect(lowered.invariants[1]?.handlerWeights).toStrictEqual({ "a.step": 1 });
 	});
 
 	test("preserves file origins, use spans and fuse spans across composed modules", () => {
@@ -576,19 +780,22 @@ describe("modular composition via use and fuse", () => {
 		expect(mustSpan(sources.places, placeId("a.out")).file).toBeUndefined();
 		expect(mustSpan(sources.places, placeId("a.in")).file).toBe("dir/sub-a.pnet");
 		expect(mustSpan(sources.places, placeId("a.in")).line).toBe(5);
-		expect(mustSpan(sources.places, placeId("a.step:busy")).file).toBe("dir/sub-a.pnet");
-		expect(mustSpan(sources.places, placeId("a.step:busy")).line).toBe(8);
-		expect(mustSpan(sources.transitions, transitionId("a.step:ok")).file).toBe("dir/sub-a.pnet");
-		expect(mustSpan(sources.transitions, transitionId("a.step:ok")).line).toBe(9);
+		expect(mustSpan(sources.transitions, transitionId("a.step")).file).toBe("dir/sub-a.pnet");
+		expect(mustSpan(sources.transitions, transitionId("a.step")).line).toBe(8);
+		const okSpan = sources.variants.get(transitionId("a.step"))?.get("ok");
+		if (okSpan === undefined) {
+			throw new Error("missing a.step ok variant span");
+		}
+		expect(okSpan.file).toBe("dir/sub-a.pnet");
+		expect(okSpan.line).toBe(9);
 		expect(mustSpan(sources.transitions, transitionId("b.pass")).file).toBe("dir/sub-b.pnet");
 
-		const subSpan = mustSpan(sources.transitions, transitionId("a.step:ok"));
 		expect(
 			formatDiagnostic("dir/main.pnet", {
 				code: "PA303",
 				severity: "error",
 				message: "dead",
-				span: subSpan,
+				span: okSpan,
 				details: [],
 			}),
 		).toBe("dir/sub-a.pnet:9:3: error[PA303]: dead");
@@ -623,8 +830,7 @@ describe("modular composition via use and fuse", () => {
 		};
 		const lowered = mustLower(main, "main.pnet", files);
 		expect(netProblems(lowered.net)).toStrictEqual([]);
-		expect(netProblems(lowered.analysisNet)).toStrictEqual([]);
-		expect(markingProblems(lowered.analysisNet, lowered.initial)).toStrictEqual([]);
+		expect(markingProblems(lowered.net, lowered.initial)).toStrictEqual([]);
 		expect(lowered.net.places.map(({ id }) => id)).toContain(placeId("c.inbox"));
 		expect(lowered.net.places.map(({ id }) => id)).not.toContain(placeId("a.out"));
 		expect(lowered.net.places.map(({ id }) => id)).not.toContain(placeId("b.ready"));
@@ -660,6 +866,7 @@ describe("modular composition via use and fuse", () => {
 			{
 				name: "a.kept",
 				weights: { "a.p": 2 },
+				handlerWeights: {},
 				constant: 1,
 				span: { start: 100, end: 130, line: 7, column: 1, file: "dir/child.pnet" },
 			},
@@ -758,7 +965,7 @@ describe("modular composition via use and fuse", () => {
 			`marking initial (in_a) <- ${depth31}`,
 		].join("\n");
 		const okLowered = mustLower(okRecord);
-		expect(netProblems(okLowered.analysisNet)).toStrictEqual([]);
+		expect(netProblems(okLowered.net)).toStrictEqual([]);
 		const inR = okLowered.net.places.find(({ id }) => id === placeId("in_r"));
 		expect(inR?.colourSet.name).toBe("R");
 		expect(inR?.colourSet.contains({ v: 99 })).toBe(false);
@@ -787,14 +994,14 @@ describe("modular composition via use and fuse", () => {
 			"/abs/leaf.pnet": leaf,
 		};
 		const lowered = mustLower(top, "root/top.pnet", files);
-		expect(netProblems(lowered.analysisNet)).toStrictEqual([]);
+		expect(netProblems(lowered.net)).toStrictEqual([]);
 		expect(lowered.placeAliases.get(placeId("mid.done"))).toBe(placeId("abs.in"));
 		expect(lowered.placeAliases.get(placeId("mid.leaf.out"))).toBe(placeId("abs.in"));
 		expect(mustSpan(lowered.sources.uses, "mid.leaf").file).toBe("root/sub/mid.pnet");
 		expect(mustSpan(lowered.sources.fuses, placeId("abs.in")).line).toBe(3);
 		expect(mustSpan(lowered.sources.fuses, placeId("abs.in")).file).toBeUndefined();
 		expect(mustSpan(lowered.sources.places, placeId("mid.leaf.in")).file).toBe("root/shared/leaf.pnet");
-		expect(mustSpan(lowered.sources.transitions, transitionId("mid.leaf.work:ok")).file).toBe(
+		expect(lowered.sources.variants.get(transitionId("mid.leaf.work"))?.get("ok")?.file).toBe(
 			"root/shared/leaf.pnet",
 		);
 		expect(mustSpan(lowered.sources.places, placeId("abs.out")).file).toBe("/abs/leaf.pnet");
@@ -941,8 +1148,7 @@ describe("modular composition via use and fuse", () => {
 			].join("\n");
 			const lowered = mustLower(main, "main.pnet", { "a.pnet": modA, "b.pnet": modB });
 			expect(netProblems(lowered.net)).toStrictEqual([]);
-			expect(netProblems(lowered.analysisNet)).toStrictEqual([]);
-			expect(markingProblems(lowered.analysisNet, lowered.initial)).toStrictEqual([]);
+			expect(markingProblems(lowered.net, lowered.initial)).toStrictEqual([]);
 			let marking: Marking | undefined = lowered.initial;
 			for (let step = 0; step < 8 && marking !== undefined; step += 1) {
 				marking = stepAndCheckIncidence(lowered, marking, step);
@@ -1040,7 +1246,6 @@ describe("modular composition via use and fuse", () => {
 		for (const fuseLine of ["fuse q = p", "fuse p = q"]) {
 			const lowered = mustLower(parent, "root.pnet", { "sub.pnet": childSub(fuseLine) });
 			expect(netProblems(lowered.net)).toStrictEqual([]);
-			expect(netProblems(lowered.analysisNet)).toStrictEqual([]);
 			expect(lowered.handlers[0]?.variants.ok?.value).toBe(unitColour);
 		}
 
@@ -1059,7 +1264,6 @@ describe("modular composition via use and fuse", () => {
 			"right.pnet": right,
 		});
 		expect(netProblems(diamond.net)).toStrictEqual([]);
-		expect(netProblems(diamond.analysisNet)).toStrictEqual([]);
 	});
 
 	test("enforces max token nesting depth of 32 on programmatic lowerNet enumerations", () => {
@@ -1160,7 +1364,7 @@ describe("modular composition via use and fuse", () => {
 			lines.push(`  variant v${String(i)}: -> (out)`);
 		}
 		const lowered = mustLower(lines.join("\n"));
-		expect(lowered.analysisNet.transitions).toHaveLength(2001);
+		expect(lowered.handlers).toHaveLength(1);
 		expect(Object.keys(lowered.handlers[0]?.variants ?? {})).toHaveLength(2000);
 	});
 
@@ -1179,5 +1383,20 @@ describe("modular composition via use and fuse", () => {
 			"bad.pnet:1:4: error[PT103]: expected the name of the net, found the end of the line",
 		]);
 		expect(counts.get("gone.pnet")).toBe(1);
+	});
+
+	test("prefixes handler weights of sub-module invariants during use composition", () => {
+		const sub = [
+			"net worker",
+			"(ready) -> [run]",
+			"handler [run]",
+			"  variant ok: -> (done)",
+			"marking initial (ready) <- ()",
+			'invariant "conserved" (ready) + [run] + (done) = 1',
+		].join("\n");
+		const parent = 'net top\nuse sub = "./sub.pnet"\n';
+		const lowered = mustLower(parent, "top.pnet", { "sub.pnet": sub });
+		expect(lowered.invariants).toHaveLength(1);
+		expect(lowered.invariants[0]?.handlerWeights).toStrictEqual({ [transitionId("sub.run")]: 1 });
 	});
 });

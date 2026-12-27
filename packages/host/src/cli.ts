@@ -85,7 +85,7 @@ const HELP_TEXT = [
 	"  ps [--all] [--socket <path> | --url <url>]                    List workflow instances",
 	"  deploy <manifest|pnet> [--workflow <id>] [--start]            Deploy an immutable workflow version",
 	"  start <workflowId> [--version <id>] [--tokens <json>]         Start a workflow instance on the daemon",
-	"  emit <instanceId> --place <p> --token <json> [--request-id]   Enqueue a token into an instance",
+	"  emit <instanceId> --source <s> --value <json> [--variant <v>] [--request-id <id>]  Deliver a source event",
 	"  decide <instanceId> <opId> --variant <v> [--note <text>]      Settle a pending human decision",
 	"  inspect <instanceId>                                          Inspect instance marking, budget, and ops",
 	"  abort <instanceId> <opId>                                     Abort an in-flight operation",
@@ -347,15 +347,12 @@ async function openHostWithAdapter(
 ): Promise<PetrusHost> {
 	const built = buildAdapterPorts(adapter, agentCmd, env);
 	const options = buildAdapterHostOptions(dbPath, built, env);
-	const host = await (env.openHost ?? openPetrusHost)(options);
-	built.attach?.(host.harness);
-	return host;
+	return (env.openHost ?? openPetrusHost)(options);
 }
 
 type BuiltAdapterPorts = {
 	readonly agentPort: AgentPort;
 	readonly piPort?: PiAgentPort;
-	readonly attach?: (harness: PetrusHost["harness"]) => void;
 };
 
 function buildAdapterPorts(adapter: CliAdapterKind, agentCmd: string | undefined, env: CliEnv): BuiltAdapterPorts {
@@ -366,7 +363,7 @@ function buildAdapterPorts(adapter: CliAdapterKind, agentCmd: string | undefined
 		return { agentPort: scriptedAgentPort() };
 	}
 	const cmdPort = buildCmdLikePort(adapter, agentCmd, env);
-	return { agentPort: cmdPort, attach: cmdPort.attach };
+	return { agentPort: cmdPort };
 }
 
 function buildPiAdapterPort(env: CliEnv): BuiltAdapterPorts {
@@ -378,7 +375,7 @@ function buildPiAdapterPort(env: CliEnv): BuiltAdapterPorts {
 	const piPort = createPiAgentPort(
 		env.piDefaultAgent !== undefined ? { defaultAgent: env.piDefaultAgent } : undefined,
 	);
-	return { agentPort: piPort, piPort, attach: piPort.attach };
+	return { agentPort: piPort, piPort };
 }
 
 function buildCmdLikePort(adapter: "antigravity" | "cmd", agentCmd: string | undefined, env: CliEnv): CmdAgentPort {
@@ -529,11 +526,25 @@ async function runEmitCommand(
 	env: CliEnv,
 ): Promise<CliResult> {
 	const instanceId = requirePositional(positionals, 0, "instanceId");
-	const place = requireFlag(flags, "place");
-	const token = parseJsonArg(requireFlag(flags, "token"), "--token");
-	const requestId = stringFlag(flags, "request-id") ?? `cli-emit:${place}:${env.nonce()}`;
-	const result = await client.call("enqueue", { instanceId, requestId, tokens: { [place]: [token] } });
+	const source = resolveAliasedFlag(flags, "source", "place");
+	const value = parseJsonArg(resolveAliasedFlag(flags, "value", "token"), "--value");
+	const variant = defaultEmitVariant(flags, value);
+	const deliveryKey = stringFlag(flags, "request-id") ?? `cli-emit:${source}:${env.nonce()}`;
+	const result = await client.call("deliver", {
+		instanceId,
+		integration: "cli",
+		deliveryKey,
+		events: [{ transition: source, result: { variant, value } }],
+	});
 	return okResult(`${JSON.stringify(result, null, 2)}\n`);
+}
+
+function resolveAliasedFlag(flags: ReadonlyMap<string, string | true>, canonical: string, legacy: string): string {
+	return stringFlag(flags, canonical) ?? stringFlag(flags, legacy) ?? requireFlag(flags, canonical);
+}
+
+function defaultEmitVariant(flags: ReadonlyMap<string, string | true>, value: unknown): string {
+	return stringFlag(flags, "variant") ?? (value === null ? "done" : "ok");
 }
 
 type OperationVariantArgs = {

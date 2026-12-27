@@ -26,6 +26,7 @@ import {
 	indexMarking,
 	markingOfIndexed,
 	placeId,
+	reserveStepIndexed,
 	stepIndexed,
 	tokenKey,
 	transitionId,
@@ -570,3 +571,29 @@ function expectDrained(indexed: IndexedMarking): void {
 		expect([...place.copies.keys(), ...place.tokens.keys(), ...place.stored]).toStrictEqual([]);
 	}
 }
+
+test("a failed refresh preserves the reservation journal but prevents further selection", () => {
+	const failed = new Error("guard failed on the next representative");
+	const checked: Transition<"x"> = {
+		...transfer,
+		guard: ({ x }) => {
+			if (x !== null && typeof x === "object" && Object.keys(x)[0] === "second") throw failed;
+			return true;
+		},
+	};
+	const owner = indexMarking(
+		{ ...net, transitions: [checked] },
+		{
+			[a.id]: [
+				{ first: 1, second: 2 },
+				{ second: 2, first: 1 },
+			],
+		},
+	);
+	const result = reserveStepIndexed(owner, (enabled) => enabled.slice(0, 1));
+	expect(result.refreshError).toBe(failed);
+	expect(result.reserved).toHaveLength(1);
+	expect(result.indexed.journal).toHaveLength(1);
+	expect(() => enabledElementsIndexed(result.indexed)).toThrow("refresh failed");
+	expect(() => reserveStepIndexed(result.indexed, definitionOrder)).toThrow("refresh failed");
+});

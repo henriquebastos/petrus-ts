@@ -1,16 +1,15 @@
-import type { Recording, ViewFrame, ViewMarking, ViewNote } from "./model.ts";
+import type { Recording, ViewFrame, ViewInFlight, ViewMarking, ViewNote } from "./model.ts";
 
 /**
  * What a host sends to a display that follows a running net instance.
- * - `recording`: the whole recording so far. It always replaces the recording that the display has. The host
+ * - `recording`: the current recording window. It always replaces the recording that the display has. The host
  *   supplies `instance`: it names one net instance over restarts of its host, and differs between instances.
  * - `frames`: the frames after the ones the display has. `from` is the position of `frames[0]`, so it is the number
  *   of frames the display must have.
- * - `note`: one line that the host prints as it works, which is no entry of the instance's log. `seq` counts
+ * - `note`: one line that the host prints as it works, separate from the net revisions. `seq` counts
  *   from 0 in each feed.
  * - `starting`: the host has not opened its net instance yet, so it has no recording to give. Nothing is wrong.
- * - `failed`: the host cannot give a true picture: it could not check its replay of the log, or a read of the
- *   committed state failed. `message` says which. No unverified frame comes with it.
+ * - `failed`: the host cannot give a true picture: reading or validating a revision failed. `message` says which. No unverified frame comes with it.
  *
  * A feed starts with its snapshot, which is one message: a `recording`, or `starting` or `failed` when the host
  * has none.
@@ -22,6 +21,7 @@ export type LiveMessage =
 			readonly from: number;
 			readonly frames: readonly ViewFrame[];
 			readonly committedMarking: ViewMarking;
+			readonly committedInFlight: readonly ViewInFlight[];
 	  }
 	| { readonly type: "note"; readonly seq: number; readonly note: ViewNote }
 	| { readonly type: "starting" }
@@ -50,12 +50,13 @@ export type LiveView = {
 export const emptyLiveView: LiveView = { instance: null, recording: null, notes: [], status: { type: "following" } };
 
 function sameNote(first: ViewNote | undefined, second: ViewNote): boolean {
-	return (
-		first?.position === second.position &&
-		first.at === second.at &&
-		first.source === second.source &&
-		first.text === second.text
-	);
+	return sameAnchor(first, second) && sameLine(first, second);
+}
+function sameAnchor(first: ViewNote | undefined, second: ViewNote): first is ViewNote {
+	return first?.position === second.position && first.revisionSeq === second.revisionSeq;
+}
+function sameLine(first: ViewNote, second: ViewNote): boolean {
+	return first.at === second.at && first.source === second.source && first.text === second.text;
 }
 
 /**
@@ -67,7 +68,12 @@ function withFrames(view: LiveView, update: Extract<LiveMessage, { type: "frames
 	if (held === null || view.status.type !== "following" || update.from !== held.frames.length) return "resync";
 	return {
 		...view,
-		recording: { ...held, frames: [...held.frames, ...update.frames], committedMarking: update.committedMarking },
+		recording: {
+			...held,
+			frames: [...held.frames, ...update.frames],
+			committedMarking: update.committedMarking,
+			committedInFlight: update.committedInFlight,
+		},
 	};
 }
 

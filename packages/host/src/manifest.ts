@@ -9,11 +9,11 @@ export type DeclarativeDriverBinding = {
 	readonly config: Readonly<Record<string, JsonValue>>;
 };
 
-/** Declarative edge ingress sensor binding in a workflow manifest. */
+/** Declarative edge ingress sensor binding in a workflow manifest targeting a named source transition. */
 export type DeclarativeIngressBinding = {
 	readonly id: string;
 	readonly kind: string;
-	readonly place: string;
+	readonly source: string;
 	readonly config: Readonly<Record<string, JsonValue>>;
 	readonly instanceId?: string;
 };
@@ -41,7 +41,7 @@ const driverBindingSchema: Schema<DeclarativeDriverBinding> = obj({
 const ingressBindingSchema: Schema<DeclarativeIngressBinding> = obj({
 	id: str({ minLength: 1 }),
 	kind: str({ minLength: 1 }),
-	place: str({ minLength: 1 }),
+	source: str({ minLength: 1 }),
 	config: jsonRecordSchema,
 	instanceId: opt(str({ minLength: 1 })),
 });

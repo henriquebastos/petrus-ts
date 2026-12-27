@@ -1,5 +1,5 @@
 import { strict as assert } from "node:assert";
-import { replay } from "../packages/runtime-replay/src/index.ts";
+import { frameFromSnapshot } from "../packages/runtime-replay/src/index.ts";
 import type { ScaleNet } from "../examples/classics/test/scale.ts";
 import { runAtScale } from "../examples/classics/test/scale.ts";
 
@@ -11,11 +11,14 @@ for (const size of [100, 300]) {
 	for (const net of nets) {
 		const start = performance.now();
 		const run = await runAtScale(net, size, { takeTokenKeys: () => 0, recordStates: true });
-		const frames = replay(run.net, run.state.log);
+		const frames = run.states.map((state) => frameFromSnapshot(state));
 		assert.ok(run.states.length > 0);
-		for (const state of run.states) {
-			assert.deepEqual(state.log, run.state.log.slice(0, state.log.length));
-			assert.deepEqual(frames.at(state.log.length)?.marking, state.marking);
+		for (const [index, state] of run.states.entries()) {
+			assert.deepEqual(frames[index]?.marking, state.marking);
+			assert.deepEqual(
+				frames[index].inFlight.map((op) => op.opId),
+				Object.keys(state.activeFirings),
+			);
 		}
 		assert.deepEqual(frames.at(-1)?.marking, run.state.marking);
 		checked += run.states.length;
@@ -26,5 +29,5 @@ for (const size of [100, 300]) {
 	}
 }
 console.log(
-	`${String(checked)} committed states match expanded-net replay. Historical synchronous hashes are unchanged.`,
+	`${String(checked)} committed states match single-revision playback. Historical synchronous hashes are unchanged.`,
 );

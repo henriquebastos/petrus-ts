@@ -11,36 +11,7 @@ import type { Net } from '@petrus/petri-net';
 export function applyLive(view: LiveView | null, update: LiveMessage): LiveView | "resync";
 
 // @public
-export type AuthoredFold = {
-    readonly frames: readonly ViewFrame[];
-    readonly counts: readonly number[];
-    readonly runtimeIndexes: readonly number[];
-    readonly lastRuntimeMarking: ViewMarking | undefined;
-};
-
-// @public
-export type AuthoredNet = {
-    readonly net: Net;
-    readonly handlers: readonly ViewHandler[];
-};
-
-// @public
-export type AuthoredProjector = {
-    readonly graph: NetGraph;
-    readonly initial: AuthoredFold;
-    readonly foldFrame: (state: AuthoredFold, frame: ViewFrame) => AuthoredFold;
-    readonly foldFrames: (state: AuthoredFold, frames: readonly ViewFrame[]) => AuthoredFold;
-    readonly filterMarking: (marking: ViewMarking) => ViewMarking;
-};
-
-// @public
-export function createAuthoredProjector(graph: NetGraph): AuthoredProjector;
-
-// @public
 export const emptyLiveView: LiveView;
-
-// @public
-export type HandlerVariants = Readonly<Record<string, readonly string[]>>;
 
 // @public
 export function initialFrame(net: Net, marking: Marking): ViewFrame;
@@ -58,6 +29,7 @@ export type LiveMessage = {
     readonly from: number;
     readonly frames: readonly ViewFrame[];
     readonly committedMarking: ViewMarking;
+    readonly committedInFlight: readonly ViewInFlight[];
 } | {
     readonly type: "note";
     readonly seq: number;
@@ -113,10 +85,7 @@ export type Point = {
 };
 
 // @public
-export function projectAuthoredNet(authored: AuthoredNet): NetGraph;
-
-// @public
-export function projectNet(net: Net, handlerVariants?: HandlerVariants): NetGraph;
+export function projectNet(net: Net): NetGraph;
 
 // @public
 export function readLiveMessage(value: unknown): LiveMessage;
@@ -126,24 +95,14 @@ export function readRecording(value: unknown): Recording;
 
 // @public
 export type Recording = NetGraph & {
-    readonly format: "petrus-recording-1";
+    readonly format: "petrus-recording-2";
     readonly title: string;
     readonly source: string;
+    readonly graphVersion?: string;
     readonly frames: readonly ViewFrame[];
     readonly committedMarking: ViewMarking;
+    readonly committedInFlight: readonly ViewInFlight[];
 };
-
-// @public
-export function remapAuthoredNotes(notes: readonly ViewNote[], counts: readonly number[]): readonly ViewNote[];
-
-// @public
-export function runtimeToAuthoredIndex(counts: readonly number[], runtimeIndex: number): number;
-
-// @public
-export function toAuthoredLiveView(view: LiveView): LiveView;
-
-// @public
-export function toAuthoredRecording(recording: Recording): Recording;
 
 // @public
 export type ViewArc = {
@@ -151,60 +110,78 @@ export type ViewArc = {
     readonly source: string;
     readonly target: string;
     readonly label: string;
+    readonly kind?: "read" | "inhibitor";
     readonly variants?: readonly string[];
+    readonly arcIds?: readonly string[];
 };
 
 // @public
-export type ViewBusy = Readonly<Record<string, readonly unknown[]>>;
+export type ViewArcMovement = {
+    readonly arcId: string;
+    readonly place: string;
+    readonly tokens: readonly unknown[];
+};
+
+// @public
+export type ViewCompletedFiring = {
+    readonly id: string;
+    readonly transition: string;
+    readonly binding: Readonly<Record<string, unknown>>;
+    readonly startedAt: number;
+    readonly completedAt: number;
+    readonly inputs: readonly ViewArcMovement[];
+    readonly tests: readonly ViewTestEvidence[];
+    readonly variant: string;
+    readonly value: unknown;
+    readonly outputs: readonly ViewArcMovement[];
+};
+
+// @public
+export type ViewEnabled = {
+    readonly transition: string;
+    readonly binding: Readonly<Record<string, unknown>>;
+};
 
 // @public
 export type ViewFrame = ({
     readonly kind: "initial";
     readonly label: string;
-    readonly at: null;
+    readonly at: number | null;
     readonly binding: Readonly<Record<string, never>>;
 } | {
-    readonly kind: "ingress";
-    readonly label: string;
-    readonly at: number;
-    readonly binding: Readonly<Record<string, never>>;
-} | {
-    readonly kind: "occurrence";
+    readonly kind: "external";
     readonly label: string;
     readonly at: number;
     readonly binding: Readonly<Record<string, unknown>>;
-    readonly phase?: ViewOccurrencePhase;
-    readonly variant?: string;
-    readonly result?: unknown;
-}) & {
-    readonly marking: ViewMarking;
-    readonly busy?: ViewBusy;
-    readonly enabled: readonly {
-        readonly transition: string;
-        readonly binding: Readonly<Record<string, unknown>>;
-    }[];
-};
+} | {
+    readonly kind: "reserve";
+    readonly label: string;
+    readonly opId: string;
+    readonly at: number;
+    readonly binding: Readonly<Record<string, unknown>>;
+} | {
+    readonly kind: "complete";
+    readonly label: string;
+    readonly opId: string;
+    readonly variant: string;
+    readonly value: unknown;
+    readonly at: number;
+    readonly binding: Readonly<Record<string, unknown>>;
+} | {
+    readonly kind: "budget";
+    readonly label: string;
+    readonly at: number;
+    readonly binding: Readonly<Record<string, never>>;
+}) & FrameCommon;
 
 // @public
-export type ViewHandler = {
-    readonly id: string;
-    readonly variables: Readonly<Record<string, unknown>>;
-    readonly inputs: readonly {
-        readonly place: {
-            readonly id: string;
-        };
-        readonly variables?: readonly string[];
-    }[];
-    readonly variants: Readonly<Record<string, ViewHandlerVariant>>;
-};
-
-// @public
-export type ViewHandlerVariant = {
-    readonly outputs: readonly {
-        readonly place: {
-            readonly id: string;
-        };
-    }[];
+export type ViewInFlight = {
+    readonly opId: string;
+    readonly transition: string;
+    readonly binding: Readonly<Record<string, unknown>>;
+    readonly startedAt?: number;
+    readonly inputs?: readonly ViewArcMovement[];
+    readonly tests?: readonly ViewTestEvidence[];
 };
 
 // @public
@@ -213,22 +190,29 @@ export type ViewMarking = Readonly<Record<string, readonly unknown[]>>;
 // @public
 export type ViewNode = {
     readonly id: string;
-    readonly kind: "place" | "transition";
+    readonly kind: "place" | "transition" | "handler";
     readonly name: string;
     readonly detail: string;
+    readonly source?: boolean;
     readonly variants?: readonly string[];
 };
 
 // @public
 export type ViewNote = {
     readonly position: number;
+    readonly revisionSeq?: number;
     readonly at: number;
     readonly source: string;
     readonly text: string;
 };
 
 // @public
-export type ViewOccurrencePhase = "start" | "complete";
+export type ViewTestEvidence = {
+    readonly arcId: string;
+    readonly kind: "read" | "inhibitor";
+    readonly place: string;
+    readonly tokens: readonly unknown[];
+};
 
 // @public
 export function viewTokens(marking: ViewMarking, place: string): readonly unknown[];

@@ -1,6 +1,7 @@
 import fc from "fast-check";
-import type { ColourSet, Marking, Net, Place, PlaceId, Token, Transition, TransitionId } from "@petrus/petri-net";
-import { placeId, tokensAt, transitionId } from "@petrus/petri-net";
+import type { ColourSet, Marking, Net, Place, PlaceId, PlainTransition, Token, TransitionId } from "@petrus/petri-net";
+import { DEFAULT_VARIANT, placeId, tokensAt, transitionId } from "@petrus/petri-net";
+import type { BoundaryIncidence, HandlerIncidence } from "../src/index.ts";
 
 /** Jensen's UNIT: one value. A place of this colour set is a place of a place/transition net. */
 const unit: ColourSet = { name: "UNIT", contains: (token) => token === null };
@@ -18,7 +19,7 @@ export function plainTransition(
 	name: string,
 	inputs: readonly (readonly [Place, number])[],
 	outputs: readonly (readonly [Place, number])[],
-): Transition {
+): PlainTransition {
 	return {
 		id: transitionId(name),
 		variables: {},
@@ -44,9 +45,11 @@ export type PtNet = {
 
 const counts = fc.array(fc.integer({ min: 0, max: 2 }), { minLength: ptPlaces.length, maxLength: ptPlaces.length });
 
-/** Small place/transition nets, bounded or not. */
+const nonZeroCounts = counts.filter((row) => row.some((value) => value > 0));
+
+/** Small place/transition nets whose transitions consume at least one token, bounded or not. */
 export const ptNetArbitrary: fc.Arbitrary<PtNet> = fc.record({
-	transitions: fc.array(fc.record({ pre: counts, post: counts }), { minLength: 1, maxLength: 4 }),
+	transitions: fc.array(fc.record({ pre: nonZeroCounts, post: counts }), { minLength: 1, maxLength: 4 }),
 	initial: counts,
 });
 
@@ -121,4 +124,33 @@ export function incidenceOf(model: PtNet): {
 			]),
 		),
 	};
+}
+
+/** Two-phase split incidence for every consuming transition of `model`. */
+export function boundaryIncidenceOf(model: PtNet): BoundaryIncidence {
+	const handlerChanges = new Map<TransitionId, HandlerIncidence>(
+		model.transitions.map(({ pre, post }, index) => [
+			transitionId(`t${String(index)}`),
+			{
+				inputs: new Map(
+					ptPlaces.flatMap(({ id }, place) => {
+						const count = pre[place] ?? 0;
+						return count > 0 ? [[id, -count] as const] : [];
+					}),
+				),
+				variants: new Map([
+					[
+						DEFAULT_VARIANT,
+						new Map(
+							ptPlaces.flatMap(({ id }, place) => {
+								const count = post[place] ?? 0;
+								return count > 0 ? [[id, count] as const] : [];
+							}),
+						),
+					],
+				]),
+			},
+		]),
+	);
+	return { ...incidenceOf(model), handlerChanges };
 }

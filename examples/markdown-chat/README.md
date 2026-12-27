@@ -41,15 +41,21 @@ The host writes the markers (`src/document.ts`).
 
 ## 2 The net
 
-`src/net.ts`. A save puts a token on `saves`. `read` takes it and the cycle's token on `idle`, and reads the
-file: variant `message` puts the message and its block number on `messages`, `nothing` returns the token. `answer`
-asks the assistant and puts a reply on `replies`, or for `unanswered` a note with the reason. `publish` writes the
-block, returns the token and puts a save on `saves`: the next cycle reads what you wrote meanwhile. Each handler
-transition runs a native Durable task, retrying failed work after two seconds
-([handlers.md](../../packages/runtime/docs/handlers.md)).
+`src/net.ts` defines four transitions. Only `save` has no inputs. The host fires this source at startup and
+after a file change. It commits the save token and the delivery receipt together. The host cannot start `answer`
+directly. Test: `test/net.test.ts` "the host cannot fire answer directly to bypass the message place".
 
-At every commit `idle + read:busy + messages + answer:busy + replies + publish:busy = 1`: one cycle runs at a
-time, so file reads and writes never overlap. Test: `test/net.test.ts` "each paragraph is answered once and stays in the file, under any writes during answers and a stop at any commit".
+The scheduler reserves inputs in a later commit. Each worker retries failed work after two seconds.
+After the worker ends, its coordinator commits the outputs and requests selection again.
+
+- `read` takes a save and the `idle` token. `message` puts the text and block number on `messages`.
+  `nothing` returns the token to `idle`.
+- `answer` asks the assistant. It puts the answer or an `unanswered` note on `replies`.
+- `publish` writes the block. Completion returns the `idle` token and adds a save to read edits made meanwhile.
+
+One cycle runs at a time. Counting tokens in parentheses and active firings in brackets, each committed snapshot
+satisfies `(idle) + [read] + (messages) + [answer] + (replies) + [publish] = 1`.
+Test: `test/net.test.ts` "each paragraph is answered once and stays in the file, under any writes during answers and a stop at any commit".
 
 ## 3 The parts
 
@@ -58,15 +64,15 @@ time, so file reads and writes never overlap. Test: `test/net.test.ts` "each par
 - `src/durable-assistant.ts` asks a Durable conversation under the operation's id.
 - `src/disk-file.ts` writes by renaming a temporary file over the file, so no editor reads half of one.
 - `src/save-reporter.ts` turns changes into saves; `src/directory-watch.ts` watches the directory.
-- `src/host.ts` connects the parts; `src/command.ts` gives the exit code. The cycle's token has request id
-  `start`, so the runtime adds it once. Test: `test/host.test.ts` "a second start over the same
+- `src/host.ts` connects the parts. `src/command.ts` gives the exit code. Initialization puts one token on
+  `idle`. Reopening preserves the cycle's current state. Test: `test/host.test.ts` "a second start over the same
   storage adds no second token of the cycle". A change counts when it has the file's name, in any case and
   Unicode form, or none. Test: `test/host.test.ts` "passes a change whose name differs from the file's only in
   case or in Unicode form".
 
 ## 4 Stops and crashes
 
-Work can run again, so no stop loses a message or answers one twice:
+After a restart, `answer` reuses its firing id and `publish` checks for an existing block before writing:
 
 - A stop at any commit. Test: `test/net.test.ts` "a stop at any commit of a turn leaves one block and the message once in the transcript".
 - Ctrl+C closes the host: exit code 0. Test: `test/main.test.ts` "SIGINT during an answer exits with 0, and the next start gives the one block".
@@ -81,8 +87,9 @@ Work can run again, so no stop loses a message or answers one twice:
 - After Durable's retries of a transient model error, a failure puts a note in the block and the detail on the
   terminal. Test: `test/net.test.ts` "a model error gives its error text to the host, and the block
   holds only the note with the reason".
-- Exit code 1: a failed Harness, close or start (one line), a second Ctrl+C, a broken watch, or 10,000
-  transition starts in one run, about 2,000 turns. Tests: `test/host.test.ts` "a watch that
+- Exit code 1: a failed Harness, close or start, a second Ctrl+C, a broken watch, or a pause for lack of credit.
+  Each run grants 10,000 internal starts, about 2,000 turns. The `save` source spends no credit.
+  Tests: `test/host.test.ts` "a watch that
   breaks is logged and ends the host as failed, with exit code 1", "a host that reached the start limit of one
   run ends as failed, and a new start goes on" and "a pause at the end of a transition ends the host".
 - Exit code 2, with one line: a wrong command line, or a path that cannot be the chat file. Test:
@@ -97,11 +104,12 @@ node examples/markdown-chat/src/main.ts notes/chat.md --view 5311
 
 The host prints `view http://127.0.0.1:5311/`: that page follows the net and the
 terminal's lines. `src/view-server.ts` listens only on 127.0.0.1, answers only GET and refuses a foreign
-`Host` header. Frames are replay positions, checked against the committed marking
-([runtime-replay](../../packages/runtime-replay/README.md)).
-An old tab reconnects after a restart. LOG shows every `--view` run's lines, start-up ones at `f0`. Each is a
-conversation entry, outside the model's context. Lines from the close on (`closed`) are not
-stored. Host and page keep all frames.
+`Host` header. An old tab reconnects after a restart.
+
+The host reads SQLite revisions in pages of 100. [runtime-replay](../../packages/runtime-replay/README.md)
+builds each frame from one committed snapshot. The live view keeps at most 500 frames. LOG shows terminal
+lines from `--view` runs, stored separately as conversation entries outside the model's context.
+A line follows its revision number even after the frame leaves the window. Storage stops when the Harness starts to close.
 Tests: `test/command.test.ts` "--view serves the app and feeds the running net and the terminal's lines";
 `test/host.test.ts` "a view shows earlier runs' lines; the model sees none";
 `test/view-server.test.ts` "answers 403 to a Host header that does not name its own address",
@@ -109,7 +117,7 @@ Tests: `test/command.test.ts` "--view serves the app and feeds the running net a
 
 ## 6 Limits
 
-- One process may own a state; nothing prevents a second.
+- The host locks the SQLite state for one process at a time. This lock does not cover the Markdown file.
 - A file of invalid UTF-8 is reported and never written. Test: `test/host.test.ts` "a file that is not
   valid UTF-8 is reported and not written, and is answered once saved as UTF-8".
 - A save between a write's version check and its rename is lost: there is no lock.
@@ -123,12 +131,11 @@ Tests: `test/command.test.ts` "--view serves the app and feeds the running net a
   under the next number.
 - A block number has at most 15 digits; a file with the last one gets no answer until that block is removed.
 - The close waits for the model request.
-- A crash that comes back in every run of a handler's work crashes each new start too: Durable faults no task
-  of a transition, so the chat neither gets stuck nor goes on.
+- A persistent file error keeps the worker retrying and the cycle occupied. An abort without a result
+  also holds the cycle.
 - A block written just before a kill misses the terminal.
 - Each write replaces the file: a symbolic link becomes a regular file, its target unchanged; macOS loses
   creation time and extended attributes.
-- The state grows with every save, also an empty one, and with every `--view` line: the runtime keeps the log and
-  each commit copies it whole (section 1e of [spec.md](../../packages/runtime/docs/spec.md)). A `--view` start
-  reads the whole conversation.
-- A state from before the native-task runtime is refused: remove its file.
+- SQLite retains past revisions, including saves with no message. A `--view` start reads the whole
+  conversation to restore terminal notes. The frame limit does not bound note history or disk usage.
+- Use fresh storage for this execution model. The host does not migrate older state files.

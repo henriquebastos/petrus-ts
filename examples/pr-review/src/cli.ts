@@ -56,6 +56,7 @@ try {
 		{
 			github,
 			instance,
+			harness,
 			log,
 			wait: () => sleep(command.intervalMs, undefined, { signal: stop.signal }).catch(() => undefined),
 			stopped: () => stop.signal.aborted,

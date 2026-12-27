@@ -66,8 +66,10 @@ function eat(size: number): HandlerTransition<"philosopher"> {
 	};
 }
 
-/** The net without its handler transition; the runtime adds it from `diningPhilosophersHandlers`. */
-export const diningPhilosophers: Net = { places: [hungry, forks, fed], transitions: [] };
+export function diningPhilosophers(size: number, table: Table): { net: Net; executions: readonly Execution[] } {
+	const meal = eat(size);
+	return { net: { places: [hungry, forks, fed], transitions: [meal] }, executions: [mealExecution(meal, table)] };
+}
 
 /** The meals still wanted, as philosopher tokens, and one fork between each two of `size` plates. */
 export function initialMarking(size: number, meals: readonly Token[]): Marking {
@@ -79,7 +81,7 @@ export type Table = { readonly eat: (philosopher: Token, operationId: string) =>
 
 const eatBinding = compile(obj({ philosopher: str() }));
 
-export function diningPhilosophersHandlers(size: number, table: Table): readonly Execution[] {
+function mealExecution(transition: HandlerTransition<"philosopher">, table: Table): Execution {
 	const meal = defineTask<ExecutionInput, { readonly phase: "eat" }, HandlerResult>({
 		name: "classics:eat",
 		version: 1,
@@ -93,5 +95,5 @@ export function diningPhilosophersHandlers(size: number, table: Table): readonly
 		},
 		abort: abortNative,
 	});
-	return [execution(eat(size), meal)];
+	return execution(transition, meal);
 }

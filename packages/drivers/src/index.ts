@@ -8,7 +8,13 @@ export type {
 	ScriptedSettleOptions,
 	ScriptedSettlement,
 } from "./agent-driver.ts";
-export { agentConfigSchema, agentDriver, DEFAULT_AGENT_TIMEOUT_MS, scriptedAgentPort } from "./agent-driver.ts";
+export {
+	agentConfigSchema,
+	agentDriver,
+	DEFAULT_AGENT_TIMEOUT_MS,
+	scriptedAgentPort,
+	withdrawQueuedAgent,
+} from "./agent-driver.ts";
 export type { ArtifactHost, ArtifactId, ArtifactInput, ArtifactRecord, ArtifactStore } from "./artifacts.ts";
 export { ArtifactDoc, artifactId, createArtifactStore, getArtifact, putArtifactInTx } from "./artifacts.ts";
 export { builtinDrivers, createDefaultDriverRegistry } from "./builtin.ts";
@@ -81,9 +87,10 @@ export {
 	AgentSettled,
 	agentSettledSchema,
 	deliverAgentResult,
+	signalAgentInTx,
 	deliverHumanDecision,
 	HumanDecided,
 	humanDecidedSchema,
 } from "./signals.ts";
 export { renderTemplate } from "./template.ts";
-export { attachDriverValidators } from "./variants.ts";
+export { attachDriverValidators, cloneJsonIterative } from "./variants.ts";

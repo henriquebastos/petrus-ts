@@ -7,29 +7,32 @@ handlers, a choice made by handler results, one end place, and cancellation by t
 
 ## 1 The net
 
-- `Split` takes an order from `Received` and starts both sides at once: a token on `ToCheck` and one on `ToCharge`.
+- `Split` takes one order from `Received`. Its completion puts one token on `ToCheck` and one on `ToCharge`.
+  A later step can reserve both sides together. Each side completes in a separate commit.
 - `CheckStock` and `Charge` are handler transitions over the shop. Their variants are `reserved` or `missing`, and
   `charged` or `declined`. Each also declares `aborted`. Every variant puts the side's outcome on `Stocked` or
   `Billed`: `[order, true]` for a success, `[order, false]` for a refusal or an abort.
 - `Ship` is the join: it takes both outcomes of one order when both are true, and puts `[order, "shipped"]` on
   `Done`.
   Both `Ship` and `Undo` declare join keys by order id, so enabling pairs only outcomes of the same order.
-- `Undo` is a handler transition that takes both outcomes of one order when one of them is false. Its handler asks
-  the shop to release the reservation and refund the payment, those that were made. Then `[order, "cancelled"]`
-  goes on `Done`.
+- `Undo` takes both outcomes when either is false. It asks the shop to release any reservation and refund any
+  payment. Its completion puts `[order, "cancelled"]` on `Done`.
 
-The host requests cancellation by aborting operations in flight (see
-[aborts.md](../../../packages/runtime/docs/aborts.md)). Native side tasks return an explicit `aborted` result when cancellation wins.
-An abort can land after the shop did the work and before its task chose completion. The reservation or payment can exist despite that result. So `Undo`
-asks the shop to undo both sides of the order, whatever their variants said, and the shop's undo is keyed by the
-order, so a second run does nothing more.
+`Split` and `Ship` use the default worker. They follow the same reservation and completion rules as the shop
+operations. With three start credits, `Split`, `CheckStock` and `Charge` can finish but `Ship` cannot start.
+Raising the ceiling to four requests another selection.
+Test: `test/order-process.test.ts` "Ship waits for another start credit after Split and both sides complete".
+
+The host requests [cancellation](../../../packages/runtime/docs/aborts.md) of active shop operations.
+If cancellation wins, a running worker returns `aborted`. The shop might already have taken the payment.
+For this reason `Undo` covers both sides regardless of their results. The shop uses the order id to avoid
+repeating a refund or release.
 
 ## 2 What the tests show
 
-Van der Aalst's Definition 7 calls a workflow net sound when, from every state that the start can reach, the end
-can be reached; when the end is reached no other token is left; and no transition is dead. On the runs that they
-draw, the tests check for each order that it reaches `Done` and leaves no other token. That is short of the first
-two conditions, and the tests do not prove soundness.
+Van der Aalst's Definition 7 requires three properties for a sound workflow net. Every reachable state must
+allow completion. Completion must leave no other token. No transition may be dead. The tests check that each
+order reaches `Done` and leaves no other token in the generated runs. They do not prove soundness.
 
 - An order that the shop can serve ships, and one whose payment the shop declines is cancelled and undone. Test:
   `test/order-process.test.ts` "ships an order that the shop can serve, and cancels and undoes one whose payment it
@@ -44,26 +47,27 @@ two conditions, and the tests do not prove soundness.
   `test/order-process.test.ts` "each order ends once and the shop agrees, under any refusals, any order of work,
   cancels at any time, and a crash at any commit".
 
-The fake shop waits once before its work and once before its reply, so an abort can land after the work was done.
-An `Undo` that trusts the variants, and undoes nothing when both sides report a failure, fails both tests; this was
-checked by hand, with no planted defect kept.
+The fake shop waits once before its work and once before its reply. The second wait lets a test cancel an
+operation after the shop has acted.
 
 ## 3 Limits
 
 - A marked cancellation does not replace success already chosen by a native task. The order can still ship when both sides succeeded.
-- `Split` and `Ship` also execute asynchronously. Pre-launch cancellation creates no worker and retains the binding.
-  The tests explicitly resolve terminal operations without results. A host must choose that recovery result rather than assume automatic compensation.
+- Cancellation before launch creates no worker. The firing stays active without a result. After the coordinator
+  ends, the host can supply `aborted` for that side. Test: `test/order-process.test.ts`
+  "pre-launch cancellation holds the side tokens without a result until the operator resolves it".
 - The shop's work stops at a crash in these tests, because Durable aborts each run's signal when its process
   closes. A real remote call can finish after its process died, and so after the next process's `Undo`. Then a
   cancelled order keeps a reservation or a payment. A fence keyed by the order prevents this, as for the resources
   in section 5 of [README.md](../README.md). No test covers this case.
-- The shop's undo must be safe to repeat, as each handler runs at least once.
+- A crash can interrupt a worker after the shop acts. The shop must tolerate a repeated `Undo`.
 
 ## 4 Declarative handlers on `@petrus/drivers`
 
-`nets/order-handlers.pnet` and `src/order-handlers.ts` extend the record-token order workflow (`nets/order.pnet`)
-with declarative `handler [...]` transitions bound through `@petrus/drivers` (`bindLoweredNet` and
-`createDefaultDriverRegistry`) onto `@petrus/runtime`:
+`nets/order-handlers.pnet` extends the record-token workflow in `nets/order.pnet`. The same graph serves
+analysis, simulation and execution. `auto_approve` sends orders of 100 or less to `cooling`. `send_to_review`
+sends larger orders to `in_review`. Both use the default worker. `src/order-handlers.ts` binds the four
+`handler [...]` declarations through `@petrus/drivers`:
 
 - `triage` (`agent` driver via `scriptedAgentPort`, profile `order-triage`): routes large orders (`o.amount > 100`)
   to `cooling` (`ok`) or `needs_human` (`escalate`).
@@ -74,21 +78,20 @@ with declarative `handler [...]` transitions bound through `@petrus/drivers` (`b
 - `ship` (`shell` driver with injected `ShellRunner`): ships approved orders (`ok`) or rejects failed ones (`fail`),
   archiving full output in `ArtifactDoc`.
 
-What the Passo 0 tests prove:
+The tests check the two orders in the initial marking:
 
-- `net-check` emits PA301–PA304 on `nets/order-handlers.pnet` (boundedness, proper completion, zero dead transitions,
-  and structural token-count conservation across all authored and handler `*:busy` places, with zero undeclared
-  minimal P-semiflows), emits PA305 semiflow discovery naming all four `*:busy` places when the declared `invariant`
-  line is removed, and `net-play` replays `nets/order-handlers.play`.
+- `net-check` proves boundedness, proper completion and the absence of dead transitions. It also proves that
+  the number of order tokens plus active firings stays at two. Without the `invariant` line, the checker suggests
+  a sum with all six firing counts, including `[auto_approve]` and `[send_to_review]`.
+  `pnpm net-play examples/classics/nets/order-handlers.play` runs both orders through shipping.
   Test: `test/order-handlers.test.ts` "proves nets/order-handlers.pnet (PA301-PA305) and plays nets/order-handlers.play".
-- Durable execution survives process reopens while sleeping on `agent`, `human`, and `delay`, keeps `PendingOpsDoc`
-  accurate with zero ghost ops after settlement, stores shell output in `ArtifactDoc`, matches `@petrus/runtime-replay`,
-  and checks per-order identity conservation (each order id once with its amount or total across all places) at every
-  replayed step (strengthening the `.pnet` P-invariant's token-count proof).
+- The process reopens during `agent`, `human` and `delay` sleeps. The test checks pending operations and shell
+  artifacts. It builds a frame from each committed snapshot with `@petrus/runtime-replay`. Each order id must
+  occur once, with the right amount or total, on a place or in an active binding. The last frame must match the
+  committed marking.
   Test: `test/order-handlers.test.ts`
   "runs order-handlers durably across process reopens with PendingOpsDoc, all four drivers, artifacts, and matching replay".
-- Crashes at storage commit boundaries recover without duplicate agent spawns (lookup-first deduplication) and replay
-  cleanly. Test: `test/order-handlers.test.ts`
+- After a storage failure the driver checks for an existing agent conversation before starting a new one. Test: `test/order-handlers.test.ts`
   "recovers across storage crashes without duplicate agent spawns and matches runtime-replay".
 - Human review deadline expiry auto-escalates to `reject`, rejects late decisions as `closed`, and preserves >64 KiB
   shell output in `ArtifactDoc` while keeping net tokens finite. Test: `test/order-handlers.test.ts`

@@ -45,4 +45,4 @@ handler [escalate_ci]
 (pr_aborted) -a-> [discard_after_abort] -a-> (pr_aborted)
 
 marking initial (decided) <- 0
-invariant "one decision at a time" (decided) + (pr_aborted) + (decision) + (approve_action:busy) + (outbox) + (publish:busy) + (escalate_ci:busy) = 1
+invariant "one decision at a time" (decided) + (pr_aborted) + [join] + (decision) + [approve_action] + (outbox) + [publish] + [escalate_ci] + [discard_after_abort] = 1

@@ -12,7 +12,6 @@ import type { Recording } from '@petrus/net-view-model';
 import type { ViewFrame } from '@petrus/net-view-model';
 import type { ViewNode } from '@petrus/net-view-model';
 import type { ViewNote } from '@petrus/net-view-model';
-import type { ViewOccurrencePhase } from '@petrus/net-view-model';
 
 // @public
 export type ClockText = (at: number) => string;
@@ -37,9 +36,7 @@ export function NetCanvas(input: {
     readonly frame: ViewFrame;
     readonly layout: NetLayout;
     readonly pulse: number;
-    readonly fired: string | null;
-    readonly firedPhase?: ViewOccurrencePhase | undefined;
-    readonly firedVariant?: string | undefined;
+    readonly pulseEvent: PulseEvent | null;
     readonly selected: string;
     readonly theme: ViewerTheme;
     readonly onSelect: (id: string) => void;
@@ -93,9 +90,11 @@ export type PendingOperationStatus = "pending" | "running" | "faulted" | "paused
 export type PlayTimer = (milliseconds: number, tick: () => void) => () => void;
 
 // @public
-export type ProjectionNavigation = {
-    readonly mode: string;
-    readonly frameIndexes: readonly number[];
+export type PulseEvent = {
+    readonly kind: PulseKind;
+    readonly label: string;
+    readonly labels?: readonly string[] | undefined;
+    readonly activeArcIds?: readonly string[] | undefined;
 };
 
 // @public
@@ -117,7 +116,6 @@ export function Viewer(input: {
     readonly actions?: ViewerActions | undefined;
     readonly railActions?: ReactNode;
     readonly nodeActions?: ((context: NodeActionContext) => ReactNode) | undefined;
-    readonly projection?: ProjectionNavigation | undefined;
 }): ReactElement;
 
 // @public

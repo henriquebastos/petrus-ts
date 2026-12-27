@@ -2,7 +2,7 @@ import type { ReactElement, ReactNode } from "react";
 import { useState } from "react";
 import type { ClockText } from "@petrus/net-viewer-react";
 import { OpenChatButton } from "./bridge-buttons.tsx";
-import { choicesOf, suggestedCeiling } from "./pending.ts";
+import { choicesOf, requiresValue, suggestedCeiling } from "./pending.ts";
 import type { Bridge } from "./seams.ts";
 import type { Commands } from "./use-panel-data.ts";
 import type { ApiResult, WireAlert, WireFaultedOp, WireInbox, WirePausedBudget, WirePendingOp } from "./wire.ts";
@@ -81,6 +81,16 @@ function Prompt({ text }: { readonly text: string | undefined }): ReactElement |
 	return text === undefined ? null : <p className="prompt">{text}</p>;
 }
 
+function decisionText(values: Readonly<Record<string, string>>, variant: string): string {
+	return Object.hasOwn(values, variant) ? (values[variant] ?? "") : "";
+}
+
+function decisionValue(operation: WirePendingOp, variant: string, text: string): ApiResult<unknown> {
+	if (text.trim() !== "") return parseJsonValue(text);
+	if (requiresValue(operation, variant)) return { ok: false, error: `Supply a JSON value for ${variant}.` };
+	return { ok: true, value: undefined };
+}
+
 function DecisionCard({
 	operation,
 	context,
@@ -89,19 +99,41 @@ function DecisionCard({
 	readonly context: CardContext;
 }): ReactElement {
 	const [note, setNote] = useState("");
+	const [values, setValues] = useState<Record<string, string>>({});
 	function decide(variant: string): void {
+		const value = decisionValue(operation, variant, decisionText(values, variant));
+		if (!value.ok) {
+			context.report(value.error);
+			return;
+		}
 		const trimmed = note.trim();
-		context.commands.decide({
-			instanceId: operation.instanceId,
-			operationId: operation.operationId,
-			decision: { variant, note: trimmed === "" ? undefined : trimmed },
-		});
-		setNote("");
+		context.commands.decide(
+			{
+				instanceId: operation.instanceId,
+				operationId: operation.operationId,
+				decision: { variant, value: value.value, note: trimmed === "" ? undefined : trimmed },
+			},
+			() => {
+				setNote("");
+				setValues({});
+			},
+		);
 	}
 	return (
 		<li className="card" aria-label={`Decision ${operation.operationId}`}>
 			<CardHeader {...operation} tag={`since ${context.clock(operation.createdAt)}`} />
 			<Prompt text={operation.prompt} />
+			{choicesOf(operation).map(({ variant }) => (
+				<DecisionValue
+					key={variant}
+					operation={operation}
+					variant={variant}
+					values={values}
+					onChange={(value) => {
+						setValues((previous) => ({ ...previous, [variant]: value }));
+					}}
+				/>
+			))}
 			<textarea
 				rows={2}
 				aria-label={`Note for ${operation.operationId}`}
@@ -128,6 +160,39 @@ function DecisionCard({
 				<AbortButton operation={operation} commands={context.commands} />
 			</div>
 		</li>
+	);
+}
+
+function decisionColour(operation: WirePendingOp, variant: string): string | undefined {
+	const colours = operation.variantColourNames;
+	return colours !== undefined && Object.hasOwn(colours, variant) ? colours[variant] : undefined;
+}
+
+function DecisionValue({
+	operation,
+	variant,
+	values,
+	onChange,
+}: {
+	readonly operation: WirePendingOp;
+	readonly variant: string;
+	readonly values: Readonly<Record<string, string>>;
+	readonly onChange: (value: string) => void;
+}): ReactElement | null {
+	const colour = decisionColour(operation, variant);
+	if (colour === "UNIT") return null;
+	if (colour === undefined && !requiresValue(operation, variant)) return null;
+	return (
+		<label>
+			{variant} ({colour ?? "JSON"})
+			<input
+				placeholder="JSON value"
+				value={decisionText(values, variant)}
+				onChange={(event) => {
+					onChange(event.target.value);
+				}}
+			/>
+		</label>
 	);
 }
 
@@ -318,7 +383,14 @@ function AlertCard({ alert, context }: { readonly alert: WireAlert; readonly con
 
 /** How many items wait for the operator: the badge of the Needs You tab. */
 export function inboxCount(inbox: WireInbox, alerts: readonly WireAlert[]): number {
-	return inbox.pendingOps.length + inbox.faultedOps.length + inbox.pausedBudgets.length + alerts.length;
+	return (
+		inbox.pendingOps.length +
+		inbox.faultedOps.length +
+		inbox.pausedBudgets.length +
+		inbox.schedulingFaults.length +
+		inbox.brokenInstances.length +
+		alerts.length
+	);
 }
 
 /**
@@ -364,6 +436,41 @@ export function InboxView({
 						operation={operation}
 						context={context}
 					/>
+				))}
+			</Section>
+			<Section title="Scheduling" count={inbox.schedulingFaults.length}>
+				{inbox.schedulingFaults.map(({ instanceId, workflowId, status }) => (
+					<li key={instanceId} className="card">
+						<strong>
+							{workflowId} #{instanceId} · Task {status.taskId}
+						</strong>
+						{status.status === "blocked" ? (
+							<p>Blocked: {status.blocked}</p>
+						) : (
+							<>
+								<p>Faulted: {status.reason}</p>
+								<button
+									type="button"
+									className="action-button"
+									onClick={() => {
+										context.commands.retryScheduling({ instanceId, expectedTaskId: status.taskId });
+									}}
+								>
+									Retry scheduling
+								</button>
+							</>
+						)}
+					</li>
+				))}
+			</Section>
+			<Section title="Broken instances" count={inbox.brokenInstances.length}>
+				{inbox.brokenInstances.map(({ instanceId, workflowId, message }) => (
+					<li key={instanceId} className="card">
+						<strong>
+							{workflowId} #{instanceId}
+						</strong>
+						<p>{message}</p>
+					</li>
 				))}
 			</Section>
 			<Section title="Paused budgets" count={inbox.pausedBudgets.length}>

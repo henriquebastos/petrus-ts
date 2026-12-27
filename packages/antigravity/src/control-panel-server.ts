@@ -6,7 +6,15 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { ROOT_CONVERSATION_ID } from "@earendil-works/pi-durable";
 import type { PetrusHost, UiAsset } from "@petrus/host";
-import { asConversationId, dispatchHostRpc, serializeJson, WorkflowCatalogDoc } from "@petrus/host";
+import {
+	asConversationId,
+	dispatchHostRpc,
+	followInbox,
+	rpcValidators,
+	serializeJson,
+	WorkflowCatalogDoc,
+} from "@petrus/host";
+import { frameFromSnapshot } from "@petrus/runtime-replay";
 import type { LiveMessage } from "@petrus/net-view-model";
 import { messageOf } from "./secrets.ts";
 import type { StopHookAlert } from "./stop-hook.ts";
@@ -36,8 +44,19 @@ export type ControlPanelServer = {
 	readonly close: () => Promise<void>;
 };
 
-/** The host methods that the Control Panel may call: decisions and repairs, never deploys. */
-export const CONTROL_PANEL_METHODS: readonly string[] = ["decide", "abort", "resolve", "raiseStartLimit", "archive"];
+/** The host methods that the Control Panel may call: deliveries, decisions, repairs and revision reads, never deploys. */
+export const CONTROL_PANEL_METHODS: readonly string[] = [
+	"decide",
+	"abort",
+	"resolve",
+	"raiseStartLimit",
+	"archive",
+	"retryScheduling",
+	"listRevisions",
+	"readRevision",
+	"readFrame",
+	"deliver",
+];
 
 const MAX_BODY_BYTES = 1024 * 1024;
 
@@ -278,13 +297,23 @@ function liveDelta(snapshot: LiveMessage | undefined, query: URLSearchParams): L
 	return recordingDelta(snapshot, query);
 }
 
+/** The live window can move without changing length. A count alone cannot identify its last frame. */
+function cursorMatchesRevision(
+	snapshot: Extract<LiveMessage, { type: "recording" }>,
+	from: number,
+	query: URLSearchParams,
+): boolean {
+	const seq = snapshot.recording.frames[from - 1]?.seq;
+	return seq !== undefined && parseCursor(query.get("seq")) === seq;
+}
+
 function recordingDelta(
 	snapshot: Extract<LiveMessage, { readonly type: "recording" }>,
 	query: URLSearchParams,
 ): LiveMessage | null {
 	const total = snapshot.recording.frames.length;
 	const from = matchesCursor(snapshot.instance, total, query);
-	if (from === undefined) {
+	if (from === undefined || !cursorMatchesRevision(snapshot, from, query)) {
 		return snapshot;
 	}
 	if (from === total) {
@@ -295,6 +324,7 @@ function recordingDelta(
 		from,
 		frames: snapshot.recording.frames.slice(from),
 		committedMarking: snapshot.recording.committedMarking,
+		committedInFlight: snapshot.recording.committedInFlight,
 	};
 }
 
@@ -330,11 +360,23 @@ async function routePost(
 	}
 	try {
 		const args: unknown = JSON.parse(await readBody(req));
-		const value = await dispatchHostRpc(options.host, method, args, BACKGROUND_CONTEXT);
+		const value = await callPanelMethod(options.host, method, args);
 		writeJson(res, 200, { ok: true, value: value ?? null }, options);
 	} catch (error) {
 		writeJson(res, 400, { ok: false, error: messageOf(error) }, options);
 	}
+}
+
+function callPanelMethod(host: PetrusHost, method: string, args: unknown): Promise<JsonValue | undefined> {
+	return method === "readFrame" ? readFrame(host, args) : dispatchHostRpc(host, method, args, BACKGROUND_CONTEXT);
+}
+
+async function readFrame(host: PetrusHost, args: unknown): Promise<JsonValue> {
+	const checked = rpcValidators.readRevision.validate(args);
+	if (!checked.ok) throw new Error("invalid revision request");
+	const { instanceId, seq } = checked.value;
+	const revision = await host.readRevision(asConversationId(instanceId), seq, BACKGROUND_CONTEXT);
+	return serializeJson(frameFromSnapshot(revision.snapshot, revision.seq));
 }
 
 async function readBody(req: IncomingMessage): Promise<string> {
@@ -399,15 +441,6 @@ function liveInstanceId(topic: string): ReturnType<typeof asConversationId> | un
 	} catch {
 		return undefined;
 	}
-}
-
-function followInbox(host: PetrusHost, send: (value: unknown) => void): () => void {
-	const push = (): void => {
-		host.inbox().then(send, () => undefined);
-	};
-	const unsubscribe = host.watchChanges(push);
-	push();
-	return unsubscribe;
 }
 
 function serveAsset(options: ControlPanelServerOptions, path: string, res: ServerResponse): void {

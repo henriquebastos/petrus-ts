@@ -16,7 +16,10 @@ assert.deepEqual(
 	readRecording(JSON.parse(await readFile(new URL("viewer/public/run.json", import.meta.url), "utf8"))),
 );
 assert.deepEqual(recording.committedMarking, { used: ["item 1", "item 2", "item 3"], free: ["slot", "slot"] });
-assert.equal(recording.frames.length, 20);
+assert.equal(recording.frames[0]?.kind, "initial");
+assert.equal(recording.frames.flatMap((frame) => frame.started ?? []).length, 6);
+assert.equal(recording.frames.flatMap((frame) => frame.completed ?? []).length, 6);
+const initialCursor = "0 / " + String(recording.frames.length - 1);
 
 const dining = readRecording(await (await fetch(new URL("dining.json", url))).json());
 assert.deepEqual(
@@ -55,7 +58,7 @@ const observation = obj(
 
 const inspect = `({
  nodes: Object.fromEntries([...document.querySelectorAll('.react-flow__node')].map(n => [n.dataset.id, n.querySelector('.petri-node').dataset.tokens])),
- enabled: [...document.querySelectorAll('.transition[data-enabled="true"] .node-name')].map(n => n.textContent),
+ enabled: [...document.querySelectorAll('.transition[data-enabled="true"] .node-name, .handler[data-enabled="true"] .node-name')].map(n => n.textContent),
  tokens: [...document.querySelectorAll('.tokens pre')].map(n => JSON.parse(n.textContent)),
  edges: document.querySelectorAll('.react-flow__edge').length,
  cursor: document.querySelector('output').textContent
@@ -102,7 +105,7 @@ function verifyFrames(run: Recording, defaultPlace: string): void {
 	openNodeTab();
 	for (const [index, frame] of run.frames.entries()) {
 		browser("click", `[data-tick="${String(index)}"]`);
-		const place = Object.keys(frame.marking).find((id) => id.includes(":busy")) ?? defaultPlace;
+		const place = Object.keys(frame.marking).find((id) => (frame.marking[id]?.length ?? 0) > 0) ?? defaultPlace;
 		browser("select", "#node-choice", `place:${place}`);
 		const {
 			data: { result },
@@ -121,7 +124,7 @@ try {
 	browser("set", "viewport", "1440", "1050", "2");
 	browser("set", "media", "light");
 	browser("wait", "--text", "Producer & consumer");
-	browser("wait", "--fn", "document.querySelectorAll('.react-flow__edge').length === 12");
+	browser("wait", "--fn", "document.querySelectorAll('.react-flow__edge').length === 6");
 	verifyFrames(recording, "free");
 	browser("click", '[aria-label="First frame"]');
 	browser("click", '[aria-label="Final frame"]');
@@ -130,7 +133,7 @@ try {
 	assert.deepEqual(final.tokens, ["item 1", "item 2", "item 3"]);
 	browser("reload");
 	browser("wait", "--text", "Producer & consumer");
-	assert.equal(parseJson(browser("eval", "--json", inspect), observation).data.result.cursor, "1 / 19");
+	assert.equal(parseJson(browser("eval", "--json", inspect), observation).data.result.cursor, initialCursor);
 	const colors = ["body", ".rail", ".card", ".react-flow__controls-button"].map(
 		(selector) => `getComputedStyle(document.querySelector('${selector}')).backgroundColor`,
 	);
@@ -147,7 +150,7 @@ try {
 		light,
 	);
 	console.log(
-		"PASS: 20 replay positions, 12 nodes, 12 arcs, all place counts, enabled transitions, inspected token values, final items, and reload.",
+		`PASS: ${String(recording.frames.length)} replay positions, 6 nodes, 6 arcs, all place counts, enabled transitions, inspected token values, final items, and reload.`,
 	);
 	console.log("PASS: system theme changes update colors without changing the replay or selected tokens.");
 	console.log(recording.source);
@@ -182,7 +185,7 @@ try {
 	}
 	browser("select", '[aria-label="Example net"]', "run.json");
 	browser("wait", "--text", "Producer & consumer");
-	assert.equal(parseJson(browser("eval", "--json", inspect), observation).data.result.cursor, "1 / 19");
+	assert.equal(parseJson(browser("eval", "--json", inspect), observation).data.result.cursor, initialCursor);
 	console.log(
 		"PASS: switching nets resets selection and replay. All served recordings match the local runtime output.",
 	);

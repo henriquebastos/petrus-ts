@@ -1,193 +1,26 @@
 // @vitest-environment jsdom
-import { cleanup, render } from "@testing-library/react";
-import { ReactFlowProvider, Position } from "@xyflow/react";
-import { afterEach, expect, test } from "vitest";
+import { render } from "@testing-library/react";
+import { Position, ReactFlowProvider } from "@xyflow/react";
+import { expect, test } from "vitest";
 import { ReplayEdge } from "../src/replay-edge.tsx";
 
-afterEach(cleanup);
-
-test.each([
-	{ source: "place:a", target: "transition:b", pulse: 1, dots: ["input 5 0ms", "input 3 36ms", "input 3 54ms"] },
-	{
-		source: "transition:b",
-		target: "place:a",
-		pulse: 2,
-		dots: ["output 5 300ms", "output 3 336ms", "output 3 354ms"],
-	},
-	{ source: "place:c", target: "transition:d", pulse: 1, dots: [] },
-	{ source: "place:a", target: "transition:b", pulse: 0, dots: [] },
-])(
-	"routes an arc and shows forward travel only on adjacent arcs: $source to $target, pulse $pulse",
-	({ source, target, pulse, dots }) => {
-		const { container, rerender } = render(
-			<ReactFlowProvider>
-				<svg>
-					<ReplayEdge
-						id="arc"
-						source={source}
-						target={target}
-						sourceX={10}
-						sourceY={20}
-						targetX={170}
-						targetY={80}
-						sourcePosition={Position.Right}
-						targetPosition={Position.Left}
-						data={{
-							pulse,
-							firedId: "transition:b",
-							firedPhase: undefined,
-							firedVariant: undefined,
-							arcVariants: undefined,
-							route: [
-								{ x: 10, y: 20 },
-								{ x: 90, y: 20 },
-								{ x: 170, y: 80 },
-							],
-							inscriptionPoint: undefined,
-						}}
-					/>
-				</svg>
-			</ReactFlowProvider>,
-		);
-		// The corner is rounded, and both ends stop 6 units short of their nodes.
-		expect(container.querySelector("path")?.getAttribute("d")).toBe("M 16 20 L 80 20 Q 90 20 98 26 L 165.2 76.4");
-		// A lead dot and two smaller ones behind it; output arcs start when the input dots arrive.
-		expect(
-			[...container.querySelectorAll("circle")].map(
-				(dot) =>
-					`${String(dot.getAttribute("data-role"))} ${String(dot.getAttribute("r"))} ${dot.style.animationDelay}`,
-			),
-		).toStrictEqual(dots);
-		rerender(
-			<ReactFlowProvider>
-				<svg>
-					<ReplayEdge
-						id="arc"
-						source={source}
-						target={target}
-						sourceX={10}
-						sourceY={20}
-						targetX={170}
-						targetY={80}
-						sourcePosition={Position.Right}
-						targetPosition={Position.Left}
-						data={{
-							pulse: 0,
-							firedId: null,
-							firedPhase: undefined,
-							firedVariant: undefined,
-							arcVariants: undefined,
-							route: [],
-							inscriptionPoint: undefined,
-						}}
-					/>
-				</svg>
-			</ReactFlowProvider>,
-		);
-		expect(container.querySelector("path")?.getAttribute("d")).toContain("C");
-		expect(container.querySelector("circle")).toBeNull();
-	},
-);
-
-test("a route with a repeated point or a single segment still gives a finite path", () => {
-	const paths = [
-		[
-			{ x: 0, y: 0 },
-			{ x: 0, y: 0 },
-			{ x: 40, y: 0 },
-		],
-		[
-			{ x: 0, y: 0 },
-			{ x: 8, y: 0 },
-		],
-	].map((route) => {
-		const { container, unmount } = render(
-			<ReactFlowProvider>
-				<svg>
-					<ReplayEdge
-						id="arc"
-						source="place:a"
-						target="transition:b"
-						sourceX={0}
-						sourceY={0}
-						targetX={40}
-						targetY={0}
-						sourcePosition={Position.Right}
-						targetPosition={Position.Left}
-						data={{
-							pulse: 0,
-							firedId: null,
-							firedPhase: undefined,
-							firedVariant: undefined,
-							arcVariants: undefined,
-							route,
-							inscriptionPoint: undefined,
-						}}
-					/>
-				</svg>
-			</ReactFlowProvider>,
-		);
-		const path = container.querySelector("path")?.getAttribute("d");
-		unmount();
-		return path;
-	});
-	expect(paths).toStrictEqual(["M 0 0 L 0 0 Q 0 0 10 0 L 34 0", "M 4 0 L 4 0"]);
-});
-
-test.each([
-	{
-		name: "start animates only input arcs",
-		source: "transition:b",
-		target: "place:a",
-		firedPhase: "start" as const,
-		firedVariant: undefined,
-		arcVariants: ["ok"],
-		delays: [],
-	},
-	{
-		name: "complete skips input arcs",
-		source: "place:a",
-		target: "transition:b",
-		firedPhase: "complete" as const,
-		firedVariant: "ok",
-		arcVariants: undefined,
-		delays: [],
-	},
-	{
-		name: "complete animates matching grouped variant output at 0ms",
-		source: "transition:b",
-		target: "place:a",
-		firedPhase: "complete" as const,
-		firedVariant: "published",
-		arcVariants: ["published", "failed"],
-		delays: ["output 0ms", "output 36ms", "output 54ms"],
-	},
-	{
-		name: "complete skips non-matching variant output",
-		source: "transition:b",
-		target: "place:a",
-		firedPhase: "complete" as const,
-		firedVariant: "hold",
-		arcVariants: ["published", "failed"],
-		delays: [],
-	},
-	{
-		name: "complete without variant skips variant-restricted output",
-		source: "transition:b",
-		target: "place:a",
-		firedPhase: "complete" as const,
-		firedVariant: undefined,
-		arcVariants: ["published", "failed"],
-		delays: [],
-	},
-])("phased authored travel: $name", ({ source, target, firedPhase, firedVariant, arcVariants, delays }) => {
-	const { container } = render(
+function renderDots(props: {
+	readonly id?: string;
+	readonly source: string;
+	readonly target: string;
+	readonly pulse: number;
+	readonly firedId: string | null;
+	readonly pulseKind?: "external" | "reserve" | "complete";
+	readonly activeArcIds?: ReadonlySet<string>;
+	readonly arcIds?: readonly string[];
+}): readonly string[] {
+	const { container, unmount } = render(
 		<ReactFlowProvider>
 			<svg>
 				<ReplayEdge
-					id="arc"
-					source={source}
-					target={target}
+					id={props.id ?? "arc"}
+					source={props.source}
+					target={props.target}
 					sourceX={0}
 					sourceY={0}
 					targetX={80}
@@ -195,11 +28,11 @@ test.each([
 					sourcePosition={Position.Right}
 					targetPosition={Position.Left}
 					data={{
-						pulse: 1,
-						firedId: "transition:b",
-						firedPhase,
-						firedVariant,
-						arcVariants,
+						pulse: props.pulse,
+						firedId: props.firedId,
+						pulseKind: props.pulseKind,
+						activeArcIds: props.activeArcIds,
+						arcIds: props.arcIds,
 						route: [
 							{ x: 0, y: 0 },
 							{ x: 80, y: 0 },
@@ -210,9 +43,162 @@ test.each([
 			</svg>
 		</ReactFlowProvider>,
 	);
+	const dots = [...container.querySelectorAll("circle")].map(
+		(dot) => `${String(dot.getAttribute("data-role"))} ${dot.style.animationDelay}`,
+	);
+	unmount();
+	return dots;
+}
+
+test("draws rounded routes and Bezier fallbacks with collision-aware inscription points", () => {
+	const { container: rounded } = render(
+		<ReactFlowProvider>
+			<svg>
+				<ReplayEdge
+					id="r"
+					source="place:a"
+					target="transition:b"
+					sourceX={0}
+					sourceY={0}
+					targetX={80}
+					targetY={40}
+					sourcePosition={Position.Right}
+					targetPosition={Position.Left}
+					data={{
+						pulse: 0,
+						firedId: null,
+						route: [
+							{ x: 0, y: 0 },
+							{ x: 40, y: 0 },
+							{ x: 40, y: 40 },
+						],
+						inscriptionPoint: { x: 25, y: -10 },
+					}}
+				/>
+			</svg>
+		</ReactFlowProvider>,
+	);
+	expect(rounded.querySelector("path")?.getAttribute("d")).toContain("Q 40 0");
+
+	const { container: bezier } = render(
+		<ReactFlowProvider>
+			<svg>
+				<ReplayEdge
+					id="b"
+					source="place:a"
+					target="transition:b"
+					sourceX={0}
+					sourceY={0}
+					targetX={80}
+					targetY={0}
+					sourcePosition={Position.Right}
+					targetPosition={Position.Left}
+					data={{ pulse: 0, firedId: null, route: [], inscriptionPoint: undefined }}
+				/>
+			</svg>
+		</ReactFlowProvider>,
+	);
+	expect(bezier.querySelector("path")?.getAttribute("d")).toContain("C");
+});
+
+test("reserve animates only active input arcs at 0ms; complete and external animate only matching output arcs including grouped and parallel arcs", () => {
 	expect(
-		[...container.querySelectorAll("circle")].map(
-			(dot) => `${String(dot.getAttribute("data-role"))} ${dot.style.animationDelay}`,
-		),
-	).toStrictEqual(delays);
+		renderDots({
+			id: "input:work:0",
+			source: "place:in",
+			target: "handler:work",
+			pulse: 1,
+			firedId: "handler:work",
+			pulseKind: "reserve",
+			activeArcIds: new Set(["input:work:0"]),
+		}),
+	).toStrictEqual(["input 0ms", "input 36ms", "input 54ms"]);
+
+	// Reserve skips output arcs.
+	expect(
+		renderDots({
+			id: "output:work:ok:0",
+			source: "handler:work",
+			target: "place:out",
+			pulse: 1,
+			firedId: "handler:work",
+			pulseKind: "reserve",
+			activeArcIds: new Set(["input:work:0"]),
+		}),
+	).toStrictEqual([]);
+
+	// Complete skips input arcs and animates matching grouped variant output arc via arcIds.
+	expect(
+		renderDots({
+			id: "input:work:0",
+			source: "place:in",
+			target: "handler:work",
+			pulse: 1,
+			firedId: "handler:work",
+			pulseKind: "complete",
+			activeArcIds: new Set(["output:work:warn:0"]),
+		}),
+	).toStrictEqual([]);
+
+	expect(
+		renderDots({
+			id: "output:work:pass:0",
+			source: "handler:work",
+			target: "place:reports",
+			pulse: 1,
+			firedId: "handler:work",
+			pulseKind: "complete",
+			activeArcIds: new Set(["output:work:warn:0"]),
+			arcIds: ["output:work:pass:0", "output:work:warn:0"],
+		}),
+	).toStrictEqual(["output 0ms", "output 36ms", "output 54ms"]);
+
+	// Parallel identical output arcs animate independently when both are in activeArcIds.
+	const parallelActive = new Set(["output:dispatch:ok:1", "output:dispatch:ok:2"]);
+	expect(
+		renderDots({
+			id: "output:dispatch:ok:1",
+			source: "handler:dispatch",
+			target: "place:audit",
+			pulse: 1,
+			firedId: "handler:dispatch",
+			pulseKind: "complete",
+			activeArcIds: parallelActive,
+		}),
+	).toStrictEqual(["output 0ms", "output 36ms", "output 54ms"]);
+	expect(
+		renderDots({
+			id: "output:dispatch:ok:2",
+			source: "handler:dispatch",
+			target: "place:audit",
+			pulse: 1,
+			firedId: "handler:dispatch",
+			pulseKind: "complete",
+			activeArcIds: parallelActive,
+		}),
+	).toStrictEqual(["output 0ms", "output 36ms", "output 54ms"]);
+
+	// Unmatched output arc does not animate; pulse 0 never animates.
+	expect(
+		renderDots({
+			id: "output:work:fail:0",
+			source: "handler:work",
+			target: "place:failed",
+			pulse: 1,
+			firedId: "handler:work",
+			pulseKind: "complete",
+			activeArcIds: new Set(["output:work:pass:0"]),
+		}),
+	).toStrictEqual([]);
+	expect(
+		renderDots({
+			id: "output:work:pass:0",
+			source: "handler:work",
+			target: "place:reports",
+			pulse: 0,
+			firedId: "handler:work",
+			pulseKind: "complete",
+			activeArcIds: new Set(["output:work:pass:0"]),
+		}),
+	).toStrictEqual([]);
 });

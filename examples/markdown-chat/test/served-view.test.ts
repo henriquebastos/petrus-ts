@@ -7,7 +7,7 @@ import { until } from "./waiting.ts";
 const app: AppFiles = new Map([["/index.html", { type: "text/html; charset=utf-8", body: Buffer.from("app") }]]);
 
 describe("openView", () => {
-	test("an empty log at observe is reported and followed by nothing, and a display still learns that the host is starting", async () => {
+	test("a missing first revision at observe is reported and followed by nothing, and a display still learns that the host is starting", async () => {
 		const reported: unknown[] = [];
 		const view = await openView({
 			port: 0,
@@ -20,7 +20,8 @@ describe("openView", () => {
 		let subscriptions = 0;
 		await view.observe({
 			net: { places: [], transitions: [] },
-			read: () => Promise.resolve({ marking: {}, log: [] }),
+			read: () => Promise.reject(new Error("unexpected read")),
+			readSince: () => Promise.resolve([]),
 			subscribe: () => {
 				subscriptions += 1;
 				return () => undefined;
@@ -30,9 +31,7 @@ describe("openView", () => {
 		try {
 			await until(() => events.messages().length > 0, "the snapshot");
 			expect(events.messages()).toStrictEqual([{ type: "starting" }]);
-			expect(reported).toStrictEqual([
-				new Error("The log of the net instance has no entry, so the view cannot name the instance"),
-			]);
+			expect(reported).toStrictEqual([new Error("Missing the initial revision of the chat")]);
 			expect(subscriptions).toBe(0);
 		} finally {
 			events.close();

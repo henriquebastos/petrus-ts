@@ -28,12 +28,12 @@ export function frontAt(place: PlaceIndex, key: string): readonly [number, Token
 	return place.copies.get(key)?.entries().next().value;
 }
 
-export function removeIndexed(place: PlaceIndex, key: string): number {
+export function removeIndexed(place: PlaceIndex, key: string): { readonly index: number; readonly token: Token } {
 	const front = frontAt(place, key);
 	if (front === undefined) {
 		throw new RangeError(`the indexed place holds no token ${key}`);
 	}
-	const [seq] = front;
+	const [seq, token] = front;
 	const copies = place.copies.get(key);
 	copies?.delete(seq);
 	if (copies?.size === 0) {
@@ -42,7 +42,7 @@ export function removeIndexed(place: PlaceIndex, key: string): number {
 	place.tokens.delete(seq);
 	const index = storedIndex(place.stored, seq);
 	place.stored.splice(index, 1);
-	return index;
+	return { index, token };
 }
 
 function storedIndex(stored: readonly number[], seq: number): number {

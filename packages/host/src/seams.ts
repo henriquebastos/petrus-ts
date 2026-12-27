@@ -4,7 +4,7 @@ import { processLock } from "@earendil-works/chord/workers/child";
 /** Default maximum authored transition starts per workflow instance. */
 export const DEFAULT_START_LIMIT = 500;
 
-/** Default idle teardown delay (ms) before stopping an unobserved `followLog` session. */
+/** Default idle teardown delay (ms) before stopping an unobserved `followInstance` session. */
 export const DEFAULT_LIVE_IDLE_MS = 30_000;
 
 /** Default SQLite busy timeout (ms) used when opening the host database. */

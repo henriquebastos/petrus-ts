@@ -1,4 +1,4 @@
-// Planted defect: the demand leaves out the expression input arcs, so fire neither checks nor takes their tokens.
+// Planted defect: after binding validation, only variable arcs count toward shortfalls and consumption.
 import type {
 	Binding,
 	Marking,
@@ -7,24 +7,25 @@ import type {
 	PlaceId,
 	Result,
 	Token,
-	Transition,
+	PlainTransition,
 } from "../../packages/petri-net/src/index.ts";
-import { addTokens, err, ok, removeTokens, tokensAt } from "../../packages/petri-net/src/index.ts";
-import { bindingProblems } from "../../packages/petri-net/src/binding.ts";
+import { err, ok, removeTokens, tokensAt } from "../../packages/petri-net/src/index.ts";
+import { checkEnablement, produce } from "../../packages/petri-net/src/fire.ts";
+import { keyedMarking } from "../../packages/petri-net/src/marking.ts";
 import { takeTokens } from "../../packages/petri-net/src/token.ts";
 
 export function fireWithoutExpressionArcs(
-	transition: Transition,
+	transition: PlainTransition,
 	binding: Binding,
 	marking: Marking,
 ): Result<Marking, NotABinding | NotEnabled> {
-	const problems = bindingProblems(transition, binding);
-	if (problems.length > 0) {
-		return err({ kind: "not-a-binding", transition: transition.id, problems });
+	const checked = checkEnablement(transition, binding, keyedMarking(marking).counts);
+	if (!checked.ok && checked.error.kind === "not-a-binding") {
+		return checked;
 	}
 	const demand = new Map<PlaceId, Token[]>();
 	for (const arc of transition.inputs) {
-		if (arc.variables !== undefined) {
+		if (arc.variables !== undefined && arc.variables.length > 0) {
 			const taken = arc.variables.map((name) => binding[name] ?? null);
 			demand.set(arc.place.id, [...(demand.get(arc.place.id) ?? []), ...taken]);
 		}
@@ -36,5 +37,5 @@ export function fireWithoutExpressionArcs(
 		return err({ kind: "not-enabled", transition: transition.id, shortfalls });
 	}
 	const consumed = [...demand].reduce((next, [place, wanted]) => removeTokens(next, place, wanted), marking);
-	return ok(transition.outputs.reduce((next, arc) => addTokens(next, arc.place.id, arc.expression(binding)), consumed));
+	return ok(produce(transition, binding, consumed));
 }

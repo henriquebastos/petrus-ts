@@ -1,7 +1,15 @@
 import { fc, test } from "@fast-check/vitest";
 import { describe, expect } from "vitest";
 import type { BindingElement, ColourSet, Marking, Net, Place, PlaceId, Token, Transition } from "@petrus/petri-net";
-import { enabledElements, fire, fireStep, placeId, tokensAt, transitionId } from "@petrus/petri-net";
+import {
+	enabledElements,
+	fire,
+	fireStep,
+	isHandlerTransition,
+	placeId,
+	tokensAt,
+	transitionId,
+} from "@petrus/petri-net";
 import type { StateSpace, Unbounded } from "../src/index.ts";
 import {
 	boundedness,
@@ -170,6 +178,16 @@ describe("examples", () => {
 		});
 	});
 
+	test("a retained parent witnesses an atomic firing when the next binding exceeds the limit", () => {
+		const net: Net = { places: [waiting, mutex, inside], transitions: [enter] };
+		const space = exploreStateSpace(net, initial, { maxStates: 2 });
+		expect(space.complete).toBe(false);
+		expect(space.successors).toStrictEqual([]);
+		expect(space.parents[1]?.element).toStrictEqual(element("enter", { p: "p1", l: "lock" }));
+		expect(noDeadTransitions(space)).toStrictEqual({ status: "proved" });
+		expect(noDeadTransitions(exploreStateSpace(net, initial, { maxStates: 1 })).status).toBe("unknown");
+	});
+
 	test("cannot decide a counter whose markings never cover each other, nor checks that need every marking", () => {
 		const number: ColourSet = { name: "Number", contains: (token) => typeof token === "number" };
 		const counter: Place = { id: placeId("counter"), colourSet: number };
@@ -326,6 +344,15 @@ describe("examples", () => {
 	});
 
 	test("copies DAG-shared tokens in linear time while preserving sharing and caller-mutation isolation", () => {
+		// Check sharing before a copy without it would expand billions of nodes.
+		const sharedLeaf = { count: 1 };
+		const p1 = placeId("p1");
+		const p2 = placeId("p2");
+		const clonedMarking = cloneMarking({ [p1]: [sharedLeaf], [p2]: [sharedLeaf] });
+		sharedLeaf.count = 99;
+		expect(clonedMarking[p1]?.[0]).toBe(clonedMarking[p2]?.[0]);
+		expect(clonedMarking[p1]?.[0]).toStrictEqual({ count: 1 });
+
 		const leaf = [1];
 		let dag: Token = leaf;
 		for (let i = 0; i < 31; i += 1) {
@@ -335,14 +362,6 @@ describe("examples", () => {
 		leaf.push(2);
 		expect(clonedDag !== dag).toBe(true);
 		expectSharedDagLeaf(clonedDag, 31, [1]);
-
-		const sharedLeaf = { count: 1 };
-		const p1 = placeId("p1");
-		const p2 = placeId("p2");
-		const clonedMarking = cloneMarking({ [p1]: [sharedLeaf], [p2]: [sharedLeaf] });
-		sharedLeaf.count = 99;
-		expect(clonedMarking[p1]?.[0]).toBe(clonedMarking[p2]?.[0]);
-		expect(clonedMarking[p1]?.[0]).toStrictEqual({ count: 1 });
 	});
 });
 
@@ -411,7 +430,7 @@ function seat(index: string, own: Place, next: Place): Seat {
 function replay(net: Net, from: Marking, path: readonly BindingElement[]): Marking {
 	return path.reduce((marking, { transition, binding }) => {
 		const found = net.transitions.find(({ id }) => id === transition);
-		const fired = found === undefined ? undefined : fire(found, binding, marking);
+		const fired = found === undefined || isHandlerTransition(found) ? undefined : fire(found, binding, marking);
 		if (fired?.ok !== true) {
 			throw new Error(`${transition} is not enabled on the path`);
 		}

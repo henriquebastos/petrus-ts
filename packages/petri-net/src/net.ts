@@ -49,8 +49,26 @@ export type OutputArc<V extends string = string> = {
 	readonly variables?: never;
 };
 
-/** A transition of a coloured net. `V` names its variables; each one occurs on a variable input arc. */
-export type Transition<V extends string = string> = {
+/** What a transition completion returns: the variant it chose and a value of that variant's colour set. */
+export type HandlerResult = { readonly variant: string; readonly value: Token };
+
+/** An output arc of a transition variant. Its expression reads the starting binding and the result's value. */
+export type HandlerResultArc<V extends string = string> = {
+	readonly place: Place;
+	readonly expression: (binding: Binding<V>, value: Token) => readonly Token[];
+};
+
+/**
+ * One way a transition can end: the colour set of the result's value, an optional finite domain of values
+ * for state-space analysis, and the arcs that produce outputs.
+ */
+export type HandlerVariant<V extends string = string> = {
+	readonly value: ColourSet;
+	readonly domain?: readonly Token[];
+	readonly outputs: readonly HandlerResultArc<V>[];
+};
+
+type TransitionBase<V extends string = string> = {
 	readonly id: TransitionId;
 	/** Each variable with its colour set. A variable's colour set is the colour set of each place it takes from. */
 	readonly variables: Readonly<Record<V, ColourSet>>;
@@ -66,8 +84,35 @@ export type Transition<V extends string = string> = {
 	 */
 	readonly joinKeys?: Partial<Record<V, (value: Token) => string>>;
 	readonly inputs: readonly InputArc<V>[];
+};
+
+/** A transition with concise default outputs (short for one unit-valued `done` variant). */
+export type PlainTransition<V extends string = string> = TransitionBase<V> & {
 	readonly outputs: readonly OutputArc<V>[];
+	readonly variants?: never;
+};
+
+/** A transition whose outputs are grouped by declared typed result variants. */
+export type HandlerTransition<V extends string = string> = TransitionBase<V> & {
+	readonly variants: Readonly<Record<string, HandlerVariant<V>>>;
+	readonly outputs?: never;
+};
+
+/**
+ * One transition of a coloured net: either concise default `outputs` or explicit typed `variants`.
+ * A transition with no consuming input arcs is a source (environment transition).
+ */
+export type Transition<V extends string = string> = PlainTransition<V> | HandlerTransition<V>;
+
+/** Tokens moved along one input or output arc, preserving stable arc identity, order, and multiplicity. */
+export type ArcMovement = {
+	readonly arcId: string;
+	readonly place: PlaceId;
+	readonly tokens: readonly Token[];
 };
 
 /** A coloured net: its places and its transitions. Each arc names a place of the net. */
-export type Net = { readonly places: readonly Place[]; readonly transitions: readonly Transition[] };
+export type Net = {
+	readonly places: readonly Place[];
+	readonly transitions: readonly Transition[];
+};

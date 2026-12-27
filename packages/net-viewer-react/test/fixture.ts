@@ -5,25 +5,42 @@ const produce = { transition: "produce", binding: { order: "o1", slot: "slot" } 
 
 /** Five positions: the empty instance, an ingress of five orders, two occurrences of `produce`, and a late order. */
 const frames: readonly ViewFrame[] = [
-	{ kind: "initial", label: "Empty instance", at: null, binding: {}, marking: {}, enabled: [] },
+	{ kind: "initial", label: "Empty instance", at: null, binding: {}, marking: {}, enabled: [], inFlight: [] },
 	{
-		kind: "ingress",
+		kind: "external",
 		label: "initial-orders",
 		at: 0,
 		binding: {},
 		marking: { orders: ["o1", "o2", "o3", "o4", "o5"], free: ["slot", "slot"] },
 		enabled: [produce, { ...produce, binding: { order: "o2", slot: "slot" } }],
+		inFlight: [],
 	},
 	{
-		kind: "occurrence",
+		kind: "reserve",
+		opId: "produce/1",
 		label: "produce",
 		at: 1,
 		binding: { order: "o1", slot: "slot" },
 		marking: { orders: ["o2", "o3", "o4", "o5"], free: ["slot"], busy: [{ slot: "slot", order: "o1" }] },
 		enabled: [{ ...produce, binding: { order: "o2", slot: "slot" } }],
+		inFlight: [
+			{
+				opId: "produce/1",
+				transition: "produce",
+				binding: { order: "o1", slot: "slot" },
+				inputs: [
+					{ arcId: "order", place: "orders", tokens: ["o1"] },
+					{ arcId: "slot", place: "free", tokens: ["slot"] },
+				],
+			},
+		],
+		started: ["produce/1"],
 	},
 	{
-		kind: "occurrence",
+		kind: "complete",
+		opId: "produce/1",
+		variant: "done",
+		value: null,
 		label: "produce",
 		at: 2,
 		binding: { order: "o2", slot: "slot" },
@@ -35,9 +52,27 @@ const frames: readonly ViewFrame[] = [
 			],
 		},
 		enabled: [],
+		inFlight: [],
+		completed: [
+			{
+				id: "produce/1",
+				transition: "produce",
+				binding: { order: "o2", slot: "slot" },
+				startedAt: 1,
+				completedAt: 2,
+				inputs: [
+					{ arcId: "order", place: "orders", tokens: ["o2"] },
+					{ arcId: "slot", place: "free", tokens: ["slot"] },
+				],
+				tests: [],
+				variant: "done",
+				value: null,
+				outputs: [{ arcId: "busy", place: "busy", tokens: [{ order: "o2", slot: "slot" }] }],
+			},
+		],
 	},
 	{
-		kind: "ingress",
+		kind: "external",
 		label: "late-order",
 		at: 3,
 		binding: {},
@@ -49,13 +84,14 @@ const frames: readonly ViewFrame[] = [
 			],
 		},
 		enabled: [],
+		inFlight: [],
 	},
 ];
 
 /** The fixture net with the first `count` frames, as a host that has seen only those would pass it. */
 export function recordingOf(count: number): Recording {
 	return {
-		format: "petrus-recording-1",
+		format: "petrus-recording-2",
 		source: "UI fixture",
 		title: "Producer",
 		nodes: [
@@ -72,6 +108,7 @@ export function recordingOf(count: number): Recording {
 		],
 		frames: frames.slice(0, count),
 		committedMarking: {},
+		committedInFlight: [],
 	};
 }
 

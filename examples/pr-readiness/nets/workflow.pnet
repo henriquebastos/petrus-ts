@@ -11,3 +11,8 @@ fuse review.current = gate.current
 fuse review.review_ready = gate.review_ready
 fuse ci.ci_green = gate.ci_green
 fuse ci.needs_human = gate.needs_human
+
+// These shared places are also reserved by transitions outside the module that declares them.
+invariant "review.one current" (review.current) + [review.adopt] + [review.select] + [review.classify] + [review.withhold] + [ci.start_ci] + [ci.discard_stale_ci] + [ci.ci_passed] + [ci.ci_failed] + [ci.budget_spent] + [gate.join] = 1
+invariant "review.one review ready" (review.review_ready) + [review.classify] + [gate.join] = 1
+invariant "ci.one ci green" (ci.ci_green) + [ci.ci_passed] + [gate.join] = 1

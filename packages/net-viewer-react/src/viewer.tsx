@@ -1,16 +1,17 @@
 import type { ReactElement, ReactNode } from "react";
 import { useState } from "react";
-import type { NetLayout, Recording, ViewFrame, ViewNote, ViewOccurrencePhase } from "@petrus/net-view-model";
+import type { NetLayout, Recording, ViewFrame, ViewNote } from "@petrus/net-view-model";
 import type { NodeActionContext, PendingOperation, ViewerActions } from "./actions.tsx";
 import { PendingOperationList, RailActionsBar } from "./actions.tsx";
 import type { ClockText } from "./clock-text.ts";
 import { tickText } from "./clock-text.ts";
-import { NetCanvas } from "./graph.tsx";
+import type { PulseEvent } from "./graph.tsx";
+import { frameTransitions, NetCanvas, reservedFirings } from "./graph.tsx";
 import { markingBefore, RunHistory } from "./history.tsx";
 import type { KeyAction } from "./keys.ts";
 import { useKeys } from "./keys.ts";
 import { NoteLog } from "./log.tsx";
-import type { Navigation, PlayTimer, ProjectionNavigation } from "./navigation.ts";
+import type { Navigation, PlayTimer } from "./navigation.ts";
 import { lastOf, useNavigation } from "./navigation.ts";
 import { NodeInspector } from "./node-inspector.tsx";
 import { StepInspector } from "./step-inspector.tsx";
@@ -21,12 +22,7 @@ import { Tape, Transport } from "./transport.tsx";
 type Feed = "live" | "offline" | undefined;
 type RailTab = "history" | "log" | "node" | "pending";
 
-// A "frame" is the marking after one entry of the runtime's log, at an index of `recording.frames`. The page
-// calls it a frame too: `Frame n / last`, `f3`, "Go to frame n". Some names in the code still say step for a
-// frame: `StepInspector`, `stepOf` and the `step-` classes of `style.css`. In the code, a "step" is also a
-// move of the cursor: by one frame for `stepForward`, by one frame or to an end for a `StepButton`, and by every
-// frame that arrived at once for the forward step of a reader who follows (see `Navigation`). It is never a step
-// of the net: a frame does not say which occurrences happened together.
+// A frame shows one revision, which can contain several firings. A navigation step can cross several frames.
 
 const tabs: readonly (readonly [RailTab, string])[] = [
 	["history", "Run history"],
@@ -36,11 +32,21 @@ const tabs: readonly (readonly [RailTab, string])[] = [
 /** What the status line writes before the label of a frame. */
 const statusPrefixes: Readonly<Record<ViewFrame["kind"], string>> = {
 	initial: "",
-	ingress: "ingress ",
-	occurrence: "fired ",
+	external: "source ",
+	reserve: "reserved ",
+	complete: "completed ",
+	budget: "budget ",
 };
 /** Shown for a recording without frames, which `readRecording` of the view model rejects but a host may still pass. */
-const noFrame: ViewFrame = { kind: "initial", label: "No frames", at: null, binding: {}, marking: {}, enabled: [] };
+const noFrame: ViewFrame = {
+	kind: "initial",
+	label: "No frames",
+	at: null,
+	binding: {},
+	marking: {},
+	enabled: [],
+	inFlight: [],
+};
 const noNotes: readonly ViewNote[] = [];
 
 /** The source chip of the header. `kind` is its `data-kind`, which `style.css` selects, and `label` is its text. */
@@ -138,7 +144,8 @@ function TabPanel({ tab, ...props }: RailProps & { readonly tab: RailTab }): Rea
 		return (
 			<RunHistory frames={props.recording.frames} cursor={props.cursor} clock={props.clock} onJump={props.onJump} />
 		);
-	if (tab === "log") return <NoteLog notes={props.notes} cursor={props.cursor} clock={props.clock} />;
+	if (tab === "log")
+		return <NoteLog seq={props.frame.seq} notes={props.notes} cursor={props.cursor} clock={props.clock} />;
 	if (tab === "pending") {
 		return (
 			<PendingOperationList
@@ -182,8 +189,8 @@ function Rail({
 				last={lastOf(recording.frames)}
 				clock={props.clock}
 				onSelectNamed={(kind, name) => {
-					// A frame names a place or a transition; the selection is the id of its node.
-					const node = recording.nodes.find((candidate) => candidate.kind === kind && candidate.name === name);
+					// A frame names a place, transition, or handler; enabled bindings use "transition" for both plain transitions and handlers.
+					const node = recording.nodes.find((candidate) => matchesNamedNode(candidate, kind, name));
 					if (node) props.onSelect(node.id);
 				}}
 			/>
@@ -234,29 +241,13 @@ function notesAndClock(
 	return { notes: notes ?? noNotes, clock: clock ?? tickText };
 }
 
-type FiredStep = {
-	readonly transition: string;
-	readonly phase: ViewOccurrencePhase | undefined;
-	readonly variant: string | undefined;
-};
-
-/**
- * The transition and optional authored phase/variant of the last occurrence among the frames that a forward step
- * brought, if any.
- */
-function firedSince(frames: readonly ViewFrame[], { pulse, since, cursor }: Navigation): FiredStep | null {
-	if (pulse === 0) return null;
-	const found = frames.slice(since, cursor + 1).findLast((item) => item.kind === "occurrence");
-	if (found === undefined) return null;
-	return { transition: found.label, phase: found.phase, variant: found.variant };
-}
-
-function firedProps(step: FiredStep | null): {
-	readonly fired: string | null;
-	readonly firedPhase: ViewOccurrencePhase | undefined;
-	readonly firedVariant: string | undefined;
-} {
-	return { fired: step?.transition ?? null, firedPhase: step?.phase, firedVariant: step?.variant };
+function matchesNamedNode(
+	candidate: Recording["nodes"][number],
+	kind: "place" | "transition" | "handler",
+	name: string,
+): boolean {
+	if (candidate.name !== name) return false;
+	return kind === "place" ? candidate.kind === "place" : candidate.kind !== "place";
 }
 
 function topologyKeyOf(recording: Recording): string {
@@ -273,6 +264,46 @@ function liveJumpOf(
 	return () => {
 		go(last);
 	};
+}
+
+function isAnimatedFrame(frame: ViewFrame): frame is Extract<ViewFrame, { kind: "external" | "reserve" | "complete" }> {
+	return frame.kind === "external" || frame.kind === "reserve" || frame.kind === "complete";
+}
+
+function pulseEventSince(
+	nodes: Recording["nodes"],
+	frames: readonly ViewFrame[],
+	{ pulse, since, cursor }: Navigation,
+): PulseEvent | null {
+	if (pulse === 0) return null;
+	const names = new Set(nodes.filter(({ kind }) => kind !== "place").map(({ name }) => name));
+	const match = frames
+		.slice(since, Math.min(cursor, frames.length - 1) + 1)
+		.findLast((frame) => isAnimatedFrame(frame) && frameTransitions(frame).some((name) => names.has(name)));
+	return match !== undefined && isAnimatedFrame(match) ? toPulseEvent(match) : null;
+}
+
+function toPulseEvent(frame: Extract<ViewFrame, { kind: "external" | "reserve" | "complete" }>): PulseEvent {
+	const labels = frameTransitions(frame);
+	if (frame.kind === "reserve") {
+		const activeArcIds = reservedArcIds(frame);
+		return activeArcIds !== undefined
+			? { kind: "reserve", label: frame.label, labels, activeArcIds }
+			: { kind: "reserve", label: frame.label, labels };
+	}
+	if (frame.completed !== undefined) {
+		const activeArcIds = frame.completed.flatMap((firing) => firing.outputs.map(({ arcId }) => arcId));
+		return { kind: frame.kind, label: frame.label, labels, activeArcIds };
+	}
+	return { kind: frame.kind, label: frame.label, labels };
+}
+
+function reservedArcIds(frame: Extract<ViewFrame, { kind: "reserve" }>): readonly string[] | undefined {
+	const matching = reservedFirings(frame);
+	if (matching.length === 0 || matching.every((item) => item.inputs === undefined)) {
+		return undefined;
+	}
+	return matching.flatMap((item) => (item.inputs ?? []).map(({ arcId }) => arcId));
 }
 
 /**
@@ -298,7 +329,6 @@ export function Viewer({
 	actions,
 	railActions,
 	nodeActions,
-	projection,
 }: {
 	readonly recording: Recording;
 	readonly layout: NetLayout;
@@ -312,13 +342,11 @@ export function Viewer({
 	readonly actions?: ViewerActions | undefined;
 	readonly railActions?: ReactNode;
 	readonly nodeActions?: ((context: NodeActionContext) => ReactNode) | undefined;
-	/** Optional projection identity and canonical frame indexes so mode toggles preserve cursor without travel. */
-	readonly projection?: ProjectionNavigation | undefined;
 }): ReactElement {
 	const { frames } = recording;
 	// An offline feed is still that of a running net instance: its reader keeps following.
 	const canFollow = feed !== undefined;
-	const navigation = useNavigation(frames, canFollow, timer, projection);
+	const navigation = useNavigation(frames, canFollow, timer);
 	const { cursor, last, following, go } = navigation;
 	// The id of the selected node; the empty string while none is selected.
 	const [selected, setSelected] = useState("");
@@ -334,10 +362,10 @@ export function Viewer({
 		setTab("node");
 	}
 	function selectTarget(target: string): void {
-		const found = recording.nodes.find((candidate) => candidate.id === target || candidate.name === target);
+		const found =
+			recording.nodes.find(({ id }) => id === target) ?? recording.nodes.find(({ name }) => name === target);
 		if (found !== undefined) select(found.id);
 	}
-	const firedStep = firedSince(frames, navigation);
 	return (
 		<main className="viewer">
 			<Header title={recording.title} chip={chipOf(feed, following, last - cursor)}>
@@ -352,7 +380,7 @@ export function Viewer({
 						layout={layout}
 						frame={frame}
 						pulse={navigation.pulse}
-						{...firedProps(firedStep)}
+						pulseEvent={pulseEventSince(recording.nodes, frames, navigation)}
 						selected={selected}
 						theme={theme}
 						onSelect={select}
@@ -384,7 +412,7 @@ export function Viewer({
 					{frame.label}
 				</span>
 				<span className="statusbar-note">
-					{recording.nodes.length} nodes · {recording.arcs.length} arcs · frames are log entries, not elapsed time
+					{recording.nodes.length} nodes · {recording.arcs.length} arcs · frames show revisions, not elapsed time
 				</span>
 			</footer>
 		</main>

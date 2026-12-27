@@ -345,7 +345,7 @@ import { expect, onTestFinished, test } from "vitest";
 import { activeWaitLabels, currentTestScope } from ${scopeImport};
 import { context, createClock, createDisk, inProcess } from ${diskImport};
 import { createRuntime } from ${runtimeImport};
-import { jobsBatch, work, workOptions } from ${abortPropsImport};
+import { jobsEvents, work, workOptions } from ${abortPropsImport};
 import { immediateExecution } from ${nativeExecImport};
 
 const events = [];
@@ -403,7 +403,7 @@ test("times out inside inProcess and tears down in deterministic order", async (
       await origClose(c);
     };
     const rootConv = await proc.harness.root(context);
-    await runtime.instance(proc.harness, rootConv.id).enqueue(jobsBatch(["j1"], 1), context);
+    await runtime.instance(proc.harness, rootConv.id).deliver(jobsEvents(["j1"], 1), context);
     await proc.runReady();
   });
 }, 250);

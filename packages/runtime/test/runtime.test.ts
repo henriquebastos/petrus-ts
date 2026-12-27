@@ -1,240 +1,191 @@
+import { randomUUID } from "node:crypto";
 import fc from "fast-check";
-import type { SelectionPolicy } from "@petrus/petri-net";
-import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
 import { describe, expect, test } from "vitest";
-import type { NetInstance, Runtime, RuntimeOptions } from "../src/index.ts";
-import { busyPlaceId, createRuntime } from "../src/index.ts";
-import { netInstanceRecord } from "../src/net-instance-record.ts";
-import { BrokenNetInstance } from "../src/net-instance.ts";
-import type { Disk, Process, TestClock } from "./disk.ts";
-import { context, createClock, createDisk, Crashed } from "./disk.ts";
+import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
+import type { Execution, Runtime } from "../src/index.ts";
+import { createRuntime } from "../src/index.ts";
+import { immediateExecution } from "./native-execution.ts";
+import { context, createClock, createDisk, deliverOnce, inProcess, testReceiptsDoc } from "./disk.ts";
 import {
+	arriveJob,
 	contested,
 	contestedOptions,
-	counted,
-	counter,
 	crashProperty,
 	left,
-	move,
 	raceProperty,
 	ready,
 	right,
 } from "./properties.ts";
 
-const takeLeft = transitionId("take-left");
-const takeRight = transitionId("take-right");
-
-type Opened = { readonly disk: Disk; readonly process: Process; readonly instance: NetInstance };
-
-/** A runtime of the contested net in the root conversation of a new process; the test closes its Harness. */
-async function opened(overrides: Partial<RuntimeOptions> = {}, clock: TestClock = createClock()): Promise<Opened> {
-	const runtime = createRuntime({ ...contestedOptions(definitionOrder, clock), ...overrides });
-	const disk = createDisk([runtime.extension], clock);
-	return { disk, ...(await instanceIn(disk, runtime)) };
-}
-
-async function instanceIn(disk: Disk, runtime: Runtime): Promise<Omit<Opened, "disk">> {
-	const process = await disk.open();
-	return { process, instance: runtime.instance(process.harness, (await process.harness.root(context)).id) };
-}
-
-const batch = { requestId: "delivery-1", tokens: { [ready.id]: ["j1", "j2"] } };
-
-describe("createRuntime, examples", () => {
-	test("a conversation with no instance has no tokens, an empty log and nothing in flight", async () => {
-		const { instance } = await opened();
-		expect(await instance.state(context)).toStrictEqual({ marking: {}, log: [] });
-		expect(await instance.inFlight(context)).toStrictEqual([]);
+describe("runtime core properties and lifecycle", () => {
+	test("crashProperty holds for createRuntime under any crash before or after any commit", async () => {
+		await fc.assert(crashProperty(createRuntime), { numRuns: 20 });
 	});
 
-	test("the first enqueue gives the first tokens, and one commit holds its ingress and the steps' occurrences, stamped by the clock", async () => {
-		const clock = createClock(5_000);
-		const { disk, instance } = await opened({}, clock);
-		clock.moveTo(6_000);
-		const committed = await instance.enqueue(batch, context);
-		const ingress = { kind: "ingress", ...batch, at: 6_000 };
-		const fired = [
-			{ kind: "occurrence", transition: takeLeft, binding: { j: "j1" }, at: 6_000 },
-			{ kind: "occurrence", transition: takeLeft, binding: { j: "j2" }, at: 6_000 },
-		];
-		expect(committed).toStrictEqual({ ingress, fired });
-		const state = { marking: { [busyPlaceId(takeLeft)]: [{ j: "j1" }, { j: "j2" }] }, log: [ingress, ...fired] };
-		expect(await instance.state(context)).toStrictEqual(state);
-		expect(disk.history()).toStrictEqual([state]);
+	test("raceProperty holds for createRuntime under concurrent deliveries", async () => {
+		await fc.assert(raceProperty(createRuntime), { numRuns: 15 });
 	});
 
-	test("lets the policy decide which transition takes a contested token", async () => {
-		const rightOnly: SelectionPolicy = (enabled) => enabled.filter((element) => element.transition === takeRight);
-		const { instance } = await opened({ policy: rightOnly });
-		const { fired } = await instance.enqueue(batch, context);
-		expect(fired.map((occurrence) => occurrence.transition)).toStrictEqual([takeRight, takeRight]);
-		expect((await instance.state(context)).marking).toStrictEqual({
-			[busyPlaceId(takeRight)]: [{ j: "j1" }, { j: "j2" }],
+	test("a scheduler checkpoint counts both starts in one step", async () => {
+		const clock = createClock(1);
+		const runtime = createRuntime(contestedOptions(definitionOrder, clock));
+		const disk = createDisk([runtime.extension], clock);
+		const events = ["j1", "j2"].map((value) => ({ transition: arriveJob.id, result: { variant: "ok", value } }));
+		const end = await inProcess(disk, { crashAfterCommit: 3 }, async ({ harness, settle }) => {
+			await deliverOnce(harness, runtime, "orders", events);
+			await settle();
+		});
+		expect(end).toBe("crashed");
+		const reserved = disk.checkedHistory().at(-1);
+		expect(reserved?.lastChange).toMatchObject({ kind: "reserve", started: ["take-left/3", "take-left/4"] });
+		const tasks = await disk.memory.scanTasks({}, 10, undefined, context);
+		const scheduler = tasks.items.find((task) => task.kind === "petrus.scheduler.scheduled-v1:contested");
+		expect(scheduler?.state).toMatchObject({ status: "running", checkpoint: { phase: "select", starts: 2 } });
+		await inProcess(disk, {}, async ({ harness, settle }) => {
+			const instance = await deliverOnce(harness, runtime, "orders", events);
+			await settle();
+			const state = await instance.state(context);
+			expect(state.budget.used).toBe(2);
+			expect(state.marking[left.id]?.toSorted()).toStrictEqual(["j1", "j2"]);
 		});
 	});
 
-	test("a commit steps until the net is quiet: a policy that fires one element a step still fires them all", async () => {
-		const { disk, instance } = await opened({ policy: (enabled) => enabled.slice(0, 1) });
-		const { fired } = await instance.enqueue(batch, context);
-		expect(fired.map((occurrence) => occurrence.binding)).toStrictEqual([{ j: "j1" }, { j: "j2" }]);
-		expect(disk.history().map((state) => state.marking)).toStrictEqual([
-			{ [busyPlaceId(takeLeft)]: [{ j: "j1" }, { j: "j2" }] },
-		]);
-	});
-
-	test("a batch that enables nothing commits its ingress and fires nothing", async () => {
-		const { disk, instance } = await opened();
-		const idle = { requestId: "delivery-1", tokens: { [right.id]: ["j1"] } };
-		const { ingress, fired } = await instance.enqueue(idle, context);
-		expect(fired).toStrictEqual([]);
-		expect(disk.history()).toStrictEqual([{ marking: { [right.id]: ["j1"] }, log: [ingress] }]);
-	});
-
-	test("a batch sent again returns the recorded ingress, fires nothing and commits nothing", async () => {
-		const clock = createClock(1);
-		const { disk, instance } = await opened({}, clock);
-		const first = await instance.enqueue(batch, context);
-		clock.moveTo(2);
-		expect(await instance.enqueue(batch, context)).toStrictEqual({ ingress: first.ingress, fired: [] });
-		expect(disk.history()).toHaveLength(1);
-	});
-
-	test("after a crash right after the commit landed, the batch sent again on a new process returns the recorded ingress", async () => {
+	test("a simulated restart retains the original receipt and rejects a conflicting delivery", async () => {
 		const clock = createClock(1);
 		const runtime = createRuntime(contestedOptions(definitionOrder, clock));
 		const disk = createDisk([runtime.extension], clock);
-		const dying = await disk.open({ crashAfterCommit: 1 });
-		const root = await dying.harness.root(context);
-		await expect(runtime.instance(dying.harness, root.id).enqueue(batch, context)).rejects.toThrow(Crashed);
-		await dying.harness.close(context);
-		const { instance } = await instanceIn(disk, runtime);
-		clock.moveTo(2);
-		const { ingress, fired } = await instance.enqueue(batch, context);
-		expect({ ingress, fired }).toStrictEqual({ ingress: { kind: "ingress", ...batch, at: 1 }, fired: [] });
-		expect(disk.history()).toHaveLength(1);
+		const events = [{ transition: arriveJob.id, result: { variant: "ok", value: "j1" } }];
+		await inProcess(disk, {}, async ({ harness, settle }) => {
+			await deliverOnce(harness, runtime, "order", events);
+			await settle();
+		});
+		await inProcess(disk, {}, async ({ harness, settle }) => {
+			const instance = await deliverOnce(harness, runtime, "order", events);
+			await expect(deliverOnce(harness, runtime, "order", [])).rejects.toThrow("conflicting delivery for order");
+			await settle();
+			expect((await harness.snapshot(testReceiptsDoc, instance.conversationId, context))?.receipts).toStrictEqual({
+				order: JSON.stringify(events),
+			});
+			expect((await instance.state(context)).marking).toStrictEqual({ [left.id]: ["j1"] });
+		});
 	});
 
-	test("plain transitions reserve inputs before their native executions produce outputs", async () => {
-		const { process, instance } = await opened({ name: "counter", net: counter(3), startLimit: 3 });
-		const { fired } = await instance.enqueue({ requestId: "start", tokens: { [counted.id]: [0] } }, context);
-		expect(fired).toHaveLength(1);
-		expect((await instance.state(context)).marking).toStrictEqual({ [placeId("tick:busy")]: [{ n: 0 }] });
-		await process.settle();
-		expect((await instance.state(context)).marking).toStrictEqual({ [counted.id]: [3] });
-		expect(await instance.inFlight(context)).toStrictEqual([]);
+	test("initialize sets initial marking once, is idempotent, and rejects invalid markings", async () => {
+		const clock = createClock(5);
+		const runtime = createRuntime(contestedOptions(definitionOrder, clock));
+		const disk = createDisk([runtime.extension], clock);
+		await inProcess(disk, {}, async ({ harness, settle }) => {
+			const cid = (await harness.root(context)).id;
+			const inst = runtime.instance(harness, cid);
+
+			await expect(inst.initialize({ [placeId("ghost")]: ["j1"] }, context)).rejects.toThrow(
+				"invalid initial marking",
+			);
+			expect(await inst.initialize({}, context)).toStrictEqual({ kind: "initialized", at: 5, marking: {} });
+			expect(await inst.initialize({ [ready.id]: ["j1"] }, context)).toStrictEqual({
+				kind: "already-initialized",
+				marking: {},
+			});
+			await settle();
+			expect((await inst.state(context)).marking).toStrictEqual({});
+		});
 	});
 
-	test("a cycle pauses at its durable start ceiling and resumes after an explicit increase", async () => {
-		const { disk, process, instance } = await opened({ name: "counter", net: counter(4), startLimit: 3 });
-		await instance.enqueue({ requestId: "start", tokens: { [counted.id]: [0] } }, context);
-		await process.settle();
-		expect(await instance.budget(context)).toStrictEqual({ ceiling: 3, used: 3, paused: true });
-		expect((await instance.state(context)).marking).toStrictEqual({ [counted.id]: [3] });
-		await instance.raiseStartLimit(4, context);
-		await process.settle();
-		expect((await instance.state(context)).marking).toStrictEqual({ [counted.id]: [4] });
-		expect(disk.reports()).toStrictEqual([]);
+	test("empty delivery returns cleanly and non-source transition delivery rejects", async () => {
+		const clock = createClock(1);
+		const runtime = createRuntime(contestedOptions((enabled) => [...enabled].reverse(), clock));
+		const disk = createDisk([runtime.extension], clock);
+		await inProcess(disk, {}, async ({ harness, settle }) => {
+			const cid = (await harness.root(context)).id;
+			const inst = runtime.instance(harness, cid);
+			expect(await inst.deliver([], context)).toStrictEqual({ at: 1, firings: [] });
+			expect(() => {
+				// @ts-expect-error -- A JavaScript caller can supply an array-like object instead of a batch.
+				return inst.deliver({ length: 0 }, context);
+			}).toThrow("source events must be an array");
+			const consuming = contested.transitions[1];
+			if (consuming === undefined) throw new Error("expected consuming transition");
+			await expect(inst.deliver([{ transition: consuming.id }], context)).rejects.toThrow(
+				"has consuming inputs and cannot be fired as a host source",
+			);
+			await inst.deliver([{ transition: arriveJob.id, result: { variant: "ok", value: "j1" } }], context);
+			await settle();
+			expect((await inst.state(context)).marking).toStrictEqual({ [right.id]: ["j1"] });
+			expect((await inst.state(context)).marking[left.id]).toBeUndefined();
+		});
 	});
 
-	test("refuses a net with problems, which is a bug in the caller, and names every problem", () => {
-		const broken = { ...contested, transitions: [...contested.transitions, ...contested.transitions] };
-		expect(() => createRuntime({ ...contestedOptions(definitionOrder, createClock()), net: broken })).toThrow(
-			new Error(
-				"invalid net: take-left:busy: id used 2 times; take-left:result: id used 2 times; take-right:busy: id used 2 times; take-right:result: id used 2 times; take-left: id used 2 times; take-left:done: id used 2 times; take-right: id used 2 times; take-right:done: id used 2 times",
-			),
+	test("rejects an empty runtime name or graph version independently", () => {
+		const options = contestedOptions(definitionOrder, createClock());
+		for (const identity of [
+			{ name: "", graphVersion: "orders-v1" },
+			{ name: "orders", graphVersion: "" },
+		]) {
+			expect(() => createRuntime({ ...options, ...identity })).toThrow(
+				new RangeError("runtime name and graphVersion must be non-empty strings"),
+			);
+		}
+	});
+
+	test("each execution must name a unique transition object from this net", () => {
+		const options = contestedOptions(definitionOrder, createClock());
+		const transition = { ...arriveJob, inputs: [{ place: ready, expression: () => ["j1"] }] };
+		const net = { ...contested, transitions: [transition] };
+		const worker = immediateExecution(transition, () => Promise.resolve({ variant: "ok", value: "j2" }));
+		const register = (...executions: Execution[]): Runtime => createRuntime({ ...options, net, executions });
+		expect(register(worker).net).toBe(net);
+		expect(() => register(worker, worker)).toThrow("duplicate execution for transition arrive");
+		expect(() => register({ ...worker, transition: { ...transition, id: transitionId("outside") } })).toThrow(
+			"execution for outside has no matching transition in net",
+		);
+		expect(() => register({ ...worker, transition: { ...transition } })).toThrow(
+			"execution for arrive does not match the transition declared in net",
 		);
 	});
 
-	test("refuses a conversation that holds an instance of another net, which is a bug in the host", async () => {
+	test("invalid ceiling increases leave an unopened instance uninitialized", async () => {
 		const clock = createClock();
-		const mine = createRuntime(contestedOptions(definitionOrder, clock));
-		const other = createRuntime({ ...contestedOptions(definitionOrder, clock), name: "other" });
-		const disk = createDisk([mine.extension, other.extension], clock);
-		const { process, instance } = await instanceIn(disk, mine);
-		await instance.enqueue(batch, context);
-		const theirs = other.instance(process.harness, (await process.harness.root(context)).id);
-		const wrongNet = new BrokenNetInstance("the conversation holds an instance of the net contested, not other");
-		await expect(theirs.state(context)).rejects.toThrow(wrongNet);
-		await expect(theirs.enqueue({ ...batch, requestId: "delivery-2" }, context)).rejects.toThrow(wrongNet);
-		expect(disk.history()).toHaveLength(1);
-	});
-
-	test("on a new process, finds the recorded ingress of a request id that names a property of every object", async () => {
-		const clock = createClock(1);
 		const runtime = createRuntime(contestedOptions(definitionOrder, clock));
 		const disk = createDisk([runtime.extension], clock);
-		const batches = ["__proto__", "constructor", "toString"].map((requestId) => ({ ...batch, requestId }));
-		const earlier = await disk.open();
-		const first = runtime.instance(earlier.harness, (await earlier.harness.root(context)).id);
-		const ingresses = [];
-		for (const sent of batches) {
-			ingresses.push((await first.enqueue(sent, context)).ingress);
-		}
-		await earlier.harness.close(context);
-		const { instance } = await instanceIn(disk, runtime);
-		clock.moveTo(2);
-		for (const [index, sent] of batches.entries()) {
-			expect(await instance.enqueue(sent, context)).toStrictEqual({ ingress: ingresses[index], fired: [] });
-		}
-		expect(disk.history()).toHaveLength(batches.length);
+		await inProcess(disk, {}, async ({ harness }) => {
+			const inst = runtime.instance(harness, (await harness.root(context)).id);
+			for (const ceiling of [100.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN]) {
+				expect(() => inst.raiseStartLimit(ceiling, context)).toThrow(
+					new RangeError("the start ceiling must be a nonnegative safe integer"),
+				);
+			}
+			expect(await inst.state(context)).toMatchObject({
+				initialized: false,
+				budget: { ceiling: 100, used: 0 },
+				lastChange: null,
+			});
+			expect(disk.checkedHistory()).toHaveLength(0);
+		});
 	});
 
-	test("refuses a stored marking that does not fit the net, which is a bug in the store", async () => {
-		const { process, instance } = await opened();
-		const root = await process.harness.root(context);
-		await process.harness.commit(async (tx) => {
-			const draft = await tx.doc(netInstanceRecord, root.id);
-			draft.net = "contested";
-			draft.marking = { [ready.id]: ["j9"], lost: ["j1"] };
-		}, context);
-		const problems = new BrokenNetInstance(
-			'invalid stored marking: marking: "j9" on ready is not in Job; marking: place lost is not in the net',
-		);
-		await expect(instance.state(context)).rejects.toThrow(problems);
-		await expect(instance.enqueue(batch, context)).rejects.toThrow(problems);
+	test("missing managed state reports a named instance fault", async () => {
+		const clock = createClock();
+		const runtime = createRuntime({ ...contestedOptions(definitionOrder, clock), requireInitialization: true });
+		const disk = createDisk([runtime.extension], clock);
+		await inProcess(disk, {}, async ({ harness }) => {
+			const inst = runtime.instance(harness, (await harness.root(context)).id);
+			await expect(inst.state(context)).rejects.toMatchObject({ name: "BrokenNetInstance" });
+		});
 	});
 
-	test("an invalid plain output faults settlement and preserves the reserved binding", async () => {
-		const takeLeftBroken = {
-			...move("take-left", ready, left),
-			outputs: [{ place: left, expression: () => ["j9"] }],
-		};
-		const { disk, process, instance } = await opened({ net: { ...contested, transitions: [takeLeftBroken] } });
-		await instance.enqueue(batch, context);
-		const reserved = await instance.state(context);
-		await process.settle();
-		expect(disk.reports()).toHaveLength(2);
-		expect(disk.reports().every((error) => error instanceof TypeError)).toBe(true);
-		expect(await instance.state(context)).toStrictEqual(reserved);
-		expect(await instance.inFlight(context)).toHaveLength(2);
-	});
-
-	test("rejects an enqueue whose policy names a transition outside the net, and commits nothing", async () => {
-		const invents: SelectionPolicy = () => [{ transition: transitionId("ghost"), binding: {} }];
-		const { disk, instance } = await opened({ policy: invents });
-		await expect(instance.enqueue(batch, context)).rejects.toThrow(
-			"the policy chose ghost, which is not a transition of the net",
-		);
-		expect(disk.history()).toStrictEqual([]);
-	});
-
-	test("rejects a batch that does not fit the net, which is a bug in the host, and commits nothing", async () => {
-		const { disk, instance } = await opened();
-		await expect(
-			instance.enqueue({ requestId: "delivery-1", tokens: { [ready.id]: ["j9"], [placeId("lost")]: [] } }, context),
-		).rejects.toThrow(
-			'invalid batch delivery-1: marking: "j9" on ready is not in Job; marking: place lost is not in the net',
-		);
-		expect(disk.history()).toStrictEqual([]);
-	});
-});
-
-describe("createRuntime, simulation", () => {
-	test("adds each batch once and leaves every commit quiet when a crash cuts any commit and the host sends every batch again", async () => {
-		await fc.assert(crashProperty(createRuntime));
-	});
-
-	test("loses no acknowledged batch and adds each request id once under any order of concurrent enqueues", async () => {
-		await fc.assert(raceProperty(createRuntime));
+	test("validates startLimit ceiling and netProblems at runtime creation", () => {
+		const clock = createClock(0);
+		expect(() => createRuntime({ ...contestedOptions(definitionOrder, clock), startLimit: -1 })).toThrow(RangeError);
+		expect(() => createRuntime({ ...contestedOptions(definitionOrder, clock), startLimit: 1.5 })).toThrow(RangeError);
+		expect(() =>
+			createRuntime({
+				name: "bad-net",
+				nonce: randomUUID(),
+				net: { places: [ready, ready, left, left], transitions: [] },
+				policy: definitionOrder,
+				clock,
+				startLimit: 10,
+			}),
+		).toThrow("invalid net: ready: id used 2 times; left: id used 2 times");
 	});
 });

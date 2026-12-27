@@ -32,11 +32,12 @@ const runtime = createRuntime({
 });
 const registry = createRegistry();
 registry.install(runtime.extension);
-// With fsync a power loss leaves whole commits only. Durable's JSONL storage (1.10.0) does not flush the marker, so
+// With fsync a power loss leaves whole commits only. Durable's JSONL storage (1.11.0) does not flush the marker, so
 // the last acknowledged commits can still be lost.
 const storage = await openNodeJsonlStorage(stateDirectory, context, { fsync: true });
 const harness = await Harness.open(storage, { models: createModels(), registry, now: clock.now }, context);
 try {
+	harness.resume();
 	const instance = runtime.instance(harness, (await harness.root(context)).id);
 	for (const path of deliveryPaths) {
 		const parsed = deliveryOf.validate(JSON.parse(await readFile(path, "utf8")));
@@ -44,12 +45,12 @@ try {
 			throw new TypeError(`${path} holds no delivery: ${JSON.stringify(parsed.errors)}`);
 		}
 		const delivery = parsed.value;
-		const handled = await handleDelivery(instance, delivery, context);
+		const handled = await handleDelivery({ harness, instance }, delivery, context);
 		await harness.waitForIdle(context);
-		const summary =
-			handled.kind === "ignored" ? `ignored: ${handled.reason}` : `fired ${String(handled.fired.length)}`;
+		const summary = handled.kind === "ignored" ? `ignored: ${handled.reason}` : handled.status;
 		console.log(`${delivery.id} ${summary}`);
 	}
+	await harness.waitForIdle(context);
 	console.log(JSON.stringify((await instance.state(context)).marking));
 } finally {
 	await harness.close(context);

@@ -1,19 +1,18 @@
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
-import type { JsonValue } from "@earendil-works/chord/json";
 import { createModels } from "@earendil-works/pi-ai";
 import type {
 	CommitResult,
+	ConversationDocToken,
 	DocumentId,
 	Extension,
-	JsonObject,
 	Seq,
 	SessionEnd,
 	Storage,
 	StorageWrite,
 	Wake,
 } from "@earendil-works/pi-durable";
-import { createRegistry, Harness, MemoryStorage, SessionFailed } from "@earendil-works/pi-durable";
+import { createRegistry, defineDoc, Harness, MemoryStorage, SessionFailed } from "@earendil-works/pi-durable";
 import type { ResourceLifecycle } from "../../../test/test-scope.ts";
 import {
 	createResourceLifecycle,
@@ -23,9 +22,8 @@ import {
 	retentionSettings,
 	throwIfAborted,
 } from "../../../test/test-scope.ts";
-import type { Batch, Clock, NetInstanceState, Runtime } from "../src/index.ts";
-import type { NetInstanceRecord } from "../src/net-instance-record.ts";
-import { netInstanceRecord, readNetInstance } from "../src/net-instance-record.ts";
+import type { Clock, NetInstance, NetInstanceSnapshot, Runtime, SourceEvent } from "../src/index.ts";
+import { netInstanceRecord, parseNetInstanceRecord } from "../src/index.ts";
 
 export { readRetentionEnv };
 
@@ -36,7 +34,7 @@ const clockMoveLimit = 1_000;
 export const context: Context = BACKGROUND_CONTEXT;
 
 /** The error of a process that died. */
-export class Crashed extends Error {
+class Crashed extends Error {
 	override readonly name = "Crashed";
 }
 
@@ -69,18 +67,34 @@ export type Process = ResourceLifecycle & {
 	readonly settle: () => Promise<void>;
 };
 
+/** Host delivery receipt doc used in tests to model integration-scoped deduplication in the same commit as delivery. */
+export const testReceiptsDoc: ConversationDocToken<{ receipts: Record<string, string> }> = defineDoc({
+	kind: "test.delivery-receipts",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({ receipts: {} }),
+	checkpointWhen: () => false,
+});
+
 /**
  * Durable storage that survives a crash, and the clock of every process over it. Each `open` is a new process with a
  * new Harness over the same memory.
  */
 export type Disk = {
 	readonly clock: TestClock;
+	readonly memory: MemoryStorage;
 	readonly open: (faults?: Faults) => Promise<Process>;
-	/** Each state of a net instance that a storage commit landed, in commit order, also when the process died after it. */
-	readonly history: () => readonly NetInstanceState[];
+	/** Readable revisions only. Recovery tests can inspect them after deliberate corruption. */
+	readonly history: () => readonly NetInstanceSnapshot[];
+	/** All committed revisions in order. Reject partial history before checking a property. */
+	readonly checkedHistory: () => readonly NetInstanceSnapshot[];
 	/** What the Harnesses reported: failed handler runs, faulted tasks, failed Sessions. */
 	readonly reports: () => readonly unknown[];
 };
+
+const fallbackBudget = { ceiling: 0, used: 0, paused: false };
 
 export function createDisk(
 	extensions: readonly Extension[],
@@ -88,7 +102,8 @@ export function createDisk(
 	memory: MemoryStorage = new MemoryStorage(),
 ): Disk {
 	const scope = currentTestScope();
-	const history: NetInstanceState[] = [];
+	const history: NetInstanceSnapshot[] = [];
+	const revisionErrors: unknown[] = [];
 	const reports: unknown[] = [];
 	const instances = new Set<DocumentId>();
 
@@ -96,10 +111,23 @@ export function createDisk(
 	async function recordInstances(writes: readonly StorageWrite[], callContext: Context): Promise<void> {
 		for (const id of instanceWrites(writes, instances)) {
 			const stored = await memory.document(id, "current", callContext);
-			if (stored !== undefined && isNetInstanceRecord(stored.value)) {
-				history.push(readNetInstance(stored.value));
+			if (stored === undefined) {
+				revisionErrors.push(new Error(`missing net document ${String(id)} after commit`));
+				continue;
+			}
+			try {
+				history.push(parseNetInstanceRecord(stored.value, fallbackBudget));
+			} catch (error) {
+				revisionErrors.push(error);
 			}
 		}
+	}
+
+	function checkedHistory(): readonly NetInstanceSnapshot[] {
+		if (revisionErrors.length > 0) {
+			throw new AggregateError(revisionErrors, "unreadable committed net revisions");
+		}
+		return history;
 	}
 
 	function open(faults: Faults = {}): Promise<Process> {
@@ -153,7 +181,7 @@ export function createDisk(
 		});
 	}
 
-	return { clock, open, history: () => history, reports: () => reports };
+	return { clock, memory, open, history: () => history, checkedHistory, reports: () => reports };
 }
 
 /**
@@ -186,16 +214,41 @@ export async function inProcess(
 	}
 }
 
+/** Deliver once across simulated restarts. Write the receipt and source events in the same commit. */
+export async function deliverOnce(
+	harness: Harness,
+	runtime: Runtime,
+	deliveryKey: string,
+	events: readonly SourceEvent[],
+): Promise<NetInstance> {
+	const fingerprint = JSON.stringify(events);
+	const cid = (await harness.root(context)).id;
+	const instance = runtime.instance(harness, cid);
+	await harness.commit(async (tx) => {
+		const receipts = await tx.doc(testReceiptsDoc, cid);
+		const recorded = Object.hasOwn(receipts.receipts, deliveryKey) ? receipts.receipts[deliveryKey] : undefined;
+		if (recorded !== undefined) {
+			if (recorded !== fingerprint) {
+				throw new Error(`conflicting delivery for ${deliveryKey}`);
+			}
+			return;
+		}
+		receipts.receipts[deliveryKey] = fingerprint;
+		await instance.deliverInTx(tx, events);
+	}, context);
+	return instance;
+}
+
 /**
- * A host's run after a crash: a process that dies at `faults` enqueues `batch` and settles; after a crash, the clock
- * moves on by `outageMs` and a new process does the same, up to four processes. A batch that landed before the crash
- * adds nothing the second time. It returns the time at which each process opened.
+ * A host's run after a crash: delivers an idempotent batch of source events (deduplicated in the same commit via
+ * `testReceiptsDoc`) and settles; after a crash, moves the clock by `outageMs` and retries up to four processes.
  */
-export async function enqueueAndSettle(
+export async function deliverAndSettle(
 	disk: Disk,
 	faults: Faults,
 	runtime: Runtime,
-	batch: Batch,
+	deliveryKey: string,
+	events: readonly SourceEvent[],
 	outageMs = 0,
 ): Promise<readonly number[]> {
 	const opened: number[] = [];
@@ -203,8 +256,7 @@ export async function enqueueAndSettle(
 	for (let processes = 0; processes < 4; processes += 1) {
 		opened.push(disk.clock.now());
 		const outcome = await inProcess(disk, next, async ({ harness, settle }) => {
-			const instance = runtime.instance(harness, (await harness.root(context)).id);
-			await instance.enqueue(batch, context);
+			await deliverOnce(harness, runtime, deliveryKey, events);
 			await settle();
 		});
 		if (outcome === "done") {
@@ -331,19 +383,4 @@ function instanceWrites(writes: readonly StorageWrite[], instances: Set<Document
 		}
 		return write.type === "document.change" && instances.has(write.id) ? [write.id] : [];
 	});
-}
-
-function isNetInstanceRecord(value: JsonObject): value is NetInstanceRecord {
-	const { net, stamp, marking, log, ingresses } = value;
-	return (
-		[net, stamp].every((field) => typeof field === "string") &&
-		isObject(marking) &&
-		Array.isArray(log) &&
-		log.every(isObject) &&
-		Array.isArray(ingresses)
-	);
-}
-
-function isObject(value: JsonValue | undefined): value is JsonObject {
-	return typeof value === "object" && value !== null && !Array.isArray(value);
 }

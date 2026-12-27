@@ -2,6 +2,7 @@ import type { Extension, SignalToken } from "@earendil-works/pi-durable";
 import type { Schema } from "@earendil-works/pi-schema";
 import { compile } from "@earendil-works/pi-schema";
 import type { LoweredNet } from "@petrus/net-text";
+import { isSourceTransition } from "@petrus/petri-net";
 import type { Clock, Execution, HandlerTransition, RuntimeOptions } from "@petrus/runtime";
 import type { ArtifactStore } from "./artifacts.ts";
 import type { AgentPort, ShellRunner } from "./ports.ts";
@@ -190,10 +191,12 @@ export function bindLoweredNet(
 	env: BindDriverEnv,
 ): BoundNet {
 	const resolvedEnv = resolveDriverEnv(env, lowered.name);
-	checkBindingsCoverage(lowered.handlers, bindings);
+	const consumingHandlers = lowered.handlers.filter((handler) => !isSourceTransition(handler));
+	const sourceIds = new Set<string>(lowered.handlers.filter(isSourceTransition).map((handler) => handler.id));
+	checkBindingsCoverage(consumingHandlers, sourceIds, bindings);
 	const executions: Execution[] = [];
 	const usedExtensions = new Map<string, Extension>();
-	for (const handler of lowered.handlers) {
+	for (const handler of consumingHandlers) {
 		const binding = bindings[handler.id];
 		if (binding === undefined) {
 			throw new Error(`missing binding for handler transition "${handler.id}"`);
@@ -1282,8 +1285,13 @@ function collectUniqueExtensions(drivers: readonly DriverExtension[]): readonly 
 
 function checkBindingsCoverage(
 	handlers: readonly HandlerTransition[],
+	sourceIds: ReadonlySet<string>,
 	bindings: Readonly<Record<string, HandlerBinding>>,
 ): void {
+	const boundSources = Object.keys(bindings).filter((id) => sourceIds.has(id));
+	if (boundSources.length > 0) {
+		throw new Error(`source transition(s) cannot have driver bindings: ${boundSources.join(", ")}`);
+	}
 	const handlerIds = new Set<string>(handlers.map((handler) => handler.id));
 	const missing = handlers.filter((handler) => !Object.hasOwn(bindings, handler.id)).map((handler) => handler.id);
 	if (missing.length > 0) {

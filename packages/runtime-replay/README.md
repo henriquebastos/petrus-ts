@@ -1,50 +1,96 @@
-# 1 Runtime log replay
+# 1 Playback from net revisions
 
-`replay` accepts the executable net and the full runtime log, starting before its first ingress.
-For handler nets, pass the net from `withHandlers`. The runtime log names the expanded transitions.
+`frameFromSnapshot(snapshot, seq?)` turns one `NetInstanceSnapshot` into one `ViewFrame`.
+You can open a completion directly. Its snapshot contains the original inputs, even if the reservation no longer
+appears in the viewer. Playback needs no earlier revision, executable net, or running task.
+It never calls a guard, arc expression, or selection policy. The runtime import contains types only.
 
-Replay starts with an empty marking, adds each ingress, and calls Petrus `fire` for each occurrence.
-Each frame contains the resulting marking and the enabled bindings from Petrus.
-An unknown transition or invalid firing throws. The host compares the final frame with the committed marking.
+## 1a Reading one frame
 
-Frames are occurrence positions, not committed snapshots. The log does not preserve concurrent step boundaries.
-This adapter does not execute handlers or create Durable tasks. The runtime import contains types only.
+A route takes one paid order and sends two identical copies to the audit place on parallel output arcs.
 
+| Revision | Change | Marking after the commit | Evidence in this frame |
+| --- | --- | --- | --- |
+| 12 | `external` | One paid order | The source starts and completes in this batch. |
+| 15 | `reserve` | Empty | `started` names the active route. Its `inFlight` entry holds the order. |
+| 19 | `complete` | Two audit copies | `completed` holds the original order and both outputs with distinct arc IDs. |
+
+The optional `seq` identifies the exact Chord revision, not a position in the frame array. Sequences can skip numbers.
+The snapshot supplies the marking, active firings, and enabled bindings. If inspection failed, `enabledError` explains
+why `enabled` is empty. An empty list alone means inspection found no enabled bindings.
+
+`lastChange` determines the frame kind:
+
+- `initial`: the initial marking. A missing change gives a null time. An `init` change supplies its time.
+- `external`: one ordered batch of source firings. Each ID in `started` identifies a firing in `completed`.
+- `reserve`: one step can start several internal firings. Match each ID in `started` to an `inFlight` entry by `opId`.
+- `complete`: one internal firing leaves `inFlight`. Its completion keeps the binding, start time, inputs,
+  completion time, result variant, value, and outputs. A sink can complete with no outputs.
+- `budget`: a start budget update, with no token movement.
+
+Use `started` and `completed` for the full batch. For example, the `reserve` frame's `opId`, label, and binding
+describe only its first start. The `external` label lists distinct source names, but the binding belongs to the first firing.
+
+Tests: `test/replay.test.ts`
+"rejects missing firing evidence instead of inventing a frame",
+"materializes a cold completion frame with full inputs, tests, parallel outputs, and zero engine calls" and
+"preserves enabled inspection errors, external batches, reserve, and budget pause frames".
 Tests: `../../examples/classics/test/recording.test.ts`
-"replay preserves duplicate token values and equal-count replacements" and
-"replay rejects an unknown transition or a firing without its required tokens".
+"a cold completion carries the consumed tokens without an earlier frame" and
+"records plain transitions and handlers as separate reservation and completion revisions".
 
-## 1a Following a running instance
+## 1b Exporting a recording
 
-`replayEntry` applies one log entry to the marking before it and gives the next marking and its frame.
-`replay` is its fold. Test: `test/follow.test.ts`
-"replay is the fold of replayEntry over the log, after the frame of the empty instance".
+Pass `net`, `title`, `source`, `graphVersion`, and `snapshots` to `recordingFromSnapshots`.
+Each `SnapshotRevision` pairs a `snapshot` with an optional `seq`. Supply the revisions in display order.
+The adapter projects the authored net once and keeps that order. It does not fetch or sort revisions.
 
-`followLog` turns the growing log of a running net instance into live messages for displays.
-The host gives the executable net, an `instance` name, a `read` of the committed state, and a `subscribe` that
-wakes the follower after each commit. A wake only marks the log as changed, so a host may call it inside its
-commit. The read runs later, one at a time. Wakes during a read give one more read.
-A read replays only the entries after the checked ones and emits one `frames` message. An unchanged log emits nothing.
-`snapshot` is what a display gets first.
+The resulting [recording](../net-view-model/README.md) takes `committedMarking` and `committedInFlight` from the last frame.
+An empty list gives one empty initial frame. A nonempty list needs no initial frame.
+See `../../examples/pr-review/src/demo-storage.ts` for an export that pages through SQLite revisions and checks the
+last marking against the running instance.
 
-The follower emits no frame that it could not check. After each read it compares the replayed marking with the
-committed one, as multisets per place. A difference, a replay that throws, or a read that rejects emits `failed`
-once and calls `report`. A difference appears when the net's code changed between two starts of its host.
-The follower keeps nothing of such a read: the next read replays again from the last one that agreed, and
-emits a whole `recording` when it agrees. The follower never throws into the host.
-After `stop`, a read that still runs emits nothing and reports nothing, also when it rejects.
-It uses no timer and no clock. It keeps every frame in memory, with no bound, and each read costs what the
-host's `read` costs. One read may add any number of entries, as the first read of a long log does.
+An initialized snapshot must have a nonempty graph version. Both `recordingFromSnapshots` and `followInstance`
+reject a version that differs from the supplied `graphVersion`. If you omit it, the first nonempty version sets
+the expected value for subsequent revisions. Only an explicit option sets the top-level version on an exported
+recording. The host must supply the net for that version.
 
-Tests: `test/follow.test.ts`
-"a wake reads nothing itself: the read runs after it has returned, one at a time, and wakes during a read give one more read",
-"a read whose log is as long as the one already seen emits nothing, and a longer log emits only its new frames",
-"a replayed marking that differs from the committed one emits failed once, reports it, and emits no frames; the next read that agrees emits a whole recording",
-"after a read that disagrees, a later read that agrees emits a whole recording whose frames are the replay of the log as it then is",
-"a throw of the host's emit or report does not end the following",
-"stop ends the subscription, and a read that runs then emits nothing",
-"a read that rejects after stop emits no failure and reports nothing"
-and "one read of a log of 130,000 entries emits a frame for each, and no failure".
-`../../examples/classics/test/follow.test.ts`
-"a display that connects at any commit of a real run ends with the replay of the committed log and the committed marking"
-runs it on a real Harness.
+Test: `../../examples/classics/test/recording.test.ts` "replay preserves duplicate token values and equal-count replacements".
+
+## 1c Following a running instance
+
+`followInstance` takes the net, the instance name, title, source, and host callbacks. It subscribes and queues the
+first read. The `wake` callback from `subscribe` and the follower's `refresh()` request another read.
+Neither reads synchronously. Reads run one at a time. Multiple requests during a read cause one more pass.
+
+- Supply `read` to return the latest snapshot and optional sequence. Without a pager, the follower can miss
+  intervening revisions. It compares sequences when both reads provide one. Otherwise it compares serialized snapshots.
+  Without a pager, each new frame gets a `livePosition` even if some reads supply `seq`. The position orders frames only within this feed.
+  When the same snapshot gains a sequence, the follower replaces the recording without adding a frame.
+  Tests: `test/follow.test.ts` "a one-frame live window advances without inventing a persisted sequence" and
+  "losing and recovering a sequence never duplicates the same source firing" and
+  "recovering the exact sequence replaces the live tail without appending it".
+- For complete history, also supply `readSince(afterSeq)`. The follower uses it instead of `read`.
+  Start at `undefined`, then return revisions strictly after the last sequence. Each sequence must be a positive
+  safe integer greater than the preceding one. The follower checks each page before publishing it and continues
+  until the pager returns an empty page.
+
+Send `snapshot()` to a new display, then forward `emit` messages. Before the first revision, the snapshot holds
+an empty initial frame. The first nonempty read replaces it with a `recording`. Subsequent `frames` messages
+append at `from`, the number of frames already held. The follower retains at most `maxFrames` frames
+(default 500, minimum 1). When it drops older frames, it sends the entire retained window as a new `recording`.
+This limit counts frames, not bytes or the size of a page returned by the host.
+
+A read or validation error calls `report` and emits `failed`. Until recovery, `snapshot()` also returns `failed`.
+Consecutive failures with the same message produce no further notifications. On recovery the follower sends a replacement `recording`, even if no new revision arrived.
+A rejected page does not advance the cursor. Tests: `test/follow.test.ts` "retries a malformed page from the last displayed sequence" and
+"a frame that cannot be cloned for a subscriber does not advance the page".
+The host can call `refresh()` after a reconnect. The follower has no polling timer.
+`stop()` unsubscribes once and ignores any outstanding read's result or error.
+
+Test: `test/follow.test.ts`
+"emits incremental frames, bounds live window with resync recording, and recovers after read failures".
+Test: `../../examples/classics/test/follow.test.ts`
+"a display that connects at any commit of a real run ends with all committed revisions and the committed marking".
+Test: `../host/test/delivery-and-revisions.test.ts`
+"pages exact SQLite revisions across restart, rejects non-existent/gapped seqs, cold-seeks self-contained completions, and streams live via readSince".

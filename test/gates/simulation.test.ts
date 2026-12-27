@@ -1,7 +1,20 @@
 import fc from "fast-check";
 import { expect, test } from "vitest";
-import { crashProperty, raceProperty } from "../../packages/runtime/test/properties.ts";
-import { handlerFaultProperty } from "../../packages/runtime/test/handler-properties.ts";
+import type { SelectionPolicy } from "../../packages/petri-net/src/index.ts";
+import { definitionOrder } from "../../packages/petri-net/src/index.ts";
+import { createRuntime } from "../../packages/runtime/src/index.ts";
+import type { Disk } from "../../packages/runtime/test/disk.ts";
+import { context, createClock, createDisk, deliverAndSettle } from "../../packages/runtime/test/disk.ts";
+import type { Fault, RuntimeFactory } from "../../packages/runtime/test/properties.ts";
+import { crashProperty, everyCommitHeld, lastState, raceProperty } from "../../packages/runtime/test/properties.ts";
+import type { Service } from "../../packages/runtime/test/handler-properties.ts";
+import {
+	createService,
+	firstEvents,
+	handlerFaultProperty,
+	jobsNet,
+	jobsOptions,
+} from "../../packages/runtime/test/handler-properties.ts";
 import { delayFaultProperty } from "../../packages/runtime/test/delay-properties.ts";
 import { createEarlyDueRuntime } from "../../fixtures/simulation/early-due-runtime.ts";
 import { createLostDueRuntime } from "../../fixtures/simulation/lost-due-runtime.ts";
@@ -20,7 +33,6 @@ import { createTimedResultRuntime } from "../../fixtures/simulation/timed-result
 import { createUncaughtThrowRuntime } from "../../fixtures/simulation/uncaught-throw-runtime.ts";
 import { createRetryEveryThrowRuntime } from "../../fixtures/simulation/retry-every-throw-runtime.ts";
 import { afterEnqueue, brokenRun, otherNet } from "../../packages/runtime/test/broken-instance.ts";
-import { jobsNet } from "../../packages/runtime/test/handler-properties.ts";
 
 /** The property itself said "inconsistent", so a crash in the harness cannot pass for a found defect. */
 const propertyVerdict = "Error: Property failed by returning false";
@@ -33,7 +45,7 @@ test("the crash property finds the runtime that acknowledges batches but never w
 	});
 });
 
-test("the crash property finds the runtime that admits a batch and steps the net in two commits", async () => {
+test("the crash property finds the runtime that admits source events without requesting durable scheduling", async () => {
 	const result = await fc.check(crashProperty(createSplitCommitRuntime));
 	expect({ failed: result.failed, reason: String(result.errorInstance) }).toStrictEqual({
 		failed: true,
@@ -42,10 +54,42 @@ test("the crash property finds the runtime that admits a batch and steps the net
 });
 
 test("the crash property finds the runtime that adds a batch sent again after a crash twice", async () => {
-	const result = await fc.check(crashProperty(createIdBlindRuntime));
+	const result = await fc.check(crashProperty(createIdBlindRuntime), {
+		examples: [[[["j1"]], definitionOrder, { kind: "crashAfterCommit", commit: 1 }]],
+	});
 	expect({ failed: result.failed, reason: String(result.errorInstance) }).toStrictEqual({
 		failed: true,
 		reason: propertyVerdict,
+	});
+});
+
+const afterAcceptance: Fault = { kind: "crashAfterCommit", commit: 1 };
+const ignorePolicy: RuntimeFactory = (options) => createRuntime({ ...options, policy: definitionOrder });
+
+test("the crash property rejects definition order when reverse selection should route the job right", async () => {
+	const reverse: SelectionPolicy = (enabled) => [...enabled].reverse();
+	const scenario: [string[][], SelectionPolicy, Fault] = [[["j1"]], reverse, afterAcceptance];
+	expect(await crashProperty(createRuntime).run(scenario)).toBeNull();
+	expect(await crashProperty(ignorePolicy).run(scenario)).toStrictEqual({
+		error: new Error("jobs reached the wrong destinations (restarts: 1)"),
+	});
+});
+
+test("the crash property rejects two jobs reserved together under a one-at-a-time policy", async () => {
+	const one: SelectionPolicy = (enabled) => enabled.slice(0, 1);
+	const scenario: [string[][], SelectionPolicy, Fault] = [[["j1", "j2"]], one, afterAcceptance];
+	expect(await crashProperty(createRuntime).run(scenario)).toBeNull();
+	expect(await crashProperty(ignorePolicy).run(scenario)).toStrictEqual({
+		error: new Error("reservation differs from the selected step: expected 1, got 2 (restarts: 1)"),
+	});
+});
+
+test("the crash property rejects reversed binding order even when both jobs reach the same destination", async () => {
+	const lastJobFirst: SelectionPolicy = (enabled) => enabled.filter((e) => e.transition === "take-left").reverse();
+	const scenario: [string[][], SelectionPolicy, Fault] = [[["j1", "j2"]], lastJobFirst, afterAcceptance];
+	expect(await crashProperty(createRuntime).run(scenario)).toBeNull();
+	expect(await crashProperty(ignorePolicy).run(scenario)).toStrictEqual({
+		error: new Error("reservation differs from the selected step at start 1 (restarts: 1)"),
 	});
 });
 
@@ -57,30 +101,96 @@ test("the scheduler finds the runtime that commits a change made from a read out
 	});
 });
 
+const afterReservation: Fault = { kind: "crashAfterCommit", commit: 3 };
+
+type JobRun = { readonly disk: Disk; readonly service: Service };
+
+async function singleJob(factory: RuntimeFactory, fault?: Fault): Promise<JobRun> {
+	const clock = createClock();
+	const service = createService(() => disk.history());
+	const runtime = factory(jobsOptions(service, clock));
+	const disk = createDisk([runtime.extension], clock);
+	const faults = fault === undefined ? {} : { [fault.kind]: fault.commit };
+	const opened = await deliverAndSettle(disk, faults, runtime, "first", firstEvents(["j1"]));
+	expect(opened).toHaveLength(fault === undefined ? 1 : 2);
+	expect(everyCommitHeld(jobsNet, disk.checkedHistory())).toBe(true);
+	return { disk, service };
+}
+
+function expectSettled(disk: Disk, service: Service): void {
+	const final = lastState(disk.history());
+	expect(final.activeFirings).toStrictEqual({});
+	expect(final.marking).toStrictEqual({ slots: ["slot", "slot"], finished: ["j1"], receipts: ['receipt "j1" run 1'] });
+	expect([...service.effects()]).toStrictEqual([["work/4", "j1"]]);
+}
+
+test("the worker first calls the service after reservation commits", async () => {
+	const { disk, service } = await singleJob(createRuntime);
+	expect(service.early()).toStrictEqual([]);
+	expect([...service.calls()]).toStrictEqual([["work/4", 1]]);
+	expect(disk.reports()).toStrictEqual([]);
+	expectSettled(disk, service);
+});
+
 test("the fault property finds the runtime that runs a handler before the commit that starts it lands", async () => {
-	const result = await fc.check(handlerFaultProperty(createEarlyStartRuntime));
-	expect({ failed: result.failed, reason: String(result.errorInstance) }).toStrictEqual({
-		failed: true,
-		reason: propertyVerdict,
+	const { disk, service } = await singleJob(createEarlyStartRuntime);
+	expect(service.early()).toStrictEqual(["work/4"]);
+	expect([...service.calls()]).toStrictEqual([["work/4", 2]]);
+	expect(disk.reports()).toStrictEqual([]);
+	expectSettled(disk, service);
+	expect(await handlerFaultProperty(createEarlyStartRuntime).run([["j1"], afterReservation])).toStrictEqual({
+		error: new Error("the service ran before reservation committed: work/4"),
 	});
 });
 
-test("a crash finds the runtime that creates the tasks of new operations in a second commit", async () => {
-	// Only a crash between the enqueue's two commits shows the defect: 2 of the 130 faults, so random runs can miss it.
-	const result = await fc.check(handlerFaultProperty(createLateTaskRuntime), {
-		examples: [[["j1"], { kind: "crashAfterCommit", commit: 1 }]],
-	});
-	expect({ failed: result.failed, reason: String(result.errorInstance) }).toStrictEqual({
-		failed: true,
-		reason: propertyVerdict,
+test("the late coordinator settles without a crash", async () => {
+	const { disk, service } = await singleJob(createLateTaskRuntime);
+	expect(disk.reports()).toStrictEqual([]);
+	expect(disk.history().map(({ lastChange, budget }) => [lastChange?.kind, budget.ceiling])).toStrictEqual([
+		["external", 100],
+		["reserve", 100],
+		["budget", 101],
+		["complete", 101],
+	]);
+	expectSettled(disk, service);
+});
+
+test("the late coordinator settles if the crash precedes reservation or follows coordinator creation", async () => {
+	for (const commit of [2, 4]) {
+		const { disk, service } = await singleJob(createLateTaskRuntime, { kind: "crashAfterCommit", commit });
+		expectSettled(disk, service);
+	}
+});
+
+test("an atomic coordinator survives a crash after reservation", async () => {
+	const { disk, service } = await singleJob(createRuntime, afterReservation);
+	expectSettled(disk, service);
+});
+
+test("a crash finds the runtime that creates the coordinators of reserved firings in a second commit", async () => {
+	const { disk, service } = await singleJob(createLateTaskRuntime, afterReservation);
+	const final = lastState(disk.history());
+	expect(final.lastChange).toMatchObject({ kind: "reserve", started: ["work/4"] });
+	expect(Object.keys(final.activeFirings)).toStrictEqual(["work/4"]);
+	expect(service.calls().size).toBe(0);
+	const tasks = await disk.memory.scanTasks({}, 2, undefined, context);
+	expect(tasks.items).toMatchObject([
+		{ kind: "petrus.scheduler.scheduled-v1:jobs", state: { status: "terminal", outcome: { status: "completed" } } },
+	]);
+	expect(await handlerFaultProperty(createLateTaskRuntime).run([["j1"], afterReservation])).toStrictEqual({
+		error: new Error("reserved firing work/4 never reached the service"),
 	});
 });
 
 test("the fault property finds the runtime that records a result under a request id that is not the operation's", async () => {
-	const result = await fc.check(handlerFaultProperty(createTimedResultRuntime));
-	expect({ failed: result.failed, reason: String(result.errorInstance) }).toStrictEqual({
-		failed: true,
-		reason: propertyVerdict,
+	expect(await handlerFaultProperty(createRuntime).run([["j1"], afterReservation])).toBeNull();
+	const result = await handlerFaultProperty(createTimedResultRuntime).run([["j1"], afterReservation]);
+	expect(result).toMatchObject({
+		error: {
+			name: "AggregateError",
+			message: "unreadable committed net revisions",
+			errors: [{ name: "BrokenNetInstance", message: "firing ID work/4@0 is inconsistent with the firing counter" }],
+		},
 	});
 });
 

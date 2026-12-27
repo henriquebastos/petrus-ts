@@ -1,12 +1,11 @@
-import type { JsonValue } from "@earendil-works/chord/json";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
 import type { CommitPublication } from "@earendil-works/pi-durable";
 import { createRegistry, Harness, MemoryStorage, SessionFailed } from "@earendil-works/pi-durable";
 import type { Marking } from "@petrus/petri-net";
-import { placeId } from "@petrus/petri-net";
-import type { Clock, NetInstance, Runtime } from "@petrus/runtime";
+import type { ActiveFiring, Clock, NetInstance, NetInstanceSnapshot, Runtime } from "@petrus/runtime";
+import { parseNetInstanceRecord } from "@petrus/runtime";
 import { flush } from "./flush.ts";
 
 /** The context of every Durable call in the tests. */
@@ -47,11 +46,15 @@ type Process = {
 	readonly close: () => Promise<void>;
 };
 
-/** Durable storage in memory that outlives a process, and the marking of each commit that landed on it. */
+/** One committed snapshot of a net instance: its marking and its in-flight handler reservations. */
+export type CommittedSnapshot = NetInstanceSnapshot & { readonly inFlight: readonly ActiveFiring[] };
+
+/** Durable storage in memory that outlives a process, and the committed snapshots of each commit that landed on it. */
 export type Disk = {
 	/** A new process. It dies at its storage commit `crashAt` (counted from 0): that commit and every later one fail. */
 	readonly open: (runtime: Runtime, crashAt?: number) => Promise<Process>;
 	readonly history: () => readonly Marking[];
+	readonly snapshots: () => readonly CommittedSnapshot[];
 	readonly last: () => Marking;
 };
 
@@ -63,10 +66,13 @@ export type Disk = {
 export function createDisk(clockMoves?: () => Promise<void>): Disk {
 	const storage = new DiskStorage();
 	const history: Marking[] = [];
+	const snapshots: CommittedSnapshot[] = [];
 	const record = (publication: CommitPublication): void => {
 		for (const change of publication.changes) {
 			if (change.type === "document" && change.kind === "change" && change.record.kind === netInstanceKind) {
-				history.push(markingOf(change.value.marking));
+				const state = committedSnapshot(change.value);
+				history.push(state.marking);
+				snapshots.push(state);
 			}
 		}
 	};
@@ -88,13 +94,14 @@ export function createDisk(clockMoves?: () => Promise<void>): Disk {
 			return { instance, settle, close: () => harness.close(context) };
 		},
 		history: () => history,
+		snapshots: () => snapshots,
 		last: () => history.at(-1) ?? {},
 	};
 }
 
 /**
- * Runs the net to the end: a process enqueues `tokens` and settles, and dies at commit `crashAt` when that is a
- * number. After a crash a new process enqueues the same batch, which adds nothing when it landed, and settles. `run`
+ * Runs the net to the end: a process initializes the marking and settles, and dies at commit `crashAt` when that is a
+ * number. After a crash a new process repeats initialization, which preserves existing state, and settles. `run`
  * wraps each process, so a scheduler can drive it. `during` runs in each process while it settles, as a host's
  * calls; the process settles again after it ends. A crash is `Crashed` from the storage, or `SessionFailed` from a
  * call after it, and only when `crashAt` planted one; any other error fails.
@@ -110,7 +117,7 @@ export async function runToEnd(
 	const once = async (dieAt?: number): Promise<void> => {
 		const process = await disk.open(runtime, dieAt);
 		try {
-			await process.instance.enqueue({ requestId: "first", tokens }, context);
+			await process.instance.initialize(tokens, context);
 			const calls = during(process.instance);
 			// After a crash the calls can end on the closed Harness; in a process that lives, the await still sees them.
 			calls.catch(() => undefined);
@@ -213,20 +220,7 @@ function isPlantedCrash(error: unknown): boolean {
 	return error instanceof Crashed || (error instanceof SessionFailed && error.cause instanceof Crashed);
 }
 
-/**
- * The marking field of a stored net instance. A JSON value is a token, so only the shape needs a check. Another
- * shape throws: an empty marking would let an invariant pass without checking anything.
- */
-function markingOf(stored: JsonValue | undefined): Marking {
-	if (typeof stored !== "object" || stored === null || Array.isArray(stored)) {
-		throw new TypeError("a stored net instance has no marking");
-	}
-	return Object.fromEntries(Object.entries(stored).map(([place, tokens]) => [placeId(place), placeTokens(tokens)]));
-}
-
-function placeTokens(tokens: JsonValue | undefined): JsonValue[] {
-	if (!Array.isArray(tokens)) {
-		throw new TypeError("a stored place holds no list of tokens");
-	}
-	return tokens;
+export function committedSnapshot(raw: unknown): CommittedSnapshot {
+	const snapshot = parseNetInstanceRecord(raw, { ceiling: 0, used: 0, paused: false });
+	return { ...snapshot, inFlight: Object.values(snapshot.activeFirings) };
 }

@@ -10,7 +10,7 @@ import type { HandlerTransition } from "@petrus/runtime";
 import type { ArtifactId } from "./artifacts.ts";
 import { artifactId } from "./artifacts.ts";
 import type { OperationId, PendingOp } from "./pending-ops.ts";
-import { PendingOpsDoc } from "./pending-ops.ts";
+import { checkPendingEntries, checkPendingWorker, PendingOpsDoc } from "./pending-ops.ts";
 import { cloneJsonIterative, jsonValueSchema, lookupHostValidator } from "./variants.ts";
 
 /** External agent outcome delivered to settle an `agent` transition. */
@@ -135,10 +135,15 @@ export function parseHumanDecidedPayload(value: unknown): HumanDecidedPayload {
 	return parsed.value;
 }
 
-/**
- * Atomically resolves `operationId -> taskId` from `PendingOpsDoc`, reconciles terminal/faulted tasks,
- * validates `result`, delivers `AgentSettled`, and records `delivered: true` in one Session commit.
- */
+function snapshotSignalInput(raw: unknown): unknown {
+	if (raw === undefined) {
+		return undefined;
+	}
+	const cloned = cloneJsonIterative(raw);
+	return cloned.ok ? cloned.value : null;
+}
+
+/** Validate a pending agent result and signal its worker in the same commit. */
 export function deliverAgentResult(
 	harness: DriverSignalHost,
 	conversationId: ConversationId,
@@ -147,12 +152,13 @@ export function deliverAgentResult(
 	context: Context,
 	options?: DeliverOptions,
 ): Promise<SignalDelivery> {
+	const detached = snapshotSignalInput(result);
 	return deliverSignalAtomic(
 		harness,
 		conversationId,
 		operationId,
 		AgentSettled,
-		(op, taskKind) => buildAgentPayload(harness, op, taskKind, result, options?.transition),
+		(op, taskKind) => buildAgentPayload(harness, op, taskKind, detached, options?.transition),
 		context,
 	);
 }
@@ -169,12 +175,13 @@ export function deliverHumanDecision(
 	context: Context,
 	options?: DeliverOptions,
 ): Promise<SignalDelivery> {
+	const detached = snapshotSignalInput(decision);
 	return deliverSignalAtomic(
 		harness,
 		conversationId,
 		operationId,
 		HumanDecided,
-		(op, taskKind) => buildHumanPayload(harness, op, taskKind, decision, options?.transition),
+		(op, taskKind) => buildHumanPayload(harness, op, taskKind, detached, options?.transition),
 		context,
 	);
 }
@@ -201,6 +208,21 @@ async function deliverSignalAtomic<TPayload>(
 	return delivery;
 }
 
+/** Signal a Pi submission result on the same transaction line as its bridge task. */
+export function signalAgentInTx(
+	tx: Tx,
+	harness: Harness,
+	conversationId: ConversationId,
+	operationId: string,
+	payload: AgentSettledPayload,
+): Promise<SignalDelivery> {
+	const detached = parseAgentSettledPayload(payload);
+	return deliverInTx(tx, conversationId, operationId, AgentSettled, (op, kind) => {
+		if (op.delivered === true) return undefined;
+		return buildAgentPayload(harness, op, kind, detached, undefined);
+	});
+}
+
 async function deliverInTx<TPayload>(
 	tx: Tx,
 	conversationId: ConversationId,
@@ -209,6 +231,7 @@ async function deliverInTx<TPayload>(
 	buildPayload: (op: Readonly<PendingOp>, taskKind: string) => TPayload | undefined,
 ): Promise<SignalDelivery> {
 	const draft = await tx.doc(PendingOpsDoc, conversationId);
+	checkPendingEntries(draft, conversationId);
 	const op = Object.hasOwn(draft.ops, operationId) ? draft.ops[operationId] : undefined;
 	if (op === undefined) {
 		return { accepted: false, status: Object.hasOwn(draft.settled, operationId) ? "closed" : "not_found" };
@@ -227,6 +250,7 @@ async function activeTaskKindOrReconcile(
 	op: PendingOp,
 ): Promise<string | undefined> {
 	const task = await tx.task(op.taskId);
+	if (task !== undefined) checkPendingWorker(op, task);
 	if (task === undefined || isEndedStatus(task.state.status)) {
 		Reflect.deleteProperty(draft.ops, operationId);
 		draft.settled[operationId] = settledTimeOf(task, op.createdAt);

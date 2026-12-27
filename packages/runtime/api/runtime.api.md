@@ -4,17 +4,22 @@
 
 ```ts
 
+import type { ArcMovement } from '@petrus/petri-net';
 import type { Binding } from '@petrus/petri-net';
 import type { BindingElement } from '@petrus/petri-net';
-import type { ColourSet } from '@petrus/petri-net';
 import type { Context } from '@earendil-works/chord/context';
+import type { ConversationDocToken } from '@earendil-works/pi-durable';
 import type { ConversationId } from '@earendil-works/pi-durable';
 import type { Extension } from '@earendil-works/pi-durable';
+import type { HandlerResult } from '@petrus/petri-net';
+import type { HandlerResultArc } from '@petrus/petri-net';
+import type { HandlerTransition } from '@petrus/petri-net';
+import type { HandlerVariant } from '@petrus/petri-net';
 import type { Harness } from '@earendil-works/pi-durable';
+import type { JsonValue } from '@earendil-works/chord/json';
 import type { Marking } from '@petrus/petri-net';
 import type { Net } from '@petrus/petri-net';
-import type { Place } from '@petrus/petri-net';
-import type { PlaceId } from '@petrus/petri-net';
+import type { RewindableConversationDocToken } from '@earendil-works/pi-durable';
 import type { SelectionPolicy } from '@petrus/petri-net';
 import type { Task } from '@earendil-works/pi-durable';
 import type { TaskId } from '@earendil-works/pi-durable';
@@ -24,13 +29,26 @@ import type { TransitionId } from '@petrus/petri-net';
 import type { Tx } from '@earendil-works/pi-durable';
 
 // @public
-export type Batch = {
-    readonly requestId: string;
-    readonly tokens: Marking;
+export type ActiveFiring = {
+    readonly id: string;
+    readonly transition: TransitionId;
+    readonly binding: Binding;
+    readonly startedAt: number;
+    readonly inputs: readonly ArcMovement[];
+    readonly tests: readonly TestEvidence[];
+    readonly coordinatorTaskId: number;
 };
 
 // @public
-export function busyPlaceId(transition: TransitionId): PlaceId;
+export class BrokenNetInstance extends Error {
+    readonly name = "BrokenNetInstance";
+}
+
+// @public
+export type ChangeKind = "init" | "external" | "reserve" | "complete" | "budget";
+
+// @public
+export const CHECKPOINT_INTERVAL = 32;
 
 // @public
 export type Clock = {
@@ -38,17 +56,40 @@ export type Clock = {
 };
 
 // @public
-export type Committed = {
-    readonly ingress: Ingress;
-    readonly fired: readonly Occurrence[];
+export type CompletedFiring = {
+    readonly id: string;
+    readonly transition: TransitionId;
+    readonly binding: Binding;
+    readonly startedAt: number;
+    readonly completedAt: number;
+    readonly inputs: readonly ArcMovement[];
+    readonly tests: readonly TestEvidence[];
+    readonly variant: string;
+    readonly value: Token;
+    readonly outputs: readonly ArcMovement[];
 };
 
 // @public
 export function createRuntime(options: RuntimeOptions): Runtime;
 
 // @public
+export type Delivered = {
+    readonly at: number;
+    readonly firings: readonly CompletedFiring[];
+};
+
+// @public
+export type EnabledSnapshot = {
+    readonly kind: "ok";
+    readonly elements: readonly BindingElement[];
+} | {
+    readonly kind: "error";
+    readonly message: string;
+};
+
+// @public
 export type Execution = {
-    readonly transition: HandlerTransition;
+    readonly transition: Transition;
     readonly extension: Extension;
     readonly launch: (tx: Tx, input: ExecutionInput, owner: TaskId) => Promise<TaskId<HandlerResult>>;
 };
@@ -56,7 +97,10 @@ export type Execution = {
 // @public
 export function execution<S extends {
     readonly phase: string;
-}, H extends object>(transition: HandlerTransition, task: Task<ExecutionInput, S, HandlerResult, H>): Execution;
+}, H extends object>(transition: Transition, task: Task<ExecutionInput, S, HandlerResult, H>): Execution;
+
+// @public
+export const EXECUTION_MODEL = "scheduled-v1";
 
 // @public
 export type ExecutionInput = {
@@ -66,67 +110,94 @@ export type ExecutionInput = {
     readonly startedAt: number;
 };
 
-// @public
-export type HandlerResult = {
-    readonly variant: string;
-    readonly value: Token;
-};
+export { HandlerResult }
+
+export { HandlerTransition }
 
 // @public
-export type HandlerTransition<V extends string = string> = Omit<Transition<V>, "outputs"> & {
-    readonly variants: Readonly<Record<string, Variant<V>>>;
-};
-
-// @public
-export type Ingress = Batch & {
-    readonly kind: "ingress";
+export type Initialized = {
+    readonly kind: "initialized";
     readonly at: number;
+    readonly marking: Marking;
+} | {
+    readonly kind: "already-initialized";
+    readonly marking: Marking;
 };
 
 // @public
-export type LogEntry = Occurrence | Ingress;
+export type InstanceInspection = {
+    readonly state: NetInstanceSnapshot;
+    readonly scheduling: SchedulingStatus;
+};
+
+// @public
+export type LastChange = {
+    readonly kind: ChangeKind;
+    readonly at: number;
+    readonly started: readonly string[];
+    readonly completed: readonly CompletedFiring[];
+};
 
 // @public
 export type NetInstance = {
-    readonly enqueue: (batch: Batch, context: Context) => Promise<Committed>;
-    readonly state: (context: Context) => Promise<NetInstanceState>;
-    readonly inFlight: (context: Context) => Promise<readonly Operation[]>;
+    readonly conversationId: ConversationId;
+    readonly initialize: (initialMarking: Marking, context: Context) => Promise<Initialized>;
+    readonly initializeInTx: (tx: Tx, initialMarking: Marking, at?: number) => Promise<Initialized>;
+    readonly deliver: (events: readonly SourceEvent[], context: Context) => Promise<Delivered>;
+    readonly deliverInTx: (tx: Tx, events: readonly SourceEvent[], at?: number) => Promise<Delivered>;
+    readonly state: (context: Context) => Promise<NetInstanceSnapshot>;
+    readonly inFlight: (context: Context) => Promise<readonly ActiveFiring[]>;
     readonly budget: (context: Context) => Promise<StartBudget>;
-    readonly raiseStartLimit: (ceiling: number, context: Context) => Promise<Committed>;
-    readonly abort: (operationId: string, context: Context) => Promise<"marked" | "terminal">;
-    readonly resolve: (operationId: string, result: HandlerResult, context: Context) => Promise<Committed>;
+    readonly raiseStartLimit: (ceiling: number, context: Context) => Promise<StartBudget>;
+    readonly inspect: (context: Context) => Promise<InstanceInspection>;
+    readonly scheduling: (context: Context) => Promise<SchedulingStatus>;
+    readonly retryScheduling: (expectedTaskId: TaskId, context: Context) => Promise<TaskId>;
+    readonly abort: (firingId: string, context: Context) => Promise<"marked" | "terminal">;
+    readonly resolve: (firingId: string, result: HandlerResult, context: Context) => Promise<CompletedFiring>;
 };
 
 // @public
-export type NetInstanceHost = Pick<Harness, "commit" | "snapshot" | "abortTask">;
+export type NetInstanceHost = Pick<Harness, "commit" | "snapshot" | "abortTask" | "getTask" | "inspect" | "observeCommits">;
 
 // @public
-export type NetInstanceState = {
+export type NetInstanceRecord = {
+    net: string;
+    graphVersion: string;
+    model: string;
+    initialized: boolean;
+    stamp: string;
+    nextFiringId: number;
+    sourceFirings: number;
+    budget: StartBudget | null;
+    marking: StoredMarking;
+    enabled: StoredEnabled;
+    activeFirings: Record<string, StoredActiveFiring>;
+    lastChange: StoredChange | null;
+};
+
+// @public
+export const netInstanceRecord: RewindableConversationDocToken<NetInstanceRecord>;
+
+// @public
+export type NetInstanceSnapshot = {
+    readonly net: string;
+    readonly graphVersion: string;
+    readonly initialized: boolean;
     readonly marking: Marking;
-    readonly log: readonly LogEntry[];
+    readonly enabled: EnabledSnapshot;
+    readonly activeFirings: Readonly<Record<string, ActiveFiring>>;
+    readonly budget: StartBudget;
+    readonly lastChange: LastChange | null;
 };
 
 // @public
-export type Occurrence = BindingElement & {
-    readonly kind: "occurrence";
-    readonly at: number;
-};
+export function parseNetInstanceRecord(raw: unknown, fallbackBudget: StartBudget): NetInstanceSnapshot;
 
 // @public
-export type Operation = {
-    readonly id: string;
-    readonly transition: TransitionId;
-    readonly binding: Binding;
-};
+export function readStableInstance<T>(host: Pick<Harness, "observeCommits">, conversationId: ConversationId, read: () => Promise<T>): Promise<T>;
 
 // @public
-export type ResultArc<V extends string = string> = {
-    readonly place: Place;
-    readonly expression: (binding: Binding<V>, value: Token) => readonly Token[];
-};
-
-// @public
-export function resultPlaceId(transition: TransitionId): PlaceId;
+export type ResultArc<V extends string = string> = HandlerResultArc<V>;
 
 // @public
 export type Runtime = {
@@ -137,17 +208,47 @@ export type Runtime = {
 
 // @public
 export type RuntimeOptions = {
+    readonly requireInitialization?: boolean;
     readonly name: string;
+    readonly graphVersion?: string | undefined;
     readonly nonce: string;
     readonly net: Net;
     readonly policy: SelectionPolicy;
     readonly clock: Clock;
-    readonly executions?: readonly Execution[];
+    readonly executions?: readonly Execution[] | undefined;
     readonly startLimit: number;
 };
 
 // @public
+export const schedulerDoc: ConversationDocToken<SchedulerRecord>;
+
+// @public
+export type SchedulingStatus = {
+    readonly status: "idle";
+} | {
+    readonly status: "paused";
+} | {
+    readonly status: "scheduled";
+    readonly taskId: TaskId;
+} | {
+    readonly status: "blocked";
+    readonly taskId: TaskId;
+    readonly blocked: string;
+} | {
+    readonly status: "faulted";
+    readonly taskId: TaskId;
+    readonly reason: string;
+};
+
+// @public
 export type Signal = NonNullable<Context["abortSignal"]>;
+
+// @public
+export type SourceEvent = {
+    readonly transition: TransitionId;
+    readonly binding?: Binding | undefined;
+    readonly result?: HandlerResult | undefined;
+};
 
 // @public
 export type StartBudget = {
@@ -157,13 +258,15 @@ export type StartBudget = {
 };
 
 // @public
-export type Variant<V extends string = string> = {
-    readonly value: ColourSet;
-    readonly outputs: readonly ResultArc<V>[];
+export type TestEvidence = {
+    readonly arcId: string;
+    readonly kind: "read" | "inhibitor";
+    readonly place: string;
+    readonly tokens: readonly Token[];
 };
 
 // @public
-export function withHandlers(net: Net, transitions: readonly HandlerTransition[]): Net;
+export type Variant<V extends string = string> = HandlerVariant<V>;
 
 // (No @packageDocumentation comment for this package)
 

@@ -1,10 +1,9 @@
 import fc from "fast-check";
 import { expect, onTestFinished, test } from "vitest";
 import { readRecording } from "@petrus/net-view-model";
-import { placeId } from "@petrus/petri-net";
-import { replay } from "@petrus/runtime-replay";
+import { frameFromSnapshot } from "@petrus/runtime-replay";
 import { arr, compile, num, obj, str } from "@earendil-works/pi-schema";
-import { current, memories, reports as reportsPlace, Findings, Work } from "../src/net.ts";
+import { arrive, current, memories, reports as reportsPlace, Findings, Work } from "../src/net.ts";
 import type { ReviewWork } from "../src/net.ts";
 import { parse } from "../src/parse.ts";
 import { recordReview } from "../src/record.ts";
@@ -45,15 +44,21 @@ test.each([
 	expect(reports.at(-1)).toMatchObject({ findings: [] });
 	expect(recording.committedMarking.Memory).toStrictEqual([{ reviewedSeq: 3, findings: [] }]);
 	const selections = recording.frames
-		.filter(({ label }) => label === "Select")
+		.filter(({ kind, label }) => kind === "reserve" && label === "Select")
 		.map(({ binding }) => parse(workOf, binding));
 	expect(selections.map(({ c }) => c.seq)).toStrictEqual(expected);
 	expect(selections[1]).toMatchObject({ m: { findings: reports[0]?.findings } });
-	const arrival = recording.frames.findIndex(({ label }) => label === "commit:3");
-	const selectedB = recording.frames.findIndex(
-		({ label, binding }) => label === "Select" && parse(workOf, binding).c.seq === 2,
+	const head = compile(obj({ seq: num() }, { open: true }));
+	const arrival = recording.frames.findIndex(
+		({ kind, completed }) => kind === "external" && parse(head, completed?.[0]?.value).seq === 3,
 	);
-	const finishedA = recording.frames.findIndex(({ label }) => label === "Review:reviewed");
+	expect(arrival).toBeGreaterThan(0);
+	const selectedB = recording.frames.findIndex(
+		({ kind, label, binding }) => kind === "reserve" && label === "Select" && parse(workOf, binding).c.seq === 2,
+	);
+	const finishedA = recording.frames.findIndex(
+		(frame) => frame.kind === "complete" && frame.label === "Review" && frame.variant === "reviewed",
+	);
 	if (scenario === "selection-first") expect(selectedB).toBeLessThan(arrival);
 	else expect(arrival).toBeLessThan(finishedA);
 });
@@ -103,7 +108,7 @@ test("holds review memory while adoption continues and carries findings across s
 					{ reviewedSeq: selected + later, findings: [finding(selected + later)] },
 				]);
 				expect(await demo.instance.inFlight(context)).toStrictEqual([]);
-				expect(replay(demo.runtime.net, state.log).at(-1)).toMatchObject({ marking: state.marking });
+				expect(frameFromSnapshot(state)).toMatchObject({ marking: state.marking });
 			} finally {
 				await demo.close();
 			}
@@ -144,8 +149,8 @@ test("a finding with a field more from the reviewer reaches the tokens with only
 test("adopts all queued revisions before selecting, regardless of token order", async () => {
 	const demo = await openDemo(() => []);
 	onTestFinished(demo.close);
-	await demo.instance.enqueue(
-		{ requestId: "batch", tokens: { [placeId("Commits")]: [revision(3), revision(1), revision(2)] } },
+	await demo.instance.deliver(
+		[3, 1, 2].map((seq) => ({ transition: arrive.id, result: { variant: "ok", value: revision(seq) } })),
 		context,
 	);
 	await demo.runReady();
@@ -170,9 +175,9 @@ test("a review fault retains memory without stopping adoption or inventing a rep
 	expect(state.marking[current.id]).toStrictEqual([revision(2)]);
 	expect(state.marking[memories.id]).toBeUndefined();
 	expect(state.marking[reportsPlace.id]).toBeUndefined();
-	expect(state.marking[placeId("Review:busy")]).toStrictEqual([
-		{ w: { c: revision(1), m: { reviewedSeq: 0, findings: [] } } },
+	const inFlight = await demo.instance.inFlight(context);
+	expect(inFlight.map(({ transition, binding }) => ({ transition, binding }))).toStrictEqual([
+		{ transition: "Review", binding: { w: { c: revision(1), m: { reviewedSeq: 0, findings: [] } } } },
 	]);
-	expect((await demo.instance.inFlight(context)).map(({ transition }) => transition)).toStrictEqual(["Review"]);
-	expect(replay(demo.runtime.net, state.log).at(-1)?.marking).toStrictEqual(state.marking);
+	expect(frameFromSnapshot(state).marking).toStrictEqual(state.marking);
 });

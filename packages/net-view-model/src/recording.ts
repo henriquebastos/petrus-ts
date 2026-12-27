@@ -1,62 +1,128 @@
-import { arr, compile, int, lit, map, nul, num, obj, opt, str, union, unknown } from "@earendil-works/pi-schema";
+import { arr, bool, compile, int, lit, map, nul, num, obj, opt, str, union, unknown } from "@earendil-works/pi-schema";
 import type { LiveMessage } from "./live.ts";
 import type { Recording } from "./model.ts";
 
 const node = obj({
 	id: str(),
-	kind: union([lit("place"), lit("transition")]),
+	kind: union([lit("place"), lit("transition"), lit("handler")]),
 	name: str(),
 	detail: str(),
+	source: opt(bool()),
 	variants: opt(arr(str())),
 });
+
 const arc = obj({
 	id: str(),
 	source: str(),
 	target: str(),
 	label: str(),
+	kind: opt(union([lit("read"), lit("inhibitor")])),
 	variants: opt(arr(str())),
+	arcIds: opt(arr(str())),
 });
+
 const marking = map(arr(unknown()));
 const binding = map(unknown());
-/** The binding of a frame that no occurrence made: an object without a key. */
+
+const arcMovement = obj({
+	arcId: str(),
+	place: str(),
+	tokens: arr(unknown()),
+});
+
+const testEvidence = obj({
+	arcId: str(),
+	kind: union([lit("read"), lit("inhibitor")]),
+	place: str(),
+	tokens: arr(unknown()),
+});
+
+const inFlight = arr(
+	obj({
+		opId: str(),
+		transition: str(),
+		binding,
+		startedAt: opt(num()),
+		inputs: opt(arr(arcMovement)),
+		tests: opt(arr(testEvidence)),
+	}),
+);
+
+const completedFiring = obj({
+	id: str(),
+	transition: str(),
+	binding,
+	startedAt: num(),
+	completedAt: num(),
+	inputs: arr(arcMovement),
+	tests: arr(testEvidence),
+	variant: str(),
+	value: unknown(),
+	outputs: arr(arcMovement),
+});
+
 const noBinding = obj({});
-/** What a frame of every kind holds. */
+
 const frameState = {
 	label: str(),
 	marking,
-	busy: opt(marking),
 	enabled: arr(obj({ transition: str(), binding })),
+	enabledError: opt(str()),
+	inFlight,
+	started: opt(arr(str())),
+	completed: opt(arr(completedFiring)),
+	seq: opt(int()),
+	livePosition: opt(int({ minimum: 1 })),
+	graphVersion: opt(str()),
 };
-const occurrencePhase = union([lit("start"), lit("complete")]);
-/** By kind, as `ViewFrame` says: only an entry of the log has a time, and only an occurrence has a binding. */
+
 const frame = union([
-	obj({ kind: lit("initial"), at: nul(), binding: noBinding, ...frameState }),
-	obj({ kind: lit("ingress"), at: num(), binding: noBinding, ...frameState }),
-	obj({
-		kind: lit("occurrence"),
-		at: num(),
-		binding,
-		phase: opt(occurrencePhase),
-		variant: opt(str()),
-		result: opt(unknown()),
-		...frameState,
-	}),
+	obj({ kind: lit("initial"), at: union([num(), nul()]), binding: noBinding, ...frameState }),
+	obj({ kind: lit("external"), at: num(), binding, ...frameState }),
+	obj({ kind: lit("reserve"), opId: str(), at: num(), binding, ...frameState }),
+	obj({ kind: lit("complete"), opId: str(), variant: str(), value: unknown(), at: num(), binding, ...frameState }),
+	obj({ kind: lit("budget"), at: num(), binding: noBinding, ...frameState }),
 ]);
 
-const recording = obj({
-	format: lit("petrus-recording-1"),
+const recordingSchema = obj({
+	format: lit("petrus-recording-2"),
 	title: str(),
 	source: str(),
+	graphVersion: opt(str()),
 	nodes: arr(node),
 	arcs: arr(arc),
 	frames: arr(frame, { minItems: 1 }),
 	committedMarking: marking,
+	committedInFlight: inFlight,
 });
-const isRecording = compile(recording).check;
+const isRecording = compile(recordingSchema).check;
 
-const nodeOptionalKeys = ["variants"] as const;
-const arcOptionalKeys = ["variants"] as const;
-const frameOptionalKeys = ["busy", "phase", "variant", "result"] as const;
+const viewNote = obj({
+	position: int({ minimum: 0 }),
+	revisionSeq: opt(int({ minimum: 1 })),
+	at: num(),
+	source: str(),
+	text: str(),
+});
+
+const liveMessageSchema = union([
+	obj({ type: lit("recording"), instance: str(), recording: recordingSchema }),
+	obj({
+		type: lit("frames"),
+		from: int({ minimum: 0 }),
+		frames: arr(frame),
+		committedMarking: marking,
+		committedInFlight: inFlight,
+	}),
+	obj({ type: lit("note"), seq: int({ minimum: 0 }), note: viewNote }),
+	obj({ type: lit("starting") }),
+	obj({ type: lit("failed"), message: str() }),
+]);
+const isLiveMessage = compile(liveMessageSchema).check;
+
+const nodeOptionalKeys = ["source", "variants"] as const;
+const arcOptionalKeys = ["kind", "variants", "arcIds"] as const;
+const frameOptionalKeys = ["enabledError", "started", "completed", "seq", "graphVersion"] as const;
 
 function hasUndefinedKey(record: Readonly<Record<string, unknown>>, keys: readonly string[]): boolean {
 	return keys.some((key) => key in record && record[key] === undefined);
@@ -68,6 +134,7 @@ function hasUndefinedInFrames(frames: readonly Readonly<Record<string, unknown>>
 
 function hasUndefinedInRecording(value: Recording): boolean {
 	return (
+		hasUndefinedKey(value, ["graphVersion"]) ||
 		value.nodes.some((entry) => hasUndefinedKey(entry, nodeOptionalKeys)) ||
 		value.arcs.some((entry) => hasUndefinedKey(entry, arcOptionalKeys)) ||
 		hasUndefinedInFrames(value.frames)
@@ -75,12 +142,13 @@ function hasUndefinedInRecording(value: Recording): boolean {
 }
 
 function hasUndefinedInMessage(value: LiveMessage): boolean {
-	if (value.type === "recording") return hasUndefinedInRecording(value.recording);
-	if (value.type === "frames") return hasUndefinedInFrames(value.frames);
-	return false;
+	if (value.type === "recording") {
+		return hasUndefinedInRecording(value.recording);
+	}
+	return value.type === "frames" && hasUndefinedInFrames(value.frames);
 }
 
-/** Validates untrusted display data before a host passes it to a viewer. */
+/** Validates a parsed JSON value as a `Recording`, throwing a `TypeError` on schema violation. */
 export function readRecording(value: unknown): Recording {
 	if (!isRecording(value) || hasUndefinedInRecording(value)) {
 		throw new TypeError("The recording has an invalid format");
@@ -88,19 +156,7 @@ export function readRecording(value: unknown): Recording {
 	return value;
 }
 
-/** A number of frames or of notes: the `position` of a note, the `from` of new frames, the `seq` of a note. */
-const count = int({ minimum: 0 });
-const note = obj({ position: count, at: num(), source: str(), text: str() });
-const liveMessage = union([
-	obj({ type: lit("recording"), instance: str(), recording }),
-	obj({ type: lit("frames"), from: count, frames: arr(frame), committedMarking: marking }),
-	obj({ type: lit("note"), seq: count, note }),
-	obj({ type: lit("starting") }),
-	obj({ type: lit("failed"), message: str() }),
-]);
-const isLiveMessage = compile(liveMessage).check;
-
-/** Validates an untrusted live message before a display applies it. Its schemas are the recording's, so it is here. */
+/** Validates a parsed JSON value as a `LiveMessage`, throwing a `TypeError` on schema violation. */
 export function readLiveMessage(value: unknown): LiveMessage {
 	if (!isLiveMessage(value) || hasUndefinedInMessage(value)) {
 		throw new TypeError("The live message has an invalid format");

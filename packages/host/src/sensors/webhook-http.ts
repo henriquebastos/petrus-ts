@@ -2,7 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { Schema } from "@earendil-works/pi-schema";
 import { compile, obj, opt, str } from "@earendil-works/pi-schema";
-import { placeId } from "@petrus/petri-net";
+import { transitionId } from "@petrus/petri-net";
 import type {
 	IngressEmit,
 	IngressEnv,
@@ -17,7 +17,8 @@ import { jsonValueSchema, parseValidatedJson } from "../rpc-schemas.ts";
 /** Configuration for the built-in `webhook.http` edge ingress sensor. */
 export type WebhookHttpSensorConfig = {
 	readonly path: string;
-	readonly place: string;
+	readonly source: string;
+	readonly variant?: string;
 	readonly secret?: string;
 	readonly signatureHeader?: string;
 	readonly signaturePrefix?: string;
@@ -28,7 +29,8 @@ export type WebhookHttpSensorConfig = {
 /** Closed `pi-schema` for `webhook.http` sensor configuration. */
 export const webhookHttpConfigSchema: Schema<WebhookHttpSensorConfig> = obj({
 	path: str({ minLength: 1 }),
-	place: str({ minLength: 1 }),
+	source: str({ minLength: 1 }),
+	variant: opt(str({ minLength: 1 })),
 	secret: opt(str({ minLength: 1 })),
 	signatureHeader: opt(str({ minLength: 1 })),
 	signaturePrefix: opt(str()),
@@ -80,8 +82,16 @@ async function handleWebhook(
 		return { status: 400, body: { ok: false, error: payload.error } };
 	}
 	const requestId = extractWebhookRequestId(config, request, payload.value);
-	await emit({ requestId, tokens: { [placeId(config.place)]: [payload.value] } });
+	const variant = webhookVariant(config.variant, payload.value);
+	await emit({
+		requestId,
+		events: [{ transition: transitionId(config.source), result: { variant, value: payload.value } }],
+	});
 	return { status: 200, body: { ok: true, requestId } };
+}
+
+function webhookVariant(configured: string | undefined, value: JsonValue): string {
+	return configured ?? (value === null ? "done" : "ok");
 }
 
 function verifyWebhookSignature(config: WebhookHttpSensorConfig, request: WebhookRequest): boolean {

@@ -1,9 +1,14 @@
+import type { NetGraph } from "@petrus/net-view-model";
 import type { DecisionChoice, PendingOperation } from "@petrus/net-viewer-react";
 import type { WireBudget, WireFaultedOp, WireInstance, WireInstanceSnapshot, WirePendingOp } from "./wire.ts";
 
 /** The choices of a human operation: its labelled options, or else one per allowed variant, named by the variant. */
 export function choicesOf(operation: Pick<WirePendingOp, "options" | "allowedVariants">): readonly DecisionChoice[] {
 	return operation.options ?? operation.allowedVariants.map((variant) => ({ variant, label: variant }));
+}
+
+export function requiresValue(operation: WirePendingOp, variant: string): boolean {
+	return operation.nullAcceptedVariants !== undefined && !operation.nullAcceptedVariants.includes(variant);
 }
 
 /** The ceiling the panel offers for a paused budget: twice the old one, and always above what is used. */
@@ -54,6 +59,7 @@ function faultedOperationOf(operation: WireFaultedOp): PendingOperation {
 export function pendingOperationsOf(
 	snapshot: WireInstanceSnapshot,
 	faulted: readonly WireFaultedOp[],
+	nodes: NetGraph["nodes"],
 ): readonly PendingOperation[] {
 	const ofInstance = faulted.filter((operation) => operation.instanceId === snapshot.instanceId);
 	const known = new Set([
@@ -70,5 +76,14 @@ export function pendingOperationsOf(
 				status: "running",
 			}),
 		);
-	return [...snapshot.pendingOps.map(pendingOperationOf), ...ofInstance.map(faultedOperationOf), ...running];
+	const operations = [
+		...snapshot.pendingOps.map(pendingOperationOf),
+		...ofInstance.map(faultedOperationOf),
+		...running,
+	];
+	const transitions = new Map(nodes.filter(({ kind }) => kind !== "place").map(({ name, id }) => [name, id]));
+	return operations.flatMap((operation) => {
+		const node = transitions.get(operation.node);
+		return node === undefined ? [] : [{ ...operation, node }];
+	});
 }

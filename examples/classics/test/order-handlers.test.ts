@@ -31,7 +31,8 @@ import type { LoweredNet } from "@petrus/net-text";
 import { definitionOrder, placeId, tokensAt, transitionId } from "@petrus/petri-net";
 import type { Clock, NetInstance, Runtime } from "@petrus/runtime";
 import { createRuntime } from "@petrus/runtime";
-import { replay } from "@petrus/runtime-replay";
+import { committedSnapshot } from "./disk.ts";
+import { frameFromSnapshot } from "@petrus/runtime-replay";
 import { describe, expect, test } from "vitest";
 import {
 	bindOrderHandlers,
@@ -51,13 +52,16 @@ const conservationPlaces: readonly string[] = [
 	"approved",
 	"shipped",
 	"rejected",
-	"auto_approve:busy",
-	"send_to_review:busy",
-	"triage:busy",
-	"human_review:busy",
-	"cool_down:busy",
-	"ship:busy",
 ];
+
+const conservationHandlers: ReadonlySet<string> = new Set([
+	"auto_approve",
+	"send_to_review",
+	"triage",
+	"human_review",
+	"cool_down",
+	"ship",
+]);
 
 class PlantedCrash extends Error {
 	override readonly name = "PlantedCrash";
@@ -68,6 +72,7 @@ function isPlantedCrash(error: unknown): boolean {
 }
 
 class CrashableMemoryStorage extends MemoryStorage {
+	readonly frames: ReturnType<typeof frameFromSnapshot>[] = [];
 	commitsLeft = Number.POSITIVE_INFINITY;
 
 	override async commit(...call: Parameters<MemoryStorage["commit"]>): ReturnType<MemoryStorage["commit"]> {
@@ -123,6 +128,7 @@ function createManualClock(startMs = 0): ManualClock {
 }
 
 type OpenedSession = {
+	readonly storage: CrashableMemoryStorage;
 	readonly harness: DurableHarness;
 	readonly rootId: Awaited<ReturnType<DurableHarness["root"]>>["id"];
 	readonly instance: NetInstance;
@@ -149,6 +155,15 @@ async function openSession(
 		{ models: createModels(), registry, now: clock.now, setTimer: clock.setTimer, onWake: () => undefined },
 		ctx,
 	);
+	harness.observeCommits({
+		advance: ({ changes, seq }) => {
+			for (const change of changes) {
+				if (change.type === "document" && change.kind === "change" && change.record.kind === "petrus.net-instance")
+					storage.frames.push(frameFromSnapshot(committedSnapshot(change.value), seq));
+			}
+		},
+		end: () => undefined,
+	});
 	const failed = harness.closed.then((end) => {
 		throw end.kind === "failed" && isPlantedCrash(end.error)
 			? new PlantedCrash("session failed")
@@ -182,7 +197,7 @@ async function openSession(
 		throw new Error("workflow did not reach quiescence");
 	};
 
-	return { harness, rootId: root.id, instance, drainReady, advanceAndDrain, close: () => harness.close(ctx) };
+	return { storage, harness, rootId: root.id, instance, drainReady, advanceAndDrain, close: () => harness.close(ctx) };
 }
 
 function assertNoOtherTokens(
@@ -201,11 +216,10 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 }
 
 function unwrapOrderRecord(place: string, token: unknown): Readonly<Record<string, unknown>> {
-	const candidate = isRecord(token) && place.endsWith(":busy") ? token.o : token;
-	if (!isRecord(candidate)) {
+	if (!isRecord(token)) {
 		throw new Error(`unexpected token on ${place}`);
 	}
-	return candidate;
+	return token;
 }
 
 function expectedOrderField(place: string, id: number): readonly [string, number] {
@@ -223,21 +237,34 @@ function assertOrderTokenIdentity(place: string, token: unknown): number {
 	return record.id;
 }
 
-function orderIdsInMarking(marking: Readonly<Record<string, readonly unknown[]>>): number[] {
+function orderIdsInPlaces(marking: Readonly<Record<string, readonly unknown[]>>): number[] {
 	const ids: number[] = [];
 	for (const place of conservationPlaces) {
 		for (const token of marking[place] ?? []) {
 			ids.push(assertOrderTokenIdentity(place, token));
 		}
 	}
+	return ids;
+}
+
+function orderIdsInState(
+	marking: Readonly<Record<string, readonly unknown[]>>,
+	inFlight: readonly { readonly transition: string; readonly binding: Readonly<Record<string, unknown>> }[],
+): number[] {
+	const ids = orderIdsInPlaces(marking);
+	for (const op of inFlight) {
+		if (conservationHandlers.has(op.transition)) {
+			ids.push(assertOrderTokenIdentity(`[${op.transition}]`, op.binding.o));
+		}
+	}
 	return ids.sort((a, b) => a - b);
 }
 
-function assertReplayMatches(runtime: Runtime, state: Awaited<ReturnType<NetInstance["state"]>>): void {
-	const frames = replay(runtime.net, state.log);
+function assertReplayMatches({ storage }: OpenedSession, state: Awaited<ReturnType<NetInstance["state"]>>): void {
+	const { frames } = storage;
 	expect(equal(frames.at(-1)?.marking, state.marking)).toBe(true);
-	for (const frame of frames.slice(1)) {
-		expect(orderIdsInMarking(frame.marking)).toStrictEqual([1, 2]);
+	for (const frame of frames) {
+		expect(orderIdsInState(frame.marking, frame.inFlight)).toStrictEqual([1, 2]);
 	}
 }
 
@@ -260,7 +287,7 @@ async function runReopenPhaseOne(
 ): Promise<OperationId> {
 	const session = await openSession(storage, runtime, extensions, clock);
 	try {
-		await session.instance.enqueue({ requestId: "initial-orders", tokens: lowered.initial }, ctx);
+		await session.instance.initialize(lowered.initial, ctx);
 		await session.drainReady();
 		const triageOp = await singlePendingOp(session);
 		expect(triageOp.transition).toBe("triage");
@@ -392,7 +419,7 @@ async function runReopenPhaseThree(
 			);
 			expect(artifact?.content).toContain(`shipped ${call.args.join(" ")}`);
 		}
-		assertReplayMatches(runtime, state);
+		assertReplayMatches(session, state);
 	} finally {
 		await session.close();
 	}
@@ -414,7 +441,7 @@ async function driveOrderFlow(
 	clock: ManualClock,
 	settledLog: ScriptedSettlement[] = [],
 ): Promise<void> {
-	await session.instance.enqueue({ requestId: "initial-orders", tokens: lowered.initial }, ctx);
+	await session.instance.initialize(lowered.initial, ctx);
 	for (let round = 0; round < 10; round += 1) {
 		await session.drainReady();
 		settledLog.push(...(await port.settlePending(session.harness, session.rootId, ctx)));
@@ -487,12 +514,7 @@ function assertAgentDelivered(settledLog: readonly ScriptedSettlement[]): void {
 	expect(settledLog.some((entry) => entry.delivery.status === "delivered")).toBe(true);
 }
 
-async function assertCrashEndState(
-	recovered: OpenedSession,
-	runtime: Runtime,
-	clock: ManualClock,
-	startMs: number,
-): Promise<void> {
+async function assertCrashEndState(recovered: OpenedSession, clock: ManualClock, startMs: number): Promise<void> {
 	const state = await recovered.instance.state(ctx);
 	expect(clock.now()).toBeLessThan(startMs + DEFAULT_AGENT_TIMEOUT_MS);
 	expect(await recovered.instance.inFlight(ctx)).toStrictEqual([]);
@@ -500,7 +522,7 @@ async function assertCrashEndState(
 	expect(tokensAt(state.marking, placeId("shipped"))).toStrictEqual([{ id: 2, total: 510 }]);
 	expect(tokensAt(state.marking, placeId("rejected"))).toStrictEqual([{ id: 1, amount: 50 }]);
 	assertNoOtherTokens(state.marking, new Set(["shipped", "rejected"]));
-	assertReplayMatches(runtime, state);
+	assertReplayMatches(recovered, state);
 }
 
 function createOrderRuntime(name: string, nonce: string, bound: BoundNet, clock: Clock): Runtime {
@@ -552,7 +574,7 @@ async function runSingleCrashBoundary(lowered: LoweredNet, crashAt: number): Pro
 		await recovered.advanceAndDrain();
 
 		assertAgentDelivered(settledLog);
-		await assertCrashEndState(recovered, recoveredRuntime, clock, startMs);
+		await assertCrashEndState(recovered, clock, startMs);
 		const spawnOps = port.dispatches.filter((record) => record.kind === "spawn").map((record) => record.operationId);
 		expect(new Set(spawnOps).size).toBe(spawnOps.length);
 	} finally {
@@ -610,7 +632,7 @@ async function runPostSpawnCrashBoundary(lowered: LoweredNet): Promise<void> {
 		await driveOrderFlow(recovered, lowered, port, clock);
 		await recovered.advanceAndDrain();
 
-		await assertCrashEndState(recovered, recoveredRuntime, clock, startMs);
+		await assertCrashEndState(recovered, clock, startMs);
 		const spawns = port.dispatches.filter((record) => record.kind === "spawn");
 		expect(spawns).toHaveLength(1);
 		expect(spawns[0]?.instanceId).toBe(recovered.rootId);
@@ -641,10 +663,12 @@ describe("Passo 0: declarative order-handlers net on @petrus/drivers", () => {
 		const pa305 = suggested.diagnostics.find(({ code }) => code === "PA305");
 		expect(pa305?.severity).toBe("note");
 		const details = pa305?.details.join("\n") ?? "";
-		expect(details).toContain("(triage:busy)");
-		expect(details).toContain("(human_review:busy)");
-		expect(details).toContain("(cool_down:busy)");
-		expect(details).toContain("(ship:busy)");
+		expect(details).toContain("[auto_approve]");
+		expect(details).toContain("[send_to_review]");
+		expect(details).toContain("[triage]");
+		expect(details).toContain("[human_review]");
+		expect(details).toContain("[cool_down]");
+		expect(details).toContain("[ship]");
 
 		const playOutput = netPlayCommand([orderHandlersPlayPath], (file) => readFileSync(file, "utf8"));
 		expect(playOutput.exitCode).toBe(0);
@@ -752,7 +776,7 @@ describe("Passo 0: declarative order-handlers net on @petrus/drivers", () => {
 		const storage = new CrashableMemoryStorage();
 		const session = await openSession(storage, runtime, bound.extensions, clock);
 		try {
-			await session.instance.enqueue({ requestId: "initial-orders", tokens: lowered.initial }, ctx);
+			await session.instance.initialize(lowered.initial, ctx);
 			await session.drainReady();
 			await port.settlePending(session.harness, session.rootId, ctx);
 			await session.drainReady();
@@ -791,7 +815,7 @@ describe("Passo 0: declarative order-handlers net on @petrus/drivers", () => {
 				ctx,
 			);
 			expect(artifact?.content).toBe(largeOutput);
-			assertReplayMatches(runtime, state);
+			assertReplayMatches(session, state);
 		} finally {
 			await session.close();
 		}

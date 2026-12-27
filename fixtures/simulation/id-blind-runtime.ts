@@ -1,31 +1,23 @@
-// Planted defect: an enqueue ignores the request ids that the log holds, so a host that sends a batch again after a
-// crash, as it must when it cannot tell whether the batch landed, adds its tokens twice.
+// Planted defect: wipes the host's delivery receipt inside the transaction, so a crash after acceptance causes the
+// retried single batch to be delivered a second time.
 import type { Runtime, RuntimeOptions } from "../../packages/runtime/src/index.ts";
-import { nativeFixture } from "./native-fixture.ts";
-import { admit } from "../../packages/runtime/src/admit.ts";
-import { commitToNetInstance } from "../../packages/runtime/src/net-instance-commit.ts";
+import { createRuntime } from "../../packages/runtime/src/index.ts";
+import { testReceiptsDoc } from "../../packages/runtime/test/disk.ts";
 
 export function createIdBlindRuntime(options: RuntimeOptions): Runtime {
-	const { runtime, parts } = nativeFixture(options);
+	const runtime = createRuntime(options);
 	return {
-		net: runtime.net,
-		extension: runtime.extension,
-		instance: (host, conversationId) => ({
-			...runtime.instance(host, conversationId),
-			enqueue: (batch, context) => {
-				const at = options.clock.now();
-				return host.commit(
-					(tx) =>
-						commitToNetInstance(
-							tx,
-							conversationId,
-							parts,
-							(current) => admit(runtime.net, { ...current, ingressOf: () => undefined }, batch, at),
-							at,
-						),
-					context,
-				);
-			},
-		}),
+		...runtime,
+		instance: (host, conversationId) => {
+			const real = runtime.instance(host, conversationId);
+			return {
+				...real,
+				deliverInTx: async (tx, events, at) => {
+					const receipts = await tx.doc(testReceiptsDoc, conversationId);
+					receipts.receipts = {};
+					return real.deliverInTx(tx, events, at);
+				},
+			};
+		},
 	};
 }

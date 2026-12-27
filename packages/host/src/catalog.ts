@@ -15,7 +15,7 @@ type StoredDriverBinding = {
 type StoredIngressBinding = {
 	readonly id: string;
 	readonly kind: string;
-	readonly place: string;
+	readonly source: string;
 	readonly config: Record<string, JsonValue>;
 	readonly instanceId?: string;
 };
@@ -68,7 +68,31 @@ export const WorkflowCatalogDoc: ConversationDocToken<WorkflowCatalogState> = de
 	checkpointWhen: () => false,
 });
 
-/** Conversation-scoped durable sensor cursors keyed by sensor cursor key (e.g. `git.local:<repo>:<ref>`). */
+/** One persisted delivery receipt scoped to `(instance, integration, deliveryKey)`. */
+export type DeliveryReceipt = {
+	fingerprint: string;
+	at: number;
+	firingIds: string[];
+};
+
+/** Conversation-scoped durable delivery receipts keyed by `<integration>\0<deliveryKey>`. */
+export type DeliveryReceiptsState = {
+	initialized: boolean;
+	receipts: Record<string, DeliveryReceipt>;
+};
+
+/** Durable per-instance document storing integration-scoped delivery receipts for idempotent host delivery. */
+export const DeliveryReceiptsDoc: ConversationDocToken<DeliveryReceiptsState> = defineDoc<DeliveryReceiptsState>({
+	kind: "petrus.host.delivery-receipts",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({ initialized: false, receipts: {} }),
+	checkpointWhen: () => false,
+});
+
+/** Conversation-scoped durable sensor cursors keyed by sensor cursor key (e.g. `git.local:<scope>`). */
 export type SensorCursorsState = {
 	readonly cursors: Record<string, JsonValue>;
 };
@@ -241,7 +265,8 @@ function buildStoredVersion(
 	};
 }
 
-function cloneStoredVersion(version: Readonly<StoredWorkflowVersion>): StoredWorkflowVersion {
+/** Returns a deeply detached copy of a stored workflow version so callers cannot mutate cached catalog state. */
+export function cloneStoredVersion(version: Readonly<StoredWorkflowVersion>): StoredWorkflowVersion {
 	return {
 		workflowId: version.workflowId,
 		versionId: workflowVersionId(version.versionId),
@@ -271,7 +296,7 @@ function cloneIngress(binding: Readonly<DeclarativeIngressBinding>): StoredIngre
 	return {
 		id: binding.id,
 		kind: binding.kind,
-		place: binding.place,
+		source: binding.source,
 		config: cloneJsonRecord(binding.config),
 		...(binding.instanceId !== undefined ? { instanceId: binding.instanceId } : {}),
 	};

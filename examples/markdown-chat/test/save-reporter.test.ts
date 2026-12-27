@@ -5,7 +5,7 @@ import { createSaveReporter } from "../src/save-reporter.ts";
 import type { Timers } from "./timers.ts";
 import { createTimers } from "./timers.ts";
 
-/** Lets the promises of the enqueues that ended run their continuations. */
+/** Lets the promises of the deliveries that ended run their continuations. */
 async function flush(): Promise<void> {
 	for (let turn = 0; turn < 10; turn += 1) {
 		await Promise.resolve();
@@ -14,10 +14,10 @@ async function flush(): Promise<void> {
 
 const settleMs = 100;
 
-/** A reporter over fake timers. `enqueue` is the host's enqueue; by default it lands at once. */
+/** A reporter over fake timers. `deliver` is the host's delivery callback; by default it lands at once. */
 function reporterOver(
 	timers: Timers,
-	enqueue: (requestId: string) => Promise<unknown>,
+	deliver: (requestId: string) => Promise<unknown>,
 ): { readonly reporter: SaveReporter; readonly reports: unknown[] } {
 	const reports: unknown[] = [];
 	const report = (error: unknown): void => {
@@ -27,14 +27,14 @@ function reporterOver(
 		bootId: "boot",
 		settleMs,
 		setTimer: timers.setTimer,
-		enqueue,
-		enqueueFailed: report,
+		deliver,
+		deliveryFailed: report,
 	});
 	return { reporter, reports };
 }
 
 describe("createSaveReporter", () => {
-	test("enqueues nothing before the quiet time ends, and one save when it ends", async () => {
+	test("delivers nothing before the quiet time ends, and one save when it ends", async () => {
 		const timers = createTimers();
 		const saves: string[] = [];
 		const { reporter } = reporterOver(timers, (requestId) => Promise.resolve(saves.push(requestId)));
@@ -66,7 +66,7 @@ describe("createSaveReporter", () => {
 		},
 	);
 
-	test("a quiet time that ends while an enqueue runs gives a second save when that enqueue ended", async () => {
+	test("a quiet time that ends while a delivery runs gives a second save when that delivery ended", async () => {
 		const timers = createTimers();
 		const saves: string[] = [];
 		const first = Promise.withResolvers<undefined>();
@@ -86,7 +86,7 @@ describe("createSaveReporter", () => {
 		expect(saves).toStrictEqual(["save:boot:1", "save:boot:2"]);
 	});
 
-	test("an enqueue that fails is reported, and a later notice still gives a save", async () => {
+	test("a delivery that fails is reported, and a later notice still gives a save", async () => {
 		const timers = createTimers();
 		const saves: string[] = [];
 		const outage = new Error("the storage is away");
@@ -105,7 +105,7 @@ describe("createSaveReporter", () => {
 		expect(reports).toStrictEqual([outage]);
 	});
 
-	test("stop ends the quiet time with no save, waits for the enqueue that runs, and later notices do nothing", async () => {
+	test("stop ends the quiet time with no save, waits for the current delivery, and later notices do nothing", async () => {
 		const timers = createTimers();
 		const saves: string[] = [];
 		const first = Promise.withResolvers<undefined>();
@@ -131,7 +131,7 @@ describe("createSaveReporter", () => {
 		expect(timers.armed()).toStrictEqual([]);
 	});
 
-	test("a quiet time that ended while an enqueue ran gives no save after a stop", async () => {
+	test("a quiet time that ended while a delivery ran gives no save after a stop", async () => {
 		const timers = createTimers();
 		const saves: string[] = [];
 		const first = Promise.withResolvers<undefined>();

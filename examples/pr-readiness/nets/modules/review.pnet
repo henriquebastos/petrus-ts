@@ -12,6 +12,9 @@ place (work): Work
 place (reports): Seq
 place (review_ready): Seq
 
+handler [git_commit]
+  variant ok(n: Seq): -n-> (commits)
+
 // Adopt comes first, so definition order gives it priority over Select for Current.
 (commits) -n-> [adopt] -n-> (current)
 (current) -c-> [adopt]
@@ -41,6 +44,4 @@ guard [withhold] `r != c`
 marking initial (current) <- 0
 marking initial (memory) <- 0
 marking initial (review_ready) <- 0
-invariant "one current" (current) = 1
-invariant "one review at a time" (memory) + (work) + (review:busy) + (reports) = 1
-invariant "one review ready" (review_ready) = 1
+invariant "one review at a time" (memory) + (work) + [select] + [review] + [classify] + [withhold] + (reports) = 1

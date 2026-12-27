@@ -2,7 +2,7 @@ import type { Task } from "@earendil-works/pi-durable";
 import { defineTask } from "@earendil-works/pi-durable";
 import type { ColourSet, Marking, Net, Place } from "@petrus/petri-net";
 import { placeId, transitionId } from "@petrus/petri-net";
-import type { Execution, ExecutionInput, HandlerResult, HandlerTransition, Signal } from "@petrus/runtime";
+import type { Execution, ExecutionInput, HandlerResult, HandlerTransition, SourceEvent, Signal } from "@petrus/runtime";
 import { execution } from "@petrus/runtime";
 import type { Schema } from "@earendil-works/pi-schema";
 import { compile, int, obj, str } from "@earendil-works/pi-schema";
@@ -13,12 +13,10 @@ import { nextReplyNumber, tail, withReply } from "./document.ts";
 /**
  * The cycle of a chat in one Markdown file. A save of the file starts a cycle: `read` takes the message at the end
  * of the file, `answer` gives it to the assistant, and `publish` writes the reply into the file. One token starts
- * on `idle`. `read` takes it, and while the cycle runs a busy binding, a message or a reply stands in its place;
+ * on `idle`. `read` takes it, and while the cycle runs a reservation, a message or a reply stands in its place;
  * the end of `publish`, or of a `read` that found no message, puts a token on `idle` again. So one cycle runs at
  * a time and the reads and writes of the file never overlap:
- * `idle + read:busy + messages + answer:busy + replies + publish:busy = 1` at every commit. The `:busy` places
- * are not written in this file: the runtime adds one for each of the three transitions (see
- * `markdownChatPlaces`).
+ * `idle + [read] + messages + [answer] + replies + [publish] = 1` at every commit. Brackets count active firings.
  *
  * The words of this file are those of the runtime (`packages/runtime/docs/handlers.md`). A handler transition is
  * a transition whose outputs depend on a result from outside the net. An execution pairs one with the Durable
@@ -111,20 +109,23 @@ export const publish: HandlerTransition<"reply"> = {
 	},
 };
 
-/**
- * The places of the chat net, as the `Net` that `createRuntime` takes. It has no transition: `read`, `answer`
- * and `publish` above are handler transitions, which the runtime takes from `markdownChatExecutions` and
- * expands. For each such `t` the net that runs, `runtime.net`, has a start transition `t`, a place `t:busy` that
- * holds the binding while the task works, a place `t:result` for what the task gives, and an end transition
- * `t:v` for each variant `v`, such as `read:message`. Those are the names that the log and a view show.
- */
-export const markdownChatPlaces: Net = { places: [saves, idle, messages, replies], transitions: [] };
+const saved: HandlerTransition<never> = {
+	id: transitionId("save"),
+	variables: {},
+	inputs: [],
+	guard: () => true,
+	variants: { ok: { value: unit, outputs: [{ place: saves, expression: () => ["save"] }] } },
+};
 
-/** The token of the cycle on `idle`. The host enqueues it once for a net instance. */
+export const markdownChatPlaces: Net = {
+	places: [saves, idle, messages, replies],
+	transitions: [saved, read, answer, publish],
+};
+
+/** The token of the cycle on `idle`. The host sets it at initialization. */
 export const initialMarking: Marking = { [idle.id]: ["turn"] };
 
-/** The marking of one "the file was saved": one token on `saves`, for the host to enqueue. */
-export const oneSave: Marking = { [saves.id]: ["save"] };
+export const oneSave: SourceEvent = { transition: saved.id, result: { variant: "ok", value: null } };
 
 /**
  * The chat file outside the net. The user can change it at any time, also between a read and a write. A `Version`

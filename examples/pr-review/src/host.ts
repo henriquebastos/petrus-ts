@@ -1,17 +1,17 @@
 import type { Context } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai";
-import { createRegistry, defineTask, Harness } from "@earendil-works/pi-durable";
+import { createRegistry, defineDoc, defineTask, Harness } from "@earendil-works/pi-durable";
 import type { HarnessOptions, Storage, Task } from "@earendil-works/pi-durable";
 import { definitionOrder } from "@petrus/petri-net";
-import type { Clock, ExecutionInput, HandlerResult, LogEntry, NetInstance, Runtime } from "@petrus/runtime";
+import type { Clock, ExecutionInput, HandlerResult, NetInstance, Runtime } from "@petrus/runtime";
 import { createRuntime, execution } from "@petrus/runtime";
-import { bool, compile, equal, int, obj, str } from "@earendil-works/pi-schema";
+import { bool, compile, int, obj, str } from "@earendil-works/pi-schema";
 import { readDiff } from "./diff.ts";
 import { parse } from "./parse.ts";
 import { GitHubFailure } from "./github.ts";
 import type { GitHub, Pull } from "./github.ts";
-import { Head, hostInitial, hostNet, HostReport, HostWork, mode, publish } from "./host-net.ts";
-import { commits, review } from "./net.ts";
+import { Head, hostInitial, hostNet, HostReport, HostWork, withheld, publish } from "./host-net.ts";
+import { arrive, review } from "./net.ts";
 import { marker, renderReview } from "./publication.ts";
 import { settleFindings } from "./pull-reviewer.ts";
 import type { PullReviewer } from "./pull-reviewer.ts";
@@ -63,8 +63,17 @@ function retrying(
 const reviewBinding = compile(obj({ w: HostWork }));
 const publishBinding = compile(obj({ o: HostReport, m: obj({ publish: bool() }) }));
 const headOf = compile(Head);
+const cursorDoc = defineDoc<{ publish: boolean | null; seq: number; sha: string | null }>({
+	kind: "petrus-review.cursor",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	checkpointWhen: () => false,
+	initial: () => ({ publish: null, seq: 0, sha: null }),
+});
 /** The report `r` of Withhold holds findings too, which the log line does not read. */
-const headPart = compile(obj({ seq: int(), sha: str() }, { open: true }));
+const headPart = compile(obj({ seq: int(), sha: str(), supersededBy: int() }, { open: true }));
 
 /** Review reads the immutable diff of the selected commit; Publish posts at most one review per report. */
 function createHostRuntime(deps: HostDeps, nonce: string): Runtime {
@@ -139,42 +148,44 @@ async function openPull(
 	context: Context,
 ): Promise<NetInstance> {
 	const instance = runtime.instance(harness, (await harness.root(context)).id);
-	const first = (await instance.state(context)).log.find(
-		(entry) => entry.kind === "ingress" && entry.requestId === "initial",
-	);
-	if (first?.kind === "ingress" && !equal(first.tokens[mode.id], [{ publish: publishing }])) {
-		throw new Error(
-			`This state directory was created ${publishing ? "without" : "with"} --publish. ` +
-				"Run with the same option, or use another --state directory.",
-		);
-	}
-	await instance.enqueue({ requestId: "initial", tokens: hostInitial(publishing) }, context);
+	await harness.commit(async (tx) => {
+		const cursor = await tx.doc(cursorDoc, instance.conversationId);
+		if (cursor.publish !== null && cursor.publish !== publishing) {
+			throw new Error(
+				`This state directory was created ${publishing ? "without" : "with"} --publish. Run with the same option, or use another --state directory.`,
+			);
+		}
+		const result = await instance.initializeInTx(tx, hostInitial(publishing));
+		if ((cursor.publish === null) !== (result.kind === "initialized"))
+			throw new Error("Review cursor and instance disagree");
+		cursor.publish = publishing;
+	}, context);
 	return instance;
 }
 
-/**
- * Admits the pull request's head when it differs from the last admitted head, as the next observation.
- * The sequence number comes from the log, so it survives a restart. Returns the new sequence number, if any.
- */
-export async function observe(instance: NetInstance, pull: Pull, context: Context): Promise<number | undefined> {
-	const last = lastHead((await instance.state(context)).log);
-	if (last?.sha === pull.head) return undefined;
-	const seq = (last?.seq ?? 0) + 1;
-	await instance.enqueue(
-		{ requestId: `head:${String(seq)}`, tokens: { [commits.id]: [{ seq, sha: pull.head, base: pull.base }] } },
-		context,
-	);
-	return seq;
+type Monitor = Pick<Host, "instance" | "harness">;
+
+/** The poll cursor advances in the same commit as the source firing, including after a restart. */
+export function observe(
+	{ harness, instance }: Monitor,
+	{ head, base }: Pull,
+	context: Context,
+): Promise<number | undefined> {
+	return harness.commit(async (tx) => {
+		const cursor = await tx.doc(cursorDoc, instance.conversationId);
+		if (cursor.publish === null) throw new Error("Missing review cursor");
+		if (cursor.sha === head) return undefined;
+		const seq = cursor.seq + 1;
+		const value = parse(headOf, { seq, sha: head, base });
+		await instance.deliverInTx(tx, [{ transition: arrive.id, result: { variant: "ok", value } }]);
+		cursor.seq = seq;
+		cursor.sha = head;
+		return seq;
+	}, context);
 }
 
-function lastHead(log: readonly LogEntry[]): { readonly seq: number; readonly sha: string } | undefined {
-	const entry = log.findLast((candidate) => candidate.kind === "ingress" && candidate.requestId.startsWith("head:"));
-	return entry?.kind === "ingress" ? parse(headOf, entry.tokens[commits.id]?.[0]) : undefined;
-}
-
-export type Watch = {
+export type Watch = Monitor & {
 	readonly github: GitHub;
-	readonly instance: NetInstance;
 	readonly log: (line: string) => void;
 	/** Waits one poll interval. */
 	readonly wait: () => Promise<void>;
@@ -195,11 +206,11 @@ export async function watch(options: Watch, context: Context): Promise<boolean> 
 }
 
 /** Returns false when the pull request is closed or merged. A transient read failure waits for the next poll. */
-async function poll({ github, instance, log }: Watch, context: Context): Promise<boolean> {
+async function poll({ github, instance, harness, log }: Watch, context: Context): Promise<boolean> {
 	const pull = await readPull(github, log);
 	if (pull === undefined) return true;
 	if (!pull.open) return false;
-	const seq = await observe(instance, pull, context);
+	const seq = await observe({ instance, harness }, pull, context);
 	if (seq !== undefined) log(`Admitted head ${String(seq)} (${short(pull.head)})`);
 	return true;
 }
@@ -215,12 +226,10 @@ async function readPull(github: GitHub, log: Watch["log"]): Promise<Pull | undef
 }
 
 async function reportWithheld({ instance, log }: Watch, from: number, context: Context): Promise<number> {
-	const entries = (await instance.state(context)).log;
+	const entries = (await instance.state(context)).marking[withheld.id] ?? [];
 	for (const entry of entries.slice(from)) {
-		if (entry.kind !== "occurrence" || entry.transition !== "Withhold") continue;
-		const r = parse(headPart, entry.binding.r);
-		const c = parse(headPart, entry.binding.c);
-		log(`Withheld the review of head ${String(r.seq)} (${short(r.sha)}): head ${String(c.seq)} came first`);
+		const r = parse(headPart, entry);
+		log(`Withheld the review of head ${String(r.seq)} (${short(r.sha)}): head ${String(r.supersededBy)} came first`);
 	}
 	return entries.length;
 }

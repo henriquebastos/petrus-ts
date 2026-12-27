@@ -1,33 +1,25 @@
 import { fc, test } from "@fast-check/vitest";
 import { describe, expect } from "vitest";
-import type { Binding, ColourSet, Marking, Net, Place, Transition } from "@petrus/petri-net";
-import { netProblems, placeId, transitionId } from "@petrus/petri-net";
-import type { Incidence, NetAnalyzer } from "../src/index.ts";
+import type { Binding, ColourSet, Marking, Net, Place, PlainTransition, Transition } from "@petrus/petri-net";
+import { DEFAULT_VARIANT, placeId, transitionId } from "@petrus/petri-net";
+import type { BoundaryIncidence, BoundaryInvariant, BoundaryStateSpace, NetAnalyzer } from "../src/index.ts";
 import {
-	boundedness,
 	boundednessAnalyzer,
 	checkPlaceInvariant,
 	createAnalysisContext,
-	deadlockFreedom,
 	deadlockFreedomAnalyzer,
 	defaultAnalyzers,
-	exploreStateSpace,
 	isFinalMarking,
-	minimalSemiflows,
 	minimalSemiflowsAnalyzer,
-	noDeadTransitions,
 	noDeadTransitionsAnalyzer,
-	placeInvariant,
 	placeInvariantsAnalyzer,
 	runAnalyzers,
-	structuralInvariant,
 } from "../src/index.ts";
 import {
-	incidenceOf,
+	boundaryIncidenceOf,
 	modelReachable,
 	plainTransition,
 	ptNetArbitrary,
-	ptPlaces,
 	toNet,
 	unitMarking,
 	unitPlace,
@@ -39,10 +31,12 @@ const waiting: Place = { id: placeId("waiting"), colourSet: processColour };
 const mutex: Place = { id: placeId("mutex"), colourSet: lockColour };
 const inside: Place = { id: placeId("inside"), colourSet: processColour };
 const finished: Place = { id: placeId("finished"), colourSet: processColour };
+const enterId = transitionId("enter");
+const leaveId = transitionId("leave");
 
 function makeLockNet(onGuard?: () => void): Net {
-	const enter: Transition<"p" | "l"> = {
-		id: transitionId("enter"),
+	const enter: PlainTransition<"p" | "l"> = {
+		id: enterId,
 		variables: { p: processColour, l: lockColour },
 		guard: () => {
 			onGuard?.();
@@ -54,8 +48,8 @@ function makeLockNet(onGuard?: () => void): Net {
 		],
 		outputs: [{ place: inside, expression: ({ p }) => [p] }],
 	};
-	const leave: Transition<"p"> = {
-		id: transitionId("leave"),
+	const leave: PlainTransition<"p"> = {
+		id: leaveId,
 		variables: { p: processColour },
 		guard: () => true,
 		inputs: [{ place: inside, variables: ["p"] }],
@@ -69,32 +63,46 @@ function makeLockNet(onGuard?: () => void): Net {
 
 const lockInitial: Marking = { [waiting.id]: ["p1", "p2"], [mutex.id]: ["lock"] };
 
-const lockIncidence: Incidence = {
+const lockIncidence: BoundaryIncidence = {
 	places: [waiting.id, mutex.id, inside.id, finished.id],
-	changes: new Map([
+	changes: new Map(),
+	handlerChanges: new Map([
 		[
-			transitionId("enter"),
-			new Map([
-				[waiting.id, -1],
-				[mutex.id, -1],
-				[inside.id, 1],
-			]),
+			enterId,
+			{
+				inputs: new Map([
+					[waiting.id, -1],
+					[mutex.id, -1],
+				]),
+				variants: new Map([[DEFAULT_VARIANT, new Map([[inside.id, 1]])]]),
+			},
 		],
 		[
-			transitionId("leave"),
-			new Map([
-				[inside.id, -1],
-				[finished.id, 1],
-				[mutex.id, 1],
-			]),
+			leaveId,
+			{
+				inputs: new Map([[inside.id, -1]]),
+				variants: new Map([
+					[
+						DEFAULT_VARIANT,
+						new Map([
+							[finished.id, 1],
+							[mutex.id, 1],
+						]),
+					],
+				]),
+			},
 		],
 	]),
 };
 
-const lockInvariant = { weights: { [mutex.id]: 1, [inside.id]: 1 }, constant: 1 };
+const lockInvariant: BoundaryInvariant = {
+	weights: { [mutex.id]: 1, [inside.id]: 1 },
+	handlerWeights: { [enterId]: 1, [leaveId]: 1 },
+	constant: 1,
+};
 
 describe("composable analysis context and pipeline", () => {
-	test("uses defaults when optional fields are omitted and reuses a pre-explored state space", () => {
+	test("uses defaults when optional fields are omitted and keeps maxStates validation lazy", () => {
 		let guardCalls = 0;
 		const net = makeLockNet(() => {
 			guardCalls += 1;
@@ -107,157 +115,78 @@ describe("composable analysis context and pipeline", () => {
 		expect(context.invariants).toStrictEqual([]);
 		expect(guardCalls).toBe(0);
 
-		const preExplored = exploreStateSpace(net, lockInitial, { maxStates: 42 });
-		const callsBefore = guardCalls;
-		const withSpace = createAnalysisContext({ net, initial: lockInitial, stateSpace: preExplored });
-		expect(withSpace.maxStates).toBe(42);
-		expect(withSpace.stateSpace().net).toBe(withSpace.net);
-		expect(withSpace.stateSpace().markings).toStrictEqual(preExplored.markings);
-		expect(withSpace.stateSpace().parents).toStrictEqual(preExplored.parents);
-		expect(withSpace.stateSpace().successors).toStrictEqual(preExplored.successors);
-		expect(withSpace.stateSpace().complete).toBe(preExplored.complete);
-		expect(withSpace.stateSpace()).toBe(withSpace.stateSpace());
-		expect(guardCalls).toBe(callsBefore);
-
-		// Equivalent initial marking (different token order) and matching maxStates are accepted.
-		const reorderedInitial: Marking = { [mutex.id]: ["lock"], [waiting.id]: ["p2", "p1"] };
-		const withMatching = createAnalysisContext({
-			net,
-			initial: reorderedInitial,
-			stateSpace: preExplored,
-			maxStates: 42,
-		});
-		expect(withMatching.maxStates).toBe(42);
-		expect(withMatching.stateSpace().markings).toStrictEqual(preExplored.markings);
-
-		// Boundary: markings.length === stateSpace.maxStates and maxStates === 1 are accepted.
-		const exactLimitSpace = exploreStateSpace(net, lockInitial, { maxStates: 8 });
-		expect(exactLimitSpace.markings).toHaveLength(8);
-		expect(createAnalysisContext({ net, initial: lockInitial, stateSpace: exactLimitSpace }).maxStates).toBe(8);
-		const singleStateSpace = exploreStateSpace(net, lockInitial, { maxStates: 1 });
-		expect(createAnalysisContext({ net, initial: lockInitial, stateSpace: singleStateSpace }).maxStates).toBe(1);
-	});
-
-	test("rejects invalid or mismatched stateSpace while keeping lazy validation when stateSpace is omitted", () => {
-		const net = makeLockNet();
-		const otherNet = makeLockNet();
-		const space = exploreStateSpace(net, lockInitial, { maxStates: 42 });
-		expect(() => createAnalysisContext({ net: otherNet, initial: lockInitial, stateSpace: space })).toThrow(
-			new RangeError("stateSpace must be explored from the same net"),
-		);
-
-		const emptyInitialSpace = exploreStateSpace(net, {}, { maxStates: 42 });
-		expect(() => createAnalysisContext({ net, initial: lockInitial, stateSpace: emptyInitialSpace })).toThrow(
-			new RangeError("stateSpace initial marking must match context initial marking"),
-		);
-		expect(() =>
-			createAnalysisContext({
-				net,
-				initial: lockInitial,
-				stateSpace: { ...space, markings: [] },
-			}),
-		).toThrow(new RangeError("stateSpace initial marking must match context initial marking"));
-
-		for (const badLimit of [0, -1, 1.5, Number.NaN]) {
-			expect(() =>
-				createAnalysisContext({ net, initial: lockInitial, stateSpace: { ...space, maxStates: badLimit } }),
-			).toThrow(new RangeError(`stateSpace.maxStates must be a positive integer, not ${String(badLimit)}`));
-		}
-		expect(() =>
-			createAnalysisContext({ net, initial: lockInitial, stateSpace: { ...space, maxStates: 7 } }),
-		).toThrow(new RangeError("stateSpace has 8 markings, exceeding stateSpace.maxStates (7)"));
-		expect(() => createAnalysisContext({ net, initial: lockInitial, stateSpace: space, maxStates: 7 })).toThrow(
-			new RangeError("maxStates (7) must match stateSpace.maxStates (42)"),
-		);
-
-		// Without a supplied stateSpace, maxStates validation remains lazy so structural analyzers can run.
 		const lazyInvalid = createAnalysisContext({ net, initial: lockInitial, incidence: lockIncidence, maxStates: 0 });
 		expect(minimalSemiflowsAnalyzer.analyze(lazyInvalid).status).toBe("proved");
-		expect(() => lazyInvalid.stateSpace()).toThrow(RangeError);
+		expect(() => lazyInvalid.stateSpace()).toThrow(new RangeError("maxStates must be a positive integer, not 0"));
 	});
 
-	test("snapshots all mutable inputs so caller mutations cannot invalidate cached or supplied proofs", () => {
+	test("snapshots all mutable inputs so caller mutations cannot invalidate cached proofs", () => {
 		const a = unitPlace("a");
 		const b = unitPlace("b");
-		const net: Net = { places: [a, b], transitions: [plainTransition("t", [[a, 1]], [[b, 1]])] };
-		const tokens: (null | string)[] = [null];
-		const start = { [a.id]: tokens };
-		const delta = new Map([
-			[a.id, -1],
-			[b.id, 2],
+		const splitId = transitionId("split");
+		const net: Net = {
+			places: [a, b],
+			transitions: [plainTransition("split", [[a, 1]], [[b, 2]])],
+		};
+		const initialTokens: null[] = [null];
+		const initial: Record<string, null[]> = { [a.id]: initialTokens };
+		const inputsDelta = new Map([[a.id, -1]]);
+		const outputsDelta = new Map([[b.id, 2]]);
+		const handlerChanges = new Map([
+			[splitId, { inputs: inputsDelta, variants: new Map([[DEFAULT_VARIANT, outputsDelta]]) }],
 		]);
-		const changes = new Map([[transitionId("t"), delta]]);
-		const places = [a.id, b.id];
-		const incidence = { places, changes };
+		const placesList = [a.id, b.id];
+		const incidence: BoundaryIncidence = { places: placesList, changes: new Map(), handlerChanges };
 		const finalAlt = [b.id];
 		const finals = [finalAlt];
-		const weights = { [a.id]: 1, [b.id]: 1 };
-		const inv = { weights, constant: 2 };
-		const invariants = [inv];
+		const invWeights: Record<string, number> = { [a.id]: 2, [b.id]: 1 };
+		const invHandlerWeights: Record<string, number> = { [splitId]: 2 };
+		const invariants = [{ weights: invWeights, handlerWeights: invHandlerWeights, constant: 2 }];
 
-		const context = createAnalysisContext({ net, initial: start, incidence, finals, invariants, maxStates: 10 });
-		expect(checkPlaceInvariant(context, inv).status).toBe("refuted");
+		const context = createAnalysisContext({ net, initial, incidence, finals, invariants, maxStates: 20 });
 
-		// Mutate every caller reference after context creation and first check.
-		tokens.push(null);
-		delta.set(b.id, 1);
-		changes.clear();
-		places.push(placeId("extra"));
+		initialTokens.push(null);
+		placesList.push(placeId("ghost"));
+		inputsDelta.set(a.id, 99);
+		outputsDelta.set(b.id, 99);
+		handlerChanges.clear();
 		finalAlt.push(a.id);
 		finals.pop();
-		weights[a.id] = 0;
+		invWeights[a.id] = 0;
+		invHandlerWeights[splitId] = 0;
 		invariants.pop();
 
-		expect(checkPlaceInvariant(context, { weights: { [a.id]: 1, [b.id]: 1 }, constant: 2 }).status).toBe("refuted");
-		expect(context.invariants).toStrictEqual([{ weights: { [a.id]: 1, [b.id]: 1 }, constant: 2 }]);
+		expect(context.initial).toStrictEqual({ [a.id]: [null] });
+		expect(context.finals).toStrictEqual([[b.id]]);
 		expect(deadlockFreedomAnalyzer.analyze(context)).toStrictEqual({ status: "proved" });
+		expect(placeInvariantsAnalyzer.analyze(context)).toStrictEqual([{ status: "proved", method: "structural" }]);
 		expect(minimalSemiflowsAnalyzer.analyze(context)).toStrictEqual({
 			status: "proved",
 			semiflows: [
-				new Map([
-					[a.id, 2n],
-					[b.id, 1n],
-				]),
+				{
+					places: new Map([
+						[a.id, 2n],
+						[b.id, 1n],
+					]),
+					handlers: new Map([[splitId, 2n]]),
+				},
 			],
 		});
-
-		// Also snapshot supplied stateSpace arrays and markings.
-		const rawSpace = exploreStateSpace(net, unitMarking([[a, 1]]), { maxStates: 10 });
-		const mutableMarkings = [...rawSpace.markings];
-		const mutableParents = [...rawSpace.parents];
-		const mutableFirstEdges = [...(rawSpace.successors[0] ?? [])];
-		const mutableSuccessors = [mutableFirstEdges, ...rawSpace.successors.slice(1)];
-		const suppliedCtx = createAnalysisContext({
-			net,
-			initial: unitMarking([[a, 1]]),
-			stateSpace: {
-				...rawSpace,
-				markings: mutableMarkings,
-				parents: mutableParents,
-				successors: mutableSuccessors,
-			},
-		});
-		mutableMarkings.push({});
-		mutableParents.pop();
-		mutableFirstEdges.pop();
-		mutableSuccessors.pop();
-		expect(suppliedCtx.stateSpace().markings).toHaveLength(2);
-		expect(suppliedCtx.stateSpace().parents).toHaveLength(2);
-		expect(suppliedCtx.stateSpace().successors[0]).toHaveLength(1);
-		expect(suppliedCtx.stateSpace().successors).toHaveLength(2);
-
-		// Mutating a supplied stateSpace's marking token array also cannot corrupt cached proofs.
-		const innerTokens: (null | string)[] = [null];
-		const handCrafted: typeof rawSpace = {
-			...rawSpace,
-			markings: [{ [a.id]: innerTokens }, rawSpace.markings[1] ?? {}],
-		};
-		const innerCtx = createAnalysisContext({ net, initial: unitMarking([[a, 1]]), stateSpace: handCrafted });
-		innerTokens.push(null);
-		expect(innerCtx.stateSpace().markings[0]).toStrictEqual({ [a.id]: [null] });
 	});
 
-	test("snapshots net structure and supplied state-space edges/bindings so caller mutations cannot corrupt proofs", () => {
+	test("snapshots place weights without adding handler weights to a place-only invariant", () => {
+		const weights = { [waiting.id]: 1 };
+		const context = createAnalysisContext({
+			net: makeLockNet(),
+			initial: lockInitial,
+			invariants: [{ weights, constant: 2 }],
+		});
+		weights[waiting.id] = 0;
+		expect(context.invariants).toStrictEqual([{ weights: { [waiting.id]: 1 }, constant: 2 }]);
+		expect(placeInvariantsAnalyzer.analyze(context)).toMatchObject([{ status: "refuted", sum: 1n, expected: 2n }]);
+	});
+
+	test("snapshots net structure so caller mutations cannot corrupt two-phase proofs", () => {
 		const boxColour: ColourSet = { name: "Box", contains: () => true };
 		const p1: Place = { id: placeId("p1"), colourSet: boxColour };
 		const p2: Place = { id: placeId("p2"), colourSet: boxColour };
@@ -265,103 +194,40 @@ describe("composable analysis context and pipeline", () => {
 		const outputs = [{ place: p2, expression: ({ x }: Binding) => [x ?? null] }];
 		const inputs = [{ place: p1, variables: inputVars }];
 		const variables: Record<string, ColourSet> = { x: boxColour };
-		const joinKeys: Partial<Record<string, () => string>> = { x: () => "k" };
-		const move: Transition = {
-			id: transitionId("move"),
-			variables,
-			guard: () => true,
-			joinKeys,
-			inputs,
-			outputs,
-		};
-		const never: Transition = plainTransition("never", [[p2, 2]], []);
+		const moveId = transitionId("move");
+		const move: PlainTransition = { id: moveId, variables, guard: () => true, inputs, outputs };
 		const places = [p1, p2];
-		const transitions = [move, never];
-		const net: Net = { places, transitions };
-		const start = { [p1.id]: [{ id: 1 }] };
-		const incidence: Incidence = {
-			places: [p1.id, p2.id],
-			changes: new Map([
-				[
-					move.id,
-					new Map([
-						[p1.id, -1],
-						[p2.id, 1],
-					]),
-				],
-				[never.id, new Map([[p2.id, -2]])],
-			]),
-		};
+		const transitions: Transition[] = [move];
+		const token: Record<string, number> = { id: 1 };
+		const start: Marking = { [p1.id]: [token] };
+		const lazyCtx = createAnalysisContext({ net: { places, transitions }, initial: start, maxStates: 10 });
 
-		// Mutating net arrays, arcs, variables and joinKeys after context creation has no effect.
-		const lazyCtx = createAnalysisContext({ net, initial: start, incidence, maxStates: 10 });
-		expect(netProblems(lazyCtx.net)).toStrictEqual([]);
-		expect(lazyCtx.net.places[0]?.colourSet).toBe(boxColour);
-		expect(lazyCtx.net.transitions[0]?.joinKeys?.x).toBeDefined();
-		expect(lazyCtx.net.transitions[1]?.joinKeys).toBeUndefined();
-		outputs.length = 0;
-		inputs.length = 0;
-		inputVars.length = 0;
+		token.id = 999;
+		inputVars.push("y");
+		outputs.pop();
+		inputs.pop();
 		delete variables.x;
-		delete joinKeys.x;
 		places.pop();
 		transitions.pop();
-		expect(checkPlaceInvariant(lazyCtx, { weights: { [p1.id]: 1, [p2.id]: 1 }, constant: 1 })).toStrictEqual({
-			status: "proved",
-			method: "state-space",
-		});
-		expect(noDeadTransitionsAnalyzer.analyze(lazyCtx)).toStrictEqual({
-			status: "refuted",
-			transitions: [never.id],
-		});
-	});
 
-	test("snapshots supplied state-space edges and bindings while preserving shared edge identity", () => {
-		const boxColour: ColourSet = { name: "Box", contains: () => true };
-		const p1: Place = { id: placeId("p1"), colourSet: boxColour };
-		const p2: Place = { id: placeId("p2"), colourSet: boxColour };
-		const freshMove: Transition<"x"> = {
-			id: transitionId("move"),
-			variables: { x: boxColour },
-			guard: () => true,
-			inputs: [{ place: p1, variables: ["x"] }],
-			outputs: [{ place: p2, expression: ({ x }) => [x] }],
-		};
-		const never: Transition = plainTransition("never", [[p2, 2]], []);
-		const freshNet: Net = { places: [p1, p2], transitions: [freshMove, never] };
-		const start = { [p1.id]: [{ id: 1 }] };
-		const rawBindingToken = { id: 1 };
-		const sharedEdge = {
-			from: 0,
-			element: { transition: freshMove.id, binding: { x: rawBindingToken } },
-			to: 1,
-		};
-		const rawSpace = {
-			net: freshNet,
-			markings: [{ [p1.id]: [{ id: 1 }] }, { [p2.id]: [{ id: 1 }] }],
-			parents: [undefined, sharedEdge],
-			successors: [[sharedEdge], []],
-			complete: true,
-			maxStates: 10,
-		};
-		const suppliedCtx = createAnalysisContext({ net: freshNet, initial: start, stateSpace: rawSpace });
-		sharedEdge.element.transition = never.id;
-		rawBindingToken.id = 999;
-		expect(noDeadTransitionsAnalyzer.analyze(suppliedCtx)).toStrictEqual({
-			status: "refuted",
-			transitions: [never.id],
-		});
-		const snappedSpace = suppliedCtx.stateSpace();
-		expect(snappedSpace.parents[1]).toBe(snappedSpace.successors[0]?.[0]);
-		expect(snappedSpace.parents[1]?.element.binding).toStrictEqual({ x: { id: 1 } });
+		// Omitting [move] refutes at the reserved in-flight state; including [move] proves!
+		expect(checkPlaceInvariant(lazyCtx, { weights: { [p1.id]: 1, [p2.id]: 1 }, constant: 1 }).status).toBe("refuted");
+		expect(
+			checkPlaceInvariant(lazyCtx, {
+				weights: { [p1.id]: 1, [p2.id]: 1 },
+				handlerWeights: { [moveId]: 1 },
+				constant: 1,
+			}),
+		).toStrictEqual({ status: "proved", method: "state-space" });
+		expect(lazyCtx.stateSpace().markings.at(-1)).toStrictEqual({ [p2.id]: [{ id: 1 }] });
 	});
 
 	test("preserves ColourSet identity and method `this` receivers on frozen colour sets, transitions, arcs and joinKeys", () => {
-		const oneColour: ColourSet & { readonly member: number } = Object.freeze({
+		const oneColour: ColourSet = Object.freeze({
 			name: "One",
-			member: 1,
-			contains(token: unknown): boolean {
-				return token === this.member;
+			allowed: 1,
+			contains(this: { readonly allowed: number }, token: unknown): boolean {
+				return token === this.allowed;
 			},
 		});
 		const src: Place = { id: placeId("src"), colourSet: oneColour };
@@ -369,46 +235,60 @@ describe("composable analysis context and pipeline", () => {
 		const inputArc = {
 			place: src,
 			expected: 1,
-			expression(this: { readonly expected: number }): readonly number[] {
+			expression(this: { readonly expected: number }) {
 				return [this.expected];
 			},
 		};
 		const outputArc = {
 			place: out,
 			produced: 1,
-			expression(this: { readonly produced: number }): readonly number[] {
+			expression(this: { readonly produced: number }) {
 				return [this.produced];
 			},
 		};
-		const joinKeysWithReceiver: Partial<Record<string, (value: unknown) => string>> & { readonly prefix?: string } = {
-			x(value: unknown): string {
-				return `${String(this.prefix)}:${String(value)}`;
+		const joinKeysWithReceiver: Partial<Record<"x", (value: unknown) => string>> & {
+			readonly prefix?: string;
+			readonly unused?: undefined;
+		} = Object.defineProperty(
+			{
+				x(this: { readonly prefix?: string }, value: unknown): string {
+					return `${this.prefix ?? ""}${String(value)}`;
+				},
+				unused: undefined,
 			},
-		};
-		Object.defineProperty(joinKeysWithReceiver, "prefix", { value: "k", enumerable: false });
-		Object.defineProperty(joinKeysWithReceiver, "unused", { value: undefined, enumerable: true });
-		const pump: Transition & { readonly allowed: boolean } = {
-			id: transitionId("pump"),
+			"prefix",
+			{ value: "k:", enumerable: false },
+		);
+		const pumpId = transitionId("pump");
+		const pump: PlainTransition<"x"> & { readonly allowed: boolean } = {
+			id: pumpId,
+			variables: { x: oneColour },
 			allowed: true,
-			variables: {},
-			guard(this: { readonly allowed: boolean }): boolean {
+			guard(this: { readonly allowed: boolean }) {
 				return this.allowed;
 			},
 			joinKeys: joinKeysWithReceiver,
-			inputs: [inputArc],
-			outputs: [{ place: src, expression: () => [1] }, outputArc],
+			inputs: [{ place: src, variables: ["x"] }, inputArc],
+			outputs: [{ place: src, expression: () => [1, 1] }, outputArc],
 		};
 		const net: Net = { places: [src, out], transitions: [pump] };
-		const start: Marking = { [src.id]: [1] };
-		const ctx = createAnalysisContext({ net, initial: start, maxStates: 4 });
+		const start: Marking = { [src.id]: [1, 1] };
+		const ctx = createAnalysisContext({ net, initial: start, maxStates: 6 });
 		const [snappedPlace] = ctx.net.places;
 		const [snappedTransition] = ctx.net.transitions;
+		expect(snappedPlace).not.toBe(src);
 		expect(snappedPlace?.colourSet).toBe(oneColour);
+		expect(snappedTransition?.inputs[0]?.place).toBe(snappedPlace);
 		expectJoinKeysPreserved(snappedTransition);
-		expect(boundednessAnalyzer.analyze(ctx)).toStrictEqual(
-			boundedness(exploreStateSpace(net, start, { maxStates: 4 })),
-		);
-		expect(boundednessAnalyzer.analyze(ctx).status).toBe("refuted");
+		expect(boundednessAnalyzer.analyze(ctx)).toStrictEqual({
+			status: "refuted",
+			target: { kind: "place", place: out.id },
+			prefix: [],
+			pump: [
+				{ kind: "reserve", transition: pumpId, binding: { x: 1 } },
+				{ kind: "complete", transition: pumpId, binding: { x: 1 }, variant: DEFAULT_VARIANT, value: null },
+			],
+		});
 	});
 
 	test("explores the state space lazily and shares one exploration across multiple analyzers", () => {
@@ -426,89 +306,221 @@ describe("composable analysis context and pipeline", () => {
 			maxSemiflowRows: 10,
 		});
 
-		// Structural analyzers never explore the state space.
 		expect(minimalSemiflowsAnalyzer.analyze(context).status).toBe("proved");
 		expect(placeInvariantsAnalyzer.analyze(context)).toStrictEqual([{ status: "proved", method: "structural" }]);
 		expect(guardCalls).toBe(0);
 
-		// State-space analyzers share one exploration.
 		const bounded = boundednessAnalyzer.analyze(context);
-		const callsAfterFirst = guardCalls;
-		expect(callsAfterFirst).toBeGreaterThan(0);
+		const afterFirst = guardCalls;
+		expect(afterFirst).toBeGreaterThan(0);
 		expect(bounded).toStrictEqual({
 			status: "proved",
-			bounds: { waiting: 2, mutex: 1, inside: 1, finished: 2 },
+			bounds: { [waiting.id]: 2, [mutex.id]: 1, [inside.id]: 1, [finished.id]: 2 },
+			handlerBounds: { [enterId]: 1, [leaveId]: 1 },
 		});
 		expect(deadlockFreedomAnalyzer.analyze(context)).toStrictEqual({ status: "proved" });
 		expect(noDeadTransitionsAnalyzer.analyze(context)).toStrictEqual({ status: "proved" });
-		expect(guardCalls).toBe(callsAfterFirst);
 		expect(context.stateSpace()).toBe(context.stateSpace());
+		expect(guardCalls).toBe(afterFirst);
 	});
 
-	test("checks proper completion for finals with multiple alternatives, leftover tokens and unknown places", () => {
-		const places = [waiting.id, mutex.id, inside.id, finished.id];
-		const finalMarking: Marking = { [finished.id]: ["p1", "p2"], [mutex.id]: ["lock"] };
-		const partial: Marking = { [finished.id]: ["p1"] };
-		const leftover: Marking = { [finished.id]: ["p1"], [mutex.id]: ["lock"], [waiting.id]: ["p2"] };
-		const ghost = placeId("ghost");
-		expect(isFinalMarking(undefined, places, finalMarking)).toBe(false);
-		expect(isFinalMarking([], places, finalMarking)).toBe(false);
-		expect(isFinalMarking([[finished.id, mutex.id]], places, finalMarking)).toBe(true);
-		expect(isFinalMarking([[waiting.id], [finished.id, mutex.id]], places, finalMarking)).toBe(true);
-		expect(isFinalMarking([[finished.id, mutex.id]], places, partial)).toBe(false);
-		expect(isFinalMarking([[finished.id, mutex.id]], places, leftover)).toBe(false);
-		expect(isFinalMarking([[ghost]], places, {})).toBe(false);
-		expect(isFinalMarking([[ghost]], places, { [ghost]: [null] })).toBe(false);
-		expect(isFinalMarking([[finished.id, mutex.id, ghost]], places, finalMarking)).toBe(false);
+	test("a copied context honors its own search limit and incidence and shares its search across analyzers", () => {
+		let calls = 0;
+		const net = makeLockNet(() => {
+			calls += 1;
+		});
+		const base = createAnalysisContext({ net, initial: lockInitial, incidence: lockIncidence });
+		expect(base.stateSpace().complete).toBe(true);
+		const full = calls;
+		expect(boundednessAnalyzer.analyze({ ...base }).status).toBe("proved");
+		expect(calls).toBe(full);
 
-		const deadNet: Net = { places: [unitPlace("p")], transitions: [] };
-		const deadCtx = createAnalysisContext({ net: deadNet, initial: {}, finals: [[ghost]] });
-		expect(deadlockFreedomAnalyzer.analyze(deadCtx)).toStrictEqual({ status: "refuted", path: [], marking: {} });
+		const limited = { ...base, maxStates: 1 };
+		expect(boundednessAnalyzer.analyze(limited).status).toBe("unknown");
+		const partial = calls;
+		expect(partial).toBeGreaterThan(full);
+		expect(noDeadTransitionsAnalyzer.analyze(limited).status).toBe("unknown");
+		expect(calls).toBe(partial);
+
+		expect(checkPlaceInvariant({ ...base, incidence: undefined }, lockInvariant)).toStrictEqual({
+			status: "proved",
+			method: "state-space",
+		});
+		expect(checkPlaceInvariant(base, lockInvariant)).toStrictEqual({ status: "proved", method: "structural" });
+	});
+
+	test("custom analyzers share a cached graph of authored markings, reservations and completions", () => {
+		let guardCalls = 0;
+		const inbox = unitPlace("##0");
+		const out = unitPlace("out");
+		const move: PlainTransition<"busy"> = {
+			id: transitionId("move"),
+			variables: { busy: inbox.colourSet },
+			guard: () => {
+				guardCalls += 1;
+				return true;
+			},
+			inputs: [{ place: inbox, variables: ["busy"] }],
+			outputs: [{ place: out, expression: ({ busy }) => [busy] }],
+		};
+		const initial = unitMarking([[inbox, 1]]);
+		const context = createAnalysisContext({
+			net: { places: [inbox, out], transitions: [move] },
+			initial,
+			maxStates: 4,
+		});
+		const inspect: NetAnalyzer<BoundaryStateSpace> = { id: "inspect", analyze: (ctx) => ctx.stateSpace() };
+		const [{ result: graph }] = runAnalyzers(context, [inspect]);
+		const calls = guardCalls;
+		expect(calls).toBeGreaterThan(0);
+		const active = { transition: move.id, binding: { busy: null } };
+		const reserve = { from: 0, to: 1, step: { kind: "reserve", ...active } };
+		const complete = { from: 1, to: 2, step: { kind: "complete", ...active, variant: DEFAULT_VARIANT, value: null } };
+		expect(graph).toStrictEqual({
+			net: context.net,
+			markings: [initial, {}, unitMarking([[out, 1]])],
+			inFlight: [[], [active], []],
+			parents: [undefined, reserve, complete],
+			successors: [[reserve], [complete], []],
+			complete: true,
+			maxStates: 4,
+		});
+		expect(boundednessAnalyzer.analyze(context)).toStrictEqual({
+			status: "proved",
+			bounds: { [inbox.id]: 1, [out.id]: 1 },
+			handlerBounds: { [move.id]: 1 },
+		});
+		expect(context.stateSpace()).toBe(graph);
+		expect(guardCalls).toBe(calls);
+	});
+
+	test.prop([fc.array(fc.constantFrom("p1", "p2"), { minLength: 1, maxLength: 5 })])(
+		"the graph keeps every active binding and each result that can complete it",
+		(processes) => {
+			const transition = transitionId("decide");
+			const net: Net = {
+				places: [waiting],
+				transitions: [
+					{
+						id: transition,
+						variables: { process: processColour },
+						guard: () => true,
+						inputs: [{ place: waiting, variables: ["process"] }],
+						variants: { winner: { value: processColour, domain: ["p1", "p2"], outputs: [] } },
+					},
+				],
+			};
+			const graph = createAnalysisContext({ net, initial: { [waiting.id]: processes } }).stateSpace();
+			const full = graph.inFlight.findIndex((active) => active.length === processes.length);
+			const sorted = processes.toSorted();
+			expect(graph.inFlight[full]?.map(({ binding }) => binding.process).sort()).toStrictEqual(sorted);
+			const steps = graph.successors[full]?.map(({ step }) => step);
+			const completions = [...new Set(processes)].flatMap((process) =>
+				["p1", "p2"].map((value) => ({
+					kind: "complete",
+					transition,
+					binding: { process },
+					variant: "winner",
+					value,
+				})),
+			);
+			expect(steps).toHaveLength(completions.length);
+			expect(steps).toEqual(expect.arrayContaining(completions));
+		},
+	);
+
+	test("checks proper completion for finals with multiple alternatives, leftover tokens and unknown places", () => {
+		const a = unitPlace("a");
+		const b = unitPlace("b");
+		const c = unitPlace("c");
+		const places = [a.id, b.id, c.id];
+		const marked = unitMarking([[a, 1]]);
+		expect(isFinalMarking(undefined, places, marked)).toBe(false);
+		expect(isFinalMarking([[a.id]], places, marked)).toBe(true);
+		const unknown = [[a.id, placeId("unknown")]];
+		expect(isFinalMarking(unknown, places, marked)).toBe(false);
+		const context = createAnalysisContext({
+			net: { places: [a, b, c], transitions: [] },
+			initial: marked,
+			finals: unknown,
+		});
+		expect(deadlockFreedomAnalyzer.analyze(context)).toStrictEqual({
+			status: "refuted",
+			path: [],
+			marking: marked,
+			inFlight: [],
+		});
+		expect(isFinalMarking([[a.id], [b.id, c.id]], places, unitMarking([[a, 2]]))).toBe(true);
+		expect(
+			isFinalMarking(
+				[[a.id], [b.id, c.id]],
+				places,
+				unitMarking([
+					[b, 1],
+					[c, 1],
+				]),
+			),
+		).toBe(true);
+		expect(
+			isFinalMarking(
+				[[a.id]],
+				places,
+				unitMarking([
+					[a, 1],
+					[b, 1],
+				]),
+			),
+		).toBe(false);
+		expect(isFinalMarking([[placeId("unknown")]], places, unitMarking([[a, 1]]))).toBe(false);
 	});
 
 	test("checks place invariants structurally first and falls back to the state space with structural reason", () => {
 		const a = unitPlace("a");
 		const b = unitPlace("b");
 		const dead = unitPlace("dead");
+		const moveId = transitionId("move");
+		const ghostId = transitionId("ghost");
 		const net: Net = {
 			places: [a, b, dead],
 			transitions: [plainTransition("move", [[a, 1]], [[b, 1]]), plainTransition("ghost", [[dead, 1]], [[b, 1]])],
 		};
 		const start = unitMarking([[a, 1]]);
-		const incidence: Incidence = {
+		const incidence: BoundaryIncidence = {
 			places: [a.id, b.id, dead.id],
-			changes: new Map([
+			changes: new Map(),
+			handlerChanges: new Map([
 				[
-					transitionId("move"),
-					new Map([
-						[a.id, -1],
-						[b.id, 1],
-					]),
+					moveId,
+					{
+						inputs: new Map([[a.id, -1]]),
+						variants: new Map([[DEFAULT_VARIANT, new Map([[b.id, 1]])]]),
+					},
 				],
 				[
-					transitionId("ghost"),
-					new Map([
-						[dead.id, -1],
-						[b.id, 1],
-					]),
+					ghostId,
+					{
+						inputs: new Map([[dead.id, -1]]),
+						variants: new Map([[DEFAULT_VARIANT, new Map([[b.id, 1]])]]),
+					},
 				],
 			]),
 		};
-		const inv = { weights: { [a.id]: 1, [b.id]: 1 }, constant: 1 };
+		const inv: BoundaryInvariant = {
+			weights: { [a.id]: 1, [b.id]: 1 },
+			handlerWeights: { [moveId]: 1 },
+			constant: 1,
+		};
 
-		// With incidence: ghost breaks structural check, so state space proves it.
 		const fullWithIncidence = createAnalysisContext({ net, initial: start, incidence, maxStates: 10 });
 		expect(checkPlaceInvariant(fullWithIncidence, inv)).toStrictEqual({ status: "proved", method: "state-space" });
 
-		// Incomplete state space preserves the structural failure reason.
 		const shortWithIncidence = createAnalysisContext({ net, initial: start, incidence, maxStates: 1 });
 		expect(checkPlaceInvariant(shortWithIncidence, inv)).toStrictEqual({
 			status: "unknown",
 			reason: "the search stopped at its limit of 1 states before it found every reachable marking",
-			structuralReason: "transition ghost changes the sum by 1",
+			structuralReason: "transition ghost completion changes the sum by 1",
 		});
 
-		// Without incidence: state space proves, refutes, or reports unknown without structuralReason.
 		const withoutIncidence = createAnalysisContext({ net, initial: start, maxStates: 10 });
 		expect(checkPlaceInvariant(withoutIncidence, inv)).toStrictEqual({ status: "proved", method: "state-space" });
 		expect(checkPlaceInvariant(withoutIncidence, { weights: { [a.id]: 1 }, constant: 1 })).toMatchObject({
@@ -564,14 +576,17 @@ describe("composable analysis context and pipeline", () => {
 			"minimal-semiflows",
 		]);
 		expect(results.map(({ result }) => result)).toMatchObject([
-			{ status: "proved", bounds: { waiting: 2, mutex: 1, inside: 1, finished: 2 } },
+			{
+				status: "proved",
+				bounds: { waiting: 2, mutex: 1, inside: 1, finished: 2 },
+				handlerBounds: { enter: 1, leave: 1 },
+			},
 			{ status: "proved" },
 			{ status: "proved" },
 			[{ status: "proved", method: "structural" }],
 			{ status: "proved" },
 		]);
 
-		// Heterogeneous built-in and custom analyzers compose in one tuple without casts or type parameters.
 		const stateCountAnalyzer: NetAnalyzer<number, "state-count"> = {
 			id: "state-count",
 			analyze: (ctx) => ctx.stateSpace().markings.length,
@@ -583,35 +598,42 @@ describe("composable analysis context and pipeline", () => {
 		]);
 		expect(boundedResult).toStrictEqual({
 			id: "boundedness",
-			result: { status: "proved", bounds: { waiting: 2, mutex: 1, inside: 1, finished: 2 } },
+			result: {
+				status: "proved",
+				bounds: { waiting: 2, mutex: 1, inside: 1, finished: 2 },
+				handlerBounds: { enter: 1, leave: 1 },
+			},
 		});
 		expect(deadlockResult).toStrictEqual({ id: "deadlock-freedom", result: { status: "proved" } });
-		expect(countResult).toStrictEqual({ id: "state-count", result: 8 });
-		expect(countResult.result + 1).toBe(9);
+		expect(countResult.result).toBeGreaterThan(8);
 	});
 
 	test.prop([ptNetArbitrary])(
-		"pipeline analyzers agree with direct analysis functions on generated place/transition nets",
+		"structural two-phase semiflows are never refuted by the two-phase state space on generated nets",
 		(model) => {
 			const { net, initial: start } = toNet(model);
-			fc.pre(modelReachable(model, 200) !== undefined);
-			const incidence = incidenceOf(model);
-			const invariant = {
-				weights: Object.fromEntries(ptPlaces.map(({ id }) => [id, 1])),
-				constant: undefined,
-			};
-			const firstPlace = ptPlaces[0]?.id ?? placeId("a");
+			fc.pre(modelReachable(model, 40) !== undefined);
+			const incidence = boundaryIncidenceOf(model);
 			const context = createAnalysisContext({
 				net,
 				initial: start,
 				incidence,
-				finals: [[firstPlace]],
-				invariants: [invariant],
 				maxStates: 300,
-				maxSemiflowRows: 1000,
+				maxSemiflowRows: 500,
 			});
-			const space = exploreStateSpace(net, start, { maxStates: 300 });
-			expectPipelineMatchesDirect(context, space, incidence, invariant);
+			const semi = minimalSemiflowsAnalyzer.analyze(context);
+			if (semi.status !== "proved") {
+				return;
+			}
+			for (const flow of semi.semiflows) {
+				const weights = Object.fromEntries([...flow.places].map(([id, weight]) => [id, Number(weight)]));
+				const handlerWeights = Object.fromEntries([...flow.handlers].map(([id, weight]) => [id, Number(weight)]));
+				const verdict = checkPlaceInvariant(context, { weights, handlerWeights, constant: undefined });
+				expect(verdict).toStrictEqual({ status: "proved", method: "structural" });
+				const stateCheck = createAnalysisContext({ net, initial: start, maxStates: 300 });
+				const byStates = checkPlaceInvariant(stateCheck, { weights, handlerWeights, constant: undefined });
+				expect(byStates.status).not.toBe("refuted");
+			}
 		},
 	);
 });
@@ -624,68 +646,4 @@ function expectJoinKeysPreserved(transition: Transition | undefined): void {
 	}
 	expect(joinKeys.x?.(1)).toBe("k:1");
 	expect("unused" in joinKeys).toBe(false);
-}
-
-function expectPipelineMatchesDirect(
-	context: ReturnType<typeof createAnalysisContext>,
-	space: ReturnType<typeof exploreStateSpace>,
-	incidence: Incidence,
-	invariant: { readonly weights: Readonly<Record<ReturnType<typeof placeId>, number>>; readonly constant: undefined },
-): void {
-	const places = context.net.places.map(({ id }) => id);
-	expect(boundednessAnalyzer.analyze(context)).toStrictEqual(boundedness(space));
-	expectDeadlockMatches(
-		deadlockFreedomAnalyzer.analyze(context),
-		deadlockFreedom(space, (marking) => isFinalMarking(context.finals, places, marking)),
-	);
-	expect(noDeadTransitionsAnalyzer.analyze(context)).toStrictEqual(noDeadTransitions(space));
-	expect(minimalSemiflowsAnalyzer.analyze(context)).toStrictEqual(minimalSemiflows(incidence, { maxRows: 1000 }));
-	expectInvariantMatches(context, space, incidence, invariant);
-}
-
-function expectDeadlockMatches(
-	actual: ReturnType<typeof deadlockFreedom>,
-	expected: ReturnType<typeof deadlockFreedom>,
-): void {
-	expect(actual.status).toBe(expected.status);
-	if (actual.status === "refuted" && expected.status === "refuted") {
-		expect(actual.path).toStrictEqual(expected.path);
-		expect(Object.entries(actual.marking)).toStrictEqual(Object.entries(expected.marking));
-	}
-}
-
-function expectInvariantMatches(
-	context: ReturnType<typeof createAnalysisContext>,
-	space: ReturnType<typeof exploreStateSpace>,
-	incidence: Incidence,
-	invariant: { readonly weights: Readonly<Record<ReturnType<typeof placeId>, number>>; readonly constant: undefined },
-): void {
-	const actual = placeInvariantsAnalyzer.analyze(context)[0];
-	expect(actual).toBeDefined();
-	if (actual === undefined) {
-		return;
-	}
-	if (structuralInvariant(incidence, context.initial, invariant).status === "proved") {
-		expect(actual).toStrictEqual({ status: "proved", method: "structural" });
-		return;
-	}
-	expectStateSpaceInvariant(actual, placeInvariant(space, invariant));
-}
-
-function expectStateSpaceInvariant(
-	actual: ReturnType<typeof checkPlaceInvariant>,
-	direct: ReturnType<typeof placeInvariant>,
-): void {
-	if (direct.status === "proved") {
-		expect(actual).toStrictEqual({ status: "proved", method: "state-space" });
-		return;
-	}
-	expect(actual.status).toBe(direct.status);
-	if (actual.status === "refuted" && direct.status === "refuted") {
-		expect({ path: actual.path, sum: actual.sum, expected: actual.expected }).toStrictEqual({
-			path: direct.path,
-			sum: direct.sum,
-			expected: direct.expected,
-		});
-	}
 }

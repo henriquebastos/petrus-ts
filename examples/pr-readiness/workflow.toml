@@ -62,7 +62,7 @@ timeoutVariant = "failed"
 [[ingress]]
 id = "local-git"
 kind = "git.local"
-place = "review.commits"
+source = "review.git_commit"
 
 [ingress.config]
 repoPath = "."

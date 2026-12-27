@@ -1,7 +1,7 @@
-import type { Batch } from "@petrus/runtime";
+import type { SourceEvent } from "@petrus/runtime";
 import type { Static } from "@earendil-works/pi-schema";
 import { compile, int, lit, obj, str, unknown } from "@earendil-works/pi-schema";
-import { comments, free } from "./net.ts";
+import { commented, opened } from "./net.ts";
 
 /**
  * One webhook delivery as the app's HTTP edge receives it: the `X-GitHub-Delivery` header, the `X-GitHub-Event`
@@ -31,6 +31,8 @@ const Commented = obj(
 const isOpened = compile(Opened).check;
 const isCommented = compile(Commented).check;
 
+type Batch = { readonly requestId: string; readonly events: readonly SourceEvent[] };
+
 export type Translated =
 	| { readonly kind: "batch"; readonly batch: Batch }
 	| { readonly kind: "ignored"; readonly reason: string };
@@ -49,14 +51,20 @@ export function toBatch(delivery: Delivery): Translated {
 	if (event === "pull_request" && isOpened(payload)) {
 		const pull = { repo: payload.repository.id, pr: payload.pull_request.number };
 		const requestId = `pull-request:${String(pull.repo)}/${String(pull.pr)}`;
-		return { kind: "batch", batch: { requestId, tokens: { [free.id]: [pull] } } };
+		return {
+			kind: "batch",
+			batch: { requestId, events: [{ transition: opened.id, result: { variant: "ok", value: pull } }] },
+		};
 	}
 	if (event === "issue_comment" && isCommented(payload)) {
 		const { repository: repo, issue, comment } = payload;
 		const token = { repo: repo.id, pr: issue.number, comment: comment.id, author: comment.user.id };
 		return {
 			kind: "batch",
-			batch: { requestId: `comment:${String(comment.id)}`, tokens: { [comments.id]: [token] } },
+			batch: {
+				requestId: `comment:${String(comment.id)}`,
+				events: [{ transition: commented.id, result: { variant: "ok", value: token } }],
+			},
 		};
 	}
 	return { kind: "ignored", reason: `${event} is not an opened pull request or a new pull request comment` };

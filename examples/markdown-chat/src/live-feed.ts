@@ -14,7 +14,7 @@ export type LiveFeed = {
 	readonly opening: () => readonly LiveMessage[];
 	/** Calls the listener with each message that comes after; the function it returns ends this. */
 	readonly listen: (listener: (message: LiveMessage) => void) => () => void;
-	/** A line that the host prints on the terminal, as a note for the displays. It is no entry of the instance's log. */
+	/** A line that the host prints on the terminal, as a note for the displays. */
 	readonly note: (text: string) => void;
 	/**
 	 * Puts the notes that earlier runs of the host stored before those of this run, and counts `seq` from 0 over
@@ -37,13 +37,18 @@ export type LiveFeed = {
 	readonly setSnapshot: (snapshot: () => LiveMessage) => void;
 };
 
-/** The number of frames that a display has after this message, or `undefined` when the message leaves it as it is. */
-function frameCountAfter(message: LiveMessage): number | undefined {
-	if (message.type === "recording") return message.recording.frames.length;
-	if (message.type === "frames") return message.from + message.frames.length;
-	// These kinds leave the number as it is. A new kind of message does not compile until it is named here or above.
-	message.type satisfies "note" | "starting" | "failed";
+type Anchor = Pick<ViewNote, "position" | "revisionSeq">;
+
+function anchorAfter(message: LiveMessage): Anchor | undefined {
+	if (message.type === "recording") return anchor(0, message.recording.frames);
+	if (message.type === "frames" && message.frames.length > 0) return anchor(message.from, message.frames);
 	return undefined;
+}
+
+function anchor(from: number, frames: readonly { readonly seq?: number }[]): Anchor {
+	const revisionSeq = frames.at(-1)?.seq;
+	const position = from + frames.length;
+	return revisionSeq === undefined ? { position } : { position, revisionSeq };
 }
 
 /**
@@ -53,13 +58,13 @@ function frameCountAfter(message: LiveMessage): number | undefined {
  */
 export function createLiveFeed(clock: Clock): LiveFeed {
 	let snapshot = (): LiveMessage => ({ type: "starting" });
-	let frameCount = 0;
+	let current: Anchor = { position: 0 };
 	let notes: ViewNote[] = [];
 	// Until the host has read the stored notes, the feed holds the notes of this run and nothing stores them.
 	let store: (note: ViewNote) => void = () => undefined;
 	const listeners = new Set<(message: LiveMessage) => void>();
 	const emit = (message: LiveMessage): void => {
-		frameCount = frameCountAfter(message) ?? frameCount;
+		current = anchorAfter(message) ?? current;
 		for (const listener of listeners) listener(message);
 	};
 	const noteMessage = (note: ViewNote, seq: number): LiveMessage => ({ type: "note", seq, note });
@@ -72,10 +77,13 @@ export function createLiveFeed(clock: Clock): LiveFeed {
 			};
 		},
 		note: (text) => {
-			// `position` counts the frames that this feed has sent, not the entries of the log: 0 until the follower
-			// gives its snapshot, and 1 until its first read. So the lines of a start after a restart sit at the start
-			// of the recording, after stored notes with larger positions.
-			const note = { position: frameCount, at: clock.now(), source: "host", text };
+			// The frame count stops increasing when the window slides. Keep the exact sequence too.
+			const note = {
+				...current,
+				at: clock.now(),
+				source: "host",
+				text,
+			};
 			notes.push(note);
 			emit(noteMessage(note, notes.length - 1));
 			store(note);

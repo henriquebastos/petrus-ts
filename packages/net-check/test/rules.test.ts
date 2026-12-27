@@ -2,8 +2,8 @@ import { describe, expect, test } from "vitest";
 import { createAnalysisContext } from "@petrus/net-analysis";
 import type { DeclaredInvariant, LoweredNet } from "@petrus/net-text";
 import { readNet } from "@petrus/net-text";
-import { placeId, transitionId } from "@petrus/petri-net";
-import type { CheckContext, CheckRule } from "../src/index.ts";
+import { DEFAULT_VARIANT, placeId, transitionId } from "@petrus/petri-net";
+import type { CheckContext, CheckRule, Finding } from "../src/index.ts";
 import {
 	boundednessRule,
 	checkLoweredNet,
@@ -17,6 +17,7 @@ import {
 	noDeadTransitionsRule,
 	placeInvariantsRule,
 } from "../src/index.ts";
+import { unboundedFinding } from "../src/rules.ts";
 
 const lockSource = `net lock
 (waiting) -> [enter] -> (busy) -> [leave] -> (done)
@@ -25,7 +26,7 @@ const lockSource = `net lock
 marking initial (waiting) <- ()
 marking initial (mutex) <- ()
 final (done) + (mutex)
-invariant "one lock" (mutex) + (busy) = 1
+invariant "one lock" (mutex) + (busy) + [enter] + [leave] = 1
 `;
 
 describe("composable check rules", () => {
@@ -109,7 +110,7 @@ describe("composable check rules", () => {
 		expect(seenSpaces[0]).toBe(seenSpaces[1]);
 		expect(okReport.diagnostics.map(({ code, message }) => ({ code, message }))).toStrictEqual([
 			{ code: "PA301", message: "the net is bounded (proved on the state space)" },
-			{ code: "PA901", message: "explored 3 states" },
+			{ code: "PA901", message: "explored 5 states" },
 		]);
 
 		// Non-PA301 errors do not annotate warnings as unbounded.
@@ -122,6 +123,30 @@ describe("composable check rules", () => {
 		expect(warning?.severity).toBe("warning");
 		expect(warning?.message).not.toContain("the net is unbounded");
 		expect(warning?.details).toStrictEqual([]);
+	});
+
+	test("custom rules see only the authored net, bindings and steps", () => {
+		const inspect: CheckRule = {
+			id: "inspect",
+			code: "PA901",
+			check: ({ analysis, lowered }) => {
+				const graph = analysis.stateSpace();
+				expect(graph.net).toBe(lowered.net);
+				expect(graph.markings).toStrictEqual([{ inbox: [null] }, {}, { done: [null] }]);
+				const active = { transition: "route", binding: { item: null } };
+				expect(graph.inFlight).toStrictEqual([[], [active], []]);
+				expect(graph.successors.flat().map(({ step }) => step)).toStrictEqual([
+					{ kind: "reserve", ...active },
+					{ kind: "complete", ...active, variant: DEFAULT_VARIANT, value: null },
+				]);
+				return [];
+			},
+		};
+		const report = checkNet("(inbox) -item-> [route] -item-> (done)\nmarking initial (inbox) <- ()\n", {
+			maxStates: 10,
+			rules: [inspect, boundednessRule],
+		});
+		expect(report.diagnostics.map(({ code }) => code)).toStrictEqual(["PA301"]);
 	});
 
 	test("appends the unboundedness suffix only to built-in state-space warnings when boundednessRule refutes", () => {
@@ -163,7 +188,7 @@ describe("composable check rules", () => {
 			"[tick] -> (count)",
 			"(dead_p) -> [ghost] -> (on)",
 			"marking initial (on) <- ()",
-			'invariant "on" (on) = 1',
+			'invariant "on" (on) + [tick] = 1',
 		].join("\n");
 		const unboundedReport = checkNet(unboundedWithNonStructuralInv, {
 			maxStates: 5,
@@ -216,17 +241,18 @@ describe("composable check rules", () => {
 		const exactMaxWeightContext: CheckContext = {
 			lowered: base.value,
 			analysis: createAnalysisContext({
-				net: base.value.analysisNet,
+				net: base.value.net,
 				initial: {},
 				incidence: {
 					places: [a, b],
-					changes: new Map([
+					changes: new Map(),
+					handlerChanges: new Map([
 						[
 							transitionId("t"),
-							new Map([
-								[a, -1],
-								[b, Number.MAX_SAFE_INTEGER],
-							]),
+							{
+								inputs: new Map([[a, -1]]),
+								variants: new Map([[DEFAULT_VARIANT, new Map([[b, Number.MAX_SAFE_INTEGER]])]]),
+							},
 						],
 					]),
 				},
@@ -234,7 +260,7 @@ describe("composable check rules", () => {
 			netFile: undefined,
 		};
 		expect(minimalSemiflowsRule.check(exactMaxWeightContext)[0]?.details).toStrictEqual([
-			'invariant "a + b" 9007199254740991 (a) + (b) = 0',
+			'invariant "a + b + [t]" 9007199254740991 (a) + (b) + 9007199254740991 [t] = 0',
 		]);
 	});
 
@@ -297,7 +323,7 @@ describe("composable check rules", () => {
 		expectSnappedCheckContext(read.value, firstInvariant);
 	});
 
-	test("keeps handler lowered.net distinct from analysisNet and preserves record ColourSet identity for whyNotIn", () => {
+	test("preserves record ColourSet identity on handler nets for whyNotIn", () => {
 		const recordHandler = [
 			"colour Id = 1 | 2",
 			"colour Item = { id: Id }",
@@ -313,8 +339,7 @@ describe("composable check rules", () => {
 			throw new Error("expected recordHandler to read");
 		}
 		const recordCtx = createCheckContext(parsedRecord.value, { maxStates: 100 });
-		expect(recordCtx.lowered.net).not.toBe(recordCtx.lowered.analysisNet);
-		const inboxPlace = recordCtx.lowered.analysisNet.places.find(({ id }) => id === placeId("inbox"));
+		const inboxPlace = recordCtx.lowered.net.places.find(({ id }) => id === placeId("inbox"));
 		expect(inboxPlace).toBeDefined();
 		if (inboxPlace !== undefined) {
 			expect(recordCtx.lowered.whyNotIn(inboxPlace.colourSet, { id: 99 })).toContain("id");
@@ -338,22 +363,39 @@ handler [work]
 marking initial (waiting) <- "p1"
 marking initial (mutex) <- "lock"
 final (done) + (mutex), (failed) + (mutex)
-invariant "one holder" (mutex) + (work:busy) = 1
+invariant "one holder" (mutex) + [work] = 1
 `;
 
-	test("proves PA301-PA305 on analysisNet for a standalone handler net with 2PL invariant", () => {
+	test("proves PA301-PA305 for a standalone handler net with [h] invariant", () => {
 		const report = checkNet(handlerLock, { maxStates: 1000 });
 		expect(report.passed).toBe(true);
 		const lines = formatReport("h.pnet", report).trimEnd().split("\n");
 		expect(lines).toContain("h.pnet:1:1: note[PA301]: the net is bounded (proved on the state space)");
-		expect(lines).toContain("  (work:busy) holds at most 1");
+		expect(lines).toContain("  [work] holds at most 1");
 		expect(lines).toContain("h.pnet:1:1: note[PA303]: every transition can occur (proved on the state space)");
 		expect(lines).toContain(
 			'h.pnet:16:1: note[PA304]: invariant "one holder" holds in every reachable marking (proved structurally: each transition keeps the sum)',
 		);
 	});
 
-	test("points dead handler, dead variant and unbounded busy place findings at handler and variant spans", () => {
+	test("PA303 proves a variant from one retained result at the three-state limit", () => {
+		const source = `colour Item = "apple" | "pear"
+place (done): Item
+(ready) -> [pick]
+handler [pick]
+  variant fruit(f: Item): -f-> (done)
+marking initial (ready) <- ()
+final (done)
+`;
+		const check = (maxStates: number): readonly Finding[] =>
+			checkNet(source, { maxStates, rules: [noDeadTransitionsRule] }).diagnostics;
+		expect(check(2)).toMatchObject([{ code: "PA303", severity: "warning" }]);
+		const retained = check(3);
+		expect(retained).toMatchObject([{ code: "PA303", severity: "note", proof: "state-space" }]);
+		expect(retained).toStrictEqual(check(4));
+	});
+
+	test("points dead handler, dead variant and unbounded handler findings at handler and variant spans", () => {
 		const deadHandler = [
 			"net dead_handler",
 			"(idle) -> [run] -> (done)",
@@ -370,18 +412,115 @@ invariant "one holder" (mutex) + (work:busy) = 1
 			.filter((line) => line.includes("PA303"));
 		expect(deadLines).toStrictEqual([
 			"dead.pnet:4:1: error[PA303]: transition unused is dead: no reachable marking enables it",
-			"dead.pnet:5:3: error[PA303]: transition unused:ok is dead: no reachable marking enables it",
-			"dead.pnet:6:3: error[PA303]: transition unused:err is dead: no reachable marking enables it",
+			"dead.pnet:5:3: error[PA303]: variant ok of handler unused is dead: no reachable marking completes it",
+			"dead.pnet:6:3: error[PA303]: variant err of handler unused is dead: no reachable marking completes it",
 		]);
 
-		const unboundedBusy = ["net pump_handler", "handler [work]", "  variant ok: -> (done)"].join("\n");
-		const unboundedLines = formatReport("pump.pnet", checkNet(unboundedBusy, { maxStates: 20 }))
+		const unboundedBusy = [
+			"net pump_handler",
+			"(ready) -> [feed] -> (ready)",
+			"[feed] -> (work_in)",
+			"(work_in) -> [work]",
+			"handler [work]",
+			"  variant ok: -> (done)",
+			"marking initial (ready) <- ()",
+		].join("\n");
+		const unboundedLines = formatReport("pump.pnet", checkNet(unboundedBusy, { maxStates: 30 }))
 			.trimEnd()
 			.split("\n")
 			.filter((line) => line.includes("PA301"));
-		expect(unboundedLines).toStrictEqual([
-			"pump.pnet:2:1: error[PA301]: place work:busy is unbounded: a sequence of firings adds tokens to it and can repeat forever",
+		expect(unboundedLines[0]).toContain("error[PA301]: place work_in is unbounded");
+		// Search finds growth in (work_in) first. Reserving each new job instead grows [work].
+		expectUnboundedWork(unboundedBusy);
+
+		// A source transition alone is excluded from automatic exploration and never triggers false unboundedness.
+		const sourceAndRoute = [
+			"net source_and_route",
+			"handler [arrive]",
+			"  variant ok: -> (inbox)",
+			"(inbox) -> [route] -> (done)",
+			"marking initial (inbox) <- ()",
+			"final (done)",
+			'invariant "internal" (inbox) + [route] + (done) = 1',
+		].join("\n");
+		const sourceReport = checkNet(sourceAndRoute, { maxStates: 20 });
+		expect(sourceReport.passed).toBe(true);
+		const formattedSource = formatReport("src.pnet", sourceReport);
+		expect(formattedSource).toContain("every internal transition can occur (sources excluded)");
+		expect(formattedSource).toContain("each internal transition keeps the sum (sources excluded)");
+
+		// State-space fallback invariant on a net with sources also qualifies "(sources excluded)".
+		const fallbackWithSource = [
+			"net fallback_source",
+			"[seed] -> (p)",
+			"(p) -> [drain]",
+			'invariant "empty" (p) = 0',
+		].join("\n");
+		const fallbackFormatted = formatReport(
+			"fb.pnet",
+			checkNet(fallbackWithSource, { maxStates: 20, rules: [placeInvariantsRule] }),
+		);
+		expect(fallbackFormatted).toContain("proved on the state space (sources excluded)");
+	});
+
+	test("deadlock counterexample with in-flight activations omits expect quiescent so it remains replayable", () => {
+		const lowered = withEmptyNeverDomain();
+		const details = deadlockFreedomRule.check(createCheckContext(lowered, { maxStates: 10 }))[0]?.details ?? [];
+		expect(details.some((line) => line.includes("expect quiescent"))).toBe(false);
+		expect(details.some((line) => line.includes("expect [stuck] count 1"))).toBe(true);
+	});
+
+	test("PA305 distinguishes same-name place (work) and handler [work] without PT201 name collision", () => {
+		const sameName = [
+			"net same_name",
+			"(work) -> [work]",
+			"handler [work]",
+			"  variant ok: -> (work)",
+			"marking initial (work) <- ()",
+		].join("\n");
+		const report = checkNet(sameName, { maxStates: 50, rules: [minimalSemiflowsRule] });
+		const suggested = report.diagnostics.flatMap(({ details }) => details);
+		expect(suggested).toStrictEqual(['invariant "work + [work]" (work) + [work] = 1']);
+		expect(readNet(`${sameName}\n${suggested.join("\n")}\n`).ok).toBe(true);
+		const check = (declaration: string): readonly Finding[] =>
+			checkNet(`${sameName}\ninvariant "declared" ${declaration} = 2`, {
+				maxStates: 50,
+				rules: [minimalSemiflowsRule],
+			}).diagnostics;
+		expect(check("2 (work) + [work]")).toStrictEqual(report.diagnostics);
+		expect(check("2 (work) + 2 [work]")).toStrictEqual([]);
+	});
+
+	test("PA305 sorts semiflows by places + handlers, prints weighted [h] terms, and ignores zero handler weights", () => {
+		const weightedAndOrdered = [
+			"net weighted_handlers",
+			"(a) -> [step] -> (b)",
+			"(b) -> [back] -> (a)",
+			"(c) -> [h1]",
+			"handler [h1]",
+			"  variant ok: -> (c)",
+			"(c) -> [h2]",
+			"handler [h2]",
+			"  variant ok: -> (c)",
+			"(d) -2 * ()-> [pair]",
+			"handler [pair]",
+			"  variant ok: -2 * ()-> (d)",
+			"marking initial (a) <- ()",
+			"marking initial (c) <- ()",
+			"marking initial (d) <- 2 * ()",
+		].join("\n");
+		const report = checkNet(weightedAndOrdered, { maxStates: 100, rules: [minimalSemiflowsRule] });
+		const suggested = report.diagnostics.flatMap(({ details }) => details);
+		expect(suggested).toStrictEqual([
+			'invariant "d + [pair]" (d) + 2 [pair] = 2',
+			'invariant "c + [h1] + [h2]" (c) + [h1] + [h2] = 1',
+			'invariant "a + b + [step] + [back]" (a) + (b) + [step] + [back] = 1',
 		]);
+
+		// A declared invariant with 0 [h1] still matches (a) + (b) + [step] + [back] = 1 proportionally.
+		const withZeroHandler = `${weightedAndOrdered}\ninvariant "ab" (a) + (b) + [step] + [back] + 0 [h1] = 1\ninvariant "dd" (d) + 2 [pair] = 2\ninvariant "cc" (c) + [h1] + [h2] = 1\n`;
+		const covered = checkNet(withZeroHandler, { maxStates: 100, rules: [minimalSemiflowsRule] });
+		expect(covered.diagnostics).toStrictEqual([]);
 	});
 
 	test("checks composed nets via use/fuse and reports sub-module file paths and fuse spans", () => {
@@ -408,7 +547,7 @@ invariant "one holder" (mutex) + (work:busy) = 1
 					'use b = "./sub-b.pnet"',
 					"fuse a.out = b.ready",
 					"final (b.done)",
-					'invariant "conservation" (a.start) + (a.work:busy) + (a.out) + (b.done) = 1',
+					'invariant "conservation" (a.start) + [a.work] + (a.out) + [b.finish] + (b.done) = 1',
 				].join("\n"),
 			],
 		]);
@@ -462,7 +601,13 @@ function expectSnappedCheckContext(lowered: LoweredNet, firstInvariant: Declared
 	const mutableWeights = { ...firstInvariant.weights };
 	const mutableSpan = { ...firstInvariant.span };
 	const mutableInvariants = [
-		{ name: firstInvariant.name, weights: mutableWeights, constant: firstInvariant.constant, span: mutableSpan },
+		{
+			name: firstInvariant.name,
+			weights: mutableWeights,
+			handlerWeights: { ...firstInvariant.handlerWeights },
+			constant: firstInvariant.constant,
+			span: mutableSpan,
+		},
 	];
 	const mutableDelta = new Map(lowered.incidence.get(transitionId("enter")) ?? []);
 	const mutableIncidence = new Map([...lowered.incidence, [transitionId("enter"), mutableDelta]]);
@@ -475,7 +620,7 @@ function expectSnappedCheckContext(lowered: LoweredNet, firstInvariant: Declared
 		},
 		{ maxStates: 100 },
 	);
-	expect(snappedContext.lowered.net).toBe(snappedContext.lowered.analysisNet);
+	expect(snappedContext.lowered.net).toBe(snappedContext.analysis.net);
 	expect(snappedContext.lowered.incidence).toBe(snappedContext.analysis.incidence?.changes);
 	mutableInitialTokens.push(null, null);
 	mutableWeights[placeId("mutex")] = 99;
@@ -501,6 +646,51 @@ function expectSnappedFindings(snappedContext: CheckContext, firstInvariant: Dec
 		},
 	]);
 	expect(minimalSemiflowsRule.check(snappedContext)[0]?.details).toStrictEqual([
-		'invariant "waiting + busy + done" (waiting) + (busy) + (done) = 1',
+		'invariant "waiting + busy + done + [enter] + [leave]" (waiting) + (busy) + (done) + [enter] + [leave] = 1',
 	]);
+}
+
+function expectUnboundedWork(source: string): void {
+	const read = readNet(source);
+	if (!read.ok) throw new Error("expected a valid net");
+	const feed = transitionId("feed");
+	const work = transitionId("work");
+	const finding = unboundedFinding(
+		{
+			status: "refuted",
+			target: { kind: "handler", handler: work },
+			prefix: [],
+			pump: [
+				{ kind: "reserve", transition: feed, binding: {} },
+				{ kind: "complete", transition: feed, binding: {}, variant: DEFAULT_VARIANT, value: null },
+				{ kind: "reserve", transition: work, binding: {} },
+			],
+		},
+		read.value.sources,
+	);
+	expect(finding).toMatchObject({
+		code: "PA301",
+		severity: "error",
+		message:
+			"handler work is unbounded: a sequence of firings adds in-flight activations to it and can repeat forever",
+		span: { line: 5, column: 1 },
+		details: [
+			"path: nothing; the initial marking",
+			"repeat: reserve [feed]",
+			"repeat: complete [feed] done",
+			"repeat: reserve [work]",
+		],
+	});
+}
+
+function withEmptyNeverDomain(): LoweredNet {
+	const read = readNet(
+		"(p) -> [stuck]\nhandler [stuck]\n  variant never: -> (q)\nmarking initial (p) <- ()\nfinal (q)\n",
+	);
+	if (!read.ok) throw new Error("expected valid net");
+	const [handler] = read.value.handlers;
+	const never = handler?.variants.never;
+	if (handler === undefined || never === undefined) throw new Error("expected handler");
+	const updated = { ...handler, variants: { never: { ...never, domain: [] } } };
+	return { ...read.value, net: { places: read.value.net.places, transitions: [updated] }, handlers: [updated] };
 }

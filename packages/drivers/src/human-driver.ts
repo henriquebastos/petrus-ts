@@ -144,6 +144,7 @@ function buildHumanTask(params: HumanTaskParams): Task<ExecutionInput, HumanChec
 							createdAt,
 							deadlineAt,
 						}),
+						name,
 					);
 					return {
 						status: "sleeping",

@@ -2,14 +2,15 @@ import { watch } from "node:fs";
 import type { Schema } from "@earendil-works/pi-schema";
 import { bool, int, lit, obj, opt, str, union } from "@earendil-works/pi-schema";
 import type { Token } from "@petrus/petri-net";
-import { placeId } from "@petrus/petri-net";
+import { transitionId } from "@petrus/petri-net";
 import type { IngressEmit, IngressEnv, IngressExtension, IngressHandle, WatchDirectory } from "../ingress.ts";
 import { defineIngress } from "../ingress.ts";
 
 /** Configuration for the built-in `fs.watch` edge ingress sensor. */
 export type FsWatchSensorConfig = {
 	readonly directory: string;
-	readonly place: string;
+	readonly source: string;
+	readonly variant?: string;
 	readonly filename?: string;
 	readonly suffix?: string;
 	readonly settleMs?: number;
@@ -21,7 +22,8 @@ export type FsWatchSensorConfig = {
 /** Closed `pi-schema` for `fs.watch` sensor configuration. */
 export const fsWatchConfigSchema: Schema<FsWatchSensorConfig> = obj({
 	directory: str({ minLength: 1 }),
-	place: str({ minLength: 1 }),
+	source: str({ minLength: 1 }),
+	variant: opt(str({ minLength: 1 })),
 	filename: opt(str({ minLength: 1 })),
 	suffix: opt(str({ minLength: 1 })),
 	settleMs: opt(int({ minimum: 0 })),
@@ -31,6 +33,7 @@ export const fsWatchConfigSchema: Schema<FsWatchSensorConfig> = obj({
 });
 
 const DEFAULT_SETTLE_MS = 150;
+let nextWatcherActivation = 0;
 
 /** Default OS directory watcher backed by `node:fs` `watch` with `AbortController` teardown. */
 export const nodeWatchDirectory: WatchDirectory = (directory, onChange, onError) => {
@@ -70,7 +73,7 @@ function startFsWatchSensor(config: FsWatchSensorConfig, emit: IngressEmit, env:
 		},
 		env.onError,
 	);
-	if (config.emitInitial === true) {
+	if (config.emitInitial === true && env.restoring !== true) {
 		state.triggerImmediate(config.filename ?? null);
 	}
 	return {
@@ -88,6 +91,8 @@ type ReporterState = {
 };
 
 function createReporterState(config: FsWatchSensorConfig, emit: IngressEmit, env: IngressEnv): ReporterState {
+	nextWatcherActivation += 1;
+	const activation = nextWatcherActivation;
 	const settleMs = config.settleMs ?? DEFAULT_SETTLE_MS;
 	const prefix = resolveFsPrefix(config, env);
 	const queued: (string | null)[] = [];
@@ -113,9 +118,13 @@ function createReporterState(config: FsWatchSensorConfig, emit: IngressEmit, env
 			return;
 		}
 		counter += 1;
-		const requestId = `${prefix}:${env.bootId}:${String(counter)}`;
+		const requestId = `${prefix}:${env.bootId}:${String(activation)}:${String(counter)}`;
 		const token = buildFsToken(config, file, counter);
-		running = emit({ requestId, tokens: { [placeId(config.place)]: [token] } })
+		const variant = config.variant ?? (token === null ? "done" : "ok");
+		running = emit({
+			requestId,
+			events: [{ transition: transitionId(config.source), result: { variant, value: token } }],
+		})
 			.then(() => undefined, env.onError)
 			.then(finishEmit);
 	};

@@ -4,15 +4,13 @@
 
 ```ts
 
-import type { Binding } from '@petrus/petri-net';
 import type { ColourSet } from '@petrus/petri-net';
+import type { HandlerTransition } from '@petrus/petri-net';
 import type { Marking } from '@petrus/petri-net';
 import type { Net } from '@petrus/petri-net';
-import type { Place } from '@petrus/petri-net';
 import type { PlaceId } from '@petrus/petri-net';
 import type { Result } from '@petrus/petri-net';
 import type { Token } from '@petrus/petri-net';
-import type { Transition } from '@petrus/petri-net';
 import type { TransitionId } from '@petrus/petri-net';
 
 // @public
@@ -34,6 +32,7 @@ export type ChainNode = {
 export type DeclaredInvariant = {
     readonly name: string;
     readonly weights: Readonly<Record<PlaceId, number>>;
+    readonly handlerWeights: Readonly<Record<TransitionId, number>>;
     readonly constant: number;
     readonly span: Span;
 };
@@ -63,20 +62,9 @@ export function failExpecting(cursor: LineReader, what: string, found?: Lexeme |
 export function formatDiagnostic(file: string, diagnostic: Diagnostic): string;
 
 // @public
-export type HandlerResultArc = {
-    readonly place: Place;
-    readonly expression: (binding: Binding, value: Token) => readonly Token[];
-};
-
-// @public
-export type HandlerSpec = Omit<Transition, "outputs"> & {
-    readonly variants: Readonly<Record<string, HandlerVariant>>;
-};
-
-// @public
-export type HandlerVariant = {
-    readonly value: ColourSet;
-    readonly outputs: readonly HandlerResultArc[];
+export type HandlerIncidence = {
+    readonly inputs: ReadonlyMap<PlaceId, number>;
+    readonly variants: ReadonlyMap<string, ReadonlyMap<PlaceId, number>>;
 };
 
 // @public
@@ -102,12 +90,12 @@ export type Literal = {
 export type LoweredNet = {
     readonly name: string;
     readonly net: Net;
-    readonly analysisNet: Net;
-    readonly handlers: readonly HandlerSpec[];
+    readonly handlers: readonly HandlerTransition[];
     readonly initial: Marking;
     readonly finals: readonly (readonly PlaceId[])[] | undefined;
     readonly invariants: readonly DeclaredInvariant[];
     readonly incidence: ReadonlyMap<TransitionId, ReadonlyMap<PlaceId, number>>;
+    readonly handlerIncidence: ReadonlyMap<TransitionId, HandlerIncidence>;
     readonly sources: NetSources;
     readonly placeAliases: ReadonlyMap<PlaceId, PlaceId>;
     readonly whyNotIn: (colourSet: ColourSet, token: Token) => string | undefined;
@@ -135,6 +123,7 @@ export type NetSources = {
     readonly net: Span;
     readonly places: ReadonlyMap<PlaceId, Span>;
     readonly transitions: ReadonlyMap<TransitionId, Span>;
+    readonly variants: ReadonlyMap<TransitionId, ReadonlyMap<string, Span>>;
     readonly final: Span | undefined;
     readonly uses: ReadonlyMap<string, Span>;
     readonly fuses: ReadonlyMap<PlaceId, Span>;
@@ -273,6 +262,7 @@ export type Statement = {
 } | {
     readonly kind: "variant";
     readonly name: Name;
+    readonly param: VariantParam | undefined;
     readonly outputs: readonly VariantArc[];
     readonly span: Span;
 } | {
@@ -288,7 +278,7 @@ export type Statement = {
 } | {
     readonly kind: "invariant";
     readonly name: string;
-    readonly sum: readonly WeightedPlace[];
+    readonly sum: readonly WeightedTerm[];
     readonly constant: number;
     readonly span: Span;
 };
@@ -319,9 +309,16 @@ export type VariantArc = {
 };
 
 // @public
-export type WeightedPlace = {
+export type VariantParam = {
+    readonly name: Name;
+    readonly colour: Name;
+};
+
+// @public
+export type WeightedTerm = {
+    readonly kind: "place" | "handler";
     readonly weight: number;
-    readonly place: Name;
+    readonly name: Name;
 };
 
 // (No @packageDocumentation comment for this package)

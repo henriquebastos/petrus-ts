@@ -2,7 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
-import type { NetLayout, ViewNote } from "@petrus/net-view-model";
+import type { NetLayout, Recording, ViewCompletedFiring, ViewFrame, ViewNote } from "@petrus/net-view-model";
 import { Viewer } from "../src/index.ts";
 import { installLayoutFakes, layout, manualTimer, recordingOf } from "./fixture.ts";
 
@@ -339,8 +339,8 @@ test("a click on a history card or a tape tick moves the cursor, and the rail ke
 	render(viewer(5));
 	const cards = within(screen.getByRole("list", { name: "Run history" })).getAllByRole("button");
 	expect(cards.map((card) => card.getAttribute("aria-current"))).toStrictEqual([null, "step", null, null, null]);
-	expect(cards[3]?.textContent).toBe("f3producet2occurrenceorders −1free −1busy +1");
-	expect(cards[1]?.textContent).toBe("f1initial-orderst0ingressorders +5free +2enabledproduce");
+	expect(cards[3]?.textContent).toBe("f3produce → donet2completeorders −1free −1busy +1");
+	expect(cards[1]?.textContent).toBe("f1initial-orderst0externalorders +5free +2enabledproduce");
 	fireEvent.click(cards[3] ?? document.body);
 	expect(position()).toBe("3 / 4");
 	expect(cards.map((card) => card.getAttribute("aria-current"))).toStrictEqual([null, null, null, "step", null]);
@@ -361,11 +361,9 @@ test("a history card says that its marking change is derived, in a title and in 
 	);
 	// The name of a card keeps the kind and the deltas that the card shows.
 	const named = (name: RegExp): readonly Element[] => history.queryAllByRole("button", { name });
-	expect(named(/Marking change \(derived\): occurrence, orders −1, free −1, busy \+1/)).toStrictEqual([
-		cards[2],
-		cards[3],
-	]);
-	expect(named(/Marking change \(derived\): ingress, orders \+5, free \+2/)).toStrictEqual([cards[1]]);
+	expect(named(/Marking change \(derived\): reserve, orders −1, free −1, busy \+1/)).toStrictEqual([cards[2]]);
+	expect(named(/Marking change \(derived\): complete, orders −1, free −1, busy \+1/)).toStrictEqual([cards[3]]);
+	expect(named(/Marking change \(derived\): external, orders \+5, free \+2/)).toStrictEqual([cards[1]]);
 	expect(named(/Marking change \(derived\): initial$/)).toStrictEqual([cards[0]]);
 });
 
@@ -391,14 +389,14 @@ test("the page calls an entry of the runtime's log a frame, never a step or an e
 	expect(tape.querySelector(".tape-lane")?.textContent).toBe("frames");
 	expect(within(tape).getByRole("button", { name: "Go to frame 2: produce" })).toBeDefined();
 	expect(document.querySelector(".statusbar-note")?.textContent).toBe(
-		"5 nodes · 3 arcs · frames are log entries, not elapsed time",
+		"5 nodes · 3 arcs · frames show revisions, not elapsed time",
 	);
 	fireEvent.click(screen.getByRole("tab", { name: "Log" }));
 	expect(screen.getByRole("list", { name: "Host log" }).textContent).toBe("hostt0 · f0started");
 	fireEvent.click(screen.getByRole("tab", { name: "Node" }));
 	fireEvent.change(screen.getByRole("combobox"), { target: { value: "transition:produce" } });
 	expect(screen.getByText(/^Computed by Petrus TS at this frame\./)).toBeDefined();
-	expect(screen.getByText(/A frame does not identify a concurrent step or commit boundary\./)).toBeDefined();
+	expect(screen.getByText(/Each frame shows one committed revision\./)).toBeDefined();
 });
 
 test("the node tab names the host's committed marking without final, which a live run does not have", () => {
@@ -461,12 +459,107 @@ test("the LOG tab dims a note written after a later frame than the cursor's, and
 	expect(screen.getByText("The host supplied no log lines.")).toBeDefined();
 });
 
+function source(id: string, transition: string, order: string): ViewCompletedFiring {
+	return {
+		id,
+		transition,
+		binding: { order },
+		startedAt: 3,
+		completedAt: 3,
+		inputs: [],
+		tests: [],
+		variant: "done",
+		value: null,
+		outputs: [{ arcId: `${transition}:out`, place: "orders", tokens: [order] }],
+	};
+}
+
+function batch(seq: number, completed: readonly ViewCompletedFiring[]): ReactElement {
+	const marking = { orders: completed.flatMap(({ outputs }) => outputs.flatMap(({ tokens }) => tokens)) };
+	const frame: ViewFrame = {
+		kind: "external",
+		seq,
+		label: [...new Set(completed.map(({ transition }) => transition))].join(", "),
+		at: 3,
+		binding: completed[0]?.binding ?? {},
+		marking,
+		enabled: [],
+		inFlight: [],
+		started: completed.map(({ id }) => id),
+		completed,
+	};
+	const recording: Recording = {
+		...recordingOf(0),
+		nodes: [
+			{ id: "place:orders", name: "orders", kind: "place", detail: "Order" },
+			{ id: "transition:pay", name: "pay", kind: "transition", detail: "order", source: true },
+			{ id: "handler:hold", name: "hold", kind: "handler", detail: "order", source: true },
+		],
+		arcs: [
+			{ id: "pay:out", source: "transition:pay", target: "place:orders", label: "order" },
+			{ id: "hold:out", source: "handler:hold", target: "place:orders", label: "order" },
+		],
+		frames: [frame],
+		committedMarking: marking,
+	};
+	const positions = {
+		"place:orders": { x: 100, y: 0 },
+		"transition:pay": { x: 0, y: 0 },
+		"handler:hold": { x: 0, y: 100 },
+	};
+	return (
+		<Viewer recording={recording} layout={{ ...layout, positions }} timer={idle} feed={undefined} clock={undefined} />
+	);
+}
+
+const mixed = [source("pay/1", "pay", "tea"), source("hold/2", "hold", "milk"), source("pay/3", "pay", "coffee")];
+
+test("each source firing selects its transition and shows its own binding and outputs in batch order", () => {
+	render(batch(9, mixed));
+	expect(sentence()).toBe("source pay, hold");
+	const step = within(screen.getByRole("region", { name: "Frame inspector" }));
+	expect(step.queryByRole("button", { name: "pay, hold" })).toBeNull();
+	const firings = step.getAllByRole("group", { name: /^Firing /u });
+	expect(firings.map((group) => group.getAttribute("aria-label"))).toEqual([
+		"Firing pay/1",
+		"Firing hold/2",
+		"Firing pay/3",
+	]);
+	for (const firing of mixed) {
+		const row = within(step.getByRole("group", { name: `Firing ${firing.id}` }));
+		expect(row.getByText(firing.id)).toBeDefined();
+		expect(row.getByText("done")).toBeDefined();
+		expect(row.getByLabelText("Result value").textContent).toBe("null");
+		expect(row.getByLabelText("Frame binding").textContent).toBe(JSON.stringify(firing.binding));
+		expect(row.getByRole("region", { name: "Produced outputs" }).querySelector("pre")?.textContent).toBe(
+			JSON.stringify(firing.binding.order),
+		);
+		fireEvent.click(row.getByRole("button", { name: firing.transition }));
+		expect(screen.getByRole("combobox")).toHaveProperty(
+			"value",
+			firing.transition === "hold" ? "handler:hold" : "transition:pay",
+		);
+	}
+});
+
+test("a mounted inspector drops every repeated arc row when the revision changes", () => {
+	const { rerender } = render(batch(9, mixed));
+	const inspector = screen.getByRole("region", { name: "Frame inspector" });
+	const outputs = (): readonly string[] =>
+		Array.from(inspector.querySelectorAll("[data-arc-id] pre"), (row) => row.textContent);
+	expect(outputs()).toEqual(['"tea"', '"milk"', '"coffee"']);
+	rerender(batch(14, [source("hold/4", "hold", "cocoa")]));
+	expect(screen.getByRole("region", { name: "Frame inspector" })).toBe(inspector);
+	expect(outputs()).toEqual(['"cocoa"']);
+	expect(inspector.textContent).not.toMatch(/tea|milk|coffee|pay/u);
+});
+
 test("the frame inspector shows an occurrence's binding and its removed and added tokens as JSON per place", () => {
 	render(viewer(5));
 	press("]");
 	const step = within(screen.getByRole("region", { name: "Frame inspector" }));
 	expect(step.getByText("Frame 2 / 4")).toBeDefined();
-	expect(step.getByText("occurrence")).toBeDefined();
+	expect(step.getByText("reserve")).toBeDefined();
 	expect(step.getByLabelText("Frame binding").textContent).toBe('{"order":"o1","slot":"slot"}');
 	expect(step.getByText("Marking change: removed / added (derived)")).toBeDefined();
 	expect(step.getByRole("group", { name: "Removed tokens" }).textContent).toBe('Removedorders−1"o1"free−1"slot"');
@@ -580,6 +673,142 @@ test("a place shows one dot per token up to four and a count above that, and eac
 	expect(node("place:free").querySelectorAll('[role="img"][aria-label="1 token"]')).toHaveLength(1);
 });
 
+test("a reservation highlights all new starts but not earlier active firings", () => {
+	const run = recordingOf(1);
+	const reserve: ViewFrame = {
+		kind: "reserve",
+		opId: "produce/2",
+		label: "produce",
+		at: 1,
+		binding: {},
+		marking: {},
+		enabled: [],
+		started: ["produce/2", "idle/3"],
+		inFlight: [
+			{ opId: "check/1", transition: "check", binding: {} },
+			{ opId: "produce/2", transition: "produce", binding: {} },
+			{ opId: "idle/3", transition: "idle", binding: {} },
+		],
+	};
+	const nodes = [...run.nodes, { id: "handler:check", name: "check", kind: "handler" as const, detail: "" }];
+	const positions = { ...layout.positions, "handler:check": { x: 200, y: 200 } };
+	const recording = { ...run, nodes, frames: [...run.frames, reserve] };
+	render(
+		<Viewer
+			recording={recording}
+			layout={{ ...layout, positions }}
+			timer={idle}
+			feed={undefined}
+			clock={undefined}
+		/>,
+	);
+	press("]");
+	for (const id of ["transition:produce", "transition:idle", "handler:check"]) {
+		const current = node(id);
+		expect(current.getAttribute("data-in-flight")).toBe("1");
+		expect(current.getAttribute("data-active")).toBe(String(id !== "handler:check"));
+		expect(current.querySelector(".shape")?.getAttribute("data-flash")).toBe(String(id !== "handler:check"));
+	}
+});
+
+test("the inspector shows only new reservations in start order with their bindings and consumed inputs", () => {
+	const reserve: ViewFrame = {
+		kind: "reserve",
+		at: 1,
+		opId: "produce/2",
+		label: "produce",
+		binding: { order: "tea" },
+		marking: {},
+		enabled: [],
+		started: ["produce/2", "idle/3"],
+		inFlight: [
+			{
+				opId: "produce/1",
+				transition: "produce",
+				binding: { order: "milk" },
+				inputs: [{ arcId: "order", place: "orders", tokens: ["old"] }],
+			},
+			{
+				opId: "idle/3",
+				transition: "idle",
+				binding: { slot: "oven" },
+				inputs: [{ arcId: "slot", place: "free", tokens: ["hot"] }],
+			},
+			{
+				opId: "produce/2",
+				transition: "produce",
+				binding: { order: "tea" },
+				inputs: [{ arcId: "order", place: "orders", tokens: ["green"] }],
+			},
+		],
+	};
+	const recording = { ...recordingOf(0), frames: [reserve] };
+	render(<Viewer recording={recording} layout={layout} timer={idle} feed={undefined} clock={undefined} />);
+	const inspector = screen.getByRole("region", { name: "Frame inspector" });
+	expect(inspector.textContent).not.toMatch(/produce\/1|milk|old/u);
+	const groups = within(inspector).queryAllByRole("group", { name: /^Firing /u });
+	expect(groups.map((group) => group.getAttribute("aria-label"))).toEqual(["Firing produce/2", "Firing idle/3"]);
+	const rows = groups.map((group) => {
+		const row = within(group);
+		fireEvent.click(row.getByRole("button", { name: /^(produce|idle)$/u }));
+		return [
+			row.getByText(/^(produce\/2|idle\/3)$/u).textContent,
+			screen.getByRole("combobox").querySelector("option:checked")?.getAttribute("value"),
+			row.getByLabelText("Frame binding").textContent,
+			row.getByRole("region", { name: "Consumed inputs" }).querySelector("pre")?.textContent,
+		];
+	});
+	expect(rows).toEqual([
+		["produce/2", "transition:produce", '{"order":"tea"}', '"green"'],
+		["idle/3", "transition:idle", '{"slot":"oven"}', '"hot"'],
+	]);
+});
+
+test("a reservation without started uses its operation ID and keeps the frame binding without evidence", () => {
+	const reserve: ViewFrame = {
+		kind: "reserve",
+		opId: "produce/2",
+		label: "produce",
+		at: 1,
+		marking: {},
+		binding: { order: "tea" },
+		enabled: [],
+		inFlight: [
+			{ opId: "idle/1", transition: "idle", binding: { slot: "oven" } },
+			{
+				opId: "produce/2",
+				transition: "produce",
+				binding: { order: "tea" },
+				inputs: [{ arcId: "order", place: "orders", tokens: ["green"] }],
+			},
+		],
+	};
+	const recording = { ...recordingOf(0), frames: [reserve, { ...reserve, inFlight: [] }] };
+	render(<Viewer recording={recording} layout={layout} timer={idle} feed={undefined} clock={undefined} />);
+	const step = within(screen.getByRole("region", { name: "Frame inspector" }));
+	expect(step.queryByText("idle/1")).toBeNull();
+	expect(step.getByText('"green"')).toBeDefined();
+	press("]");
+	expect(step.getByText("produce/2")).toBeDefined();
+	expect(step.getByLabelText("Frame binding").textContent).toBe('{"order":"tea"}');
+	expect(step.queryByRole("region", { name: "Consumed inputs" })).toBeNull();
+});
+
+test("an inspection error marks enablement as unknown instead of disabled", () => {
+	const run = recordingOf(1);
+	const recording = { ...run, frames: run.frames.map((frame) => ({ ...frame, enabledError: "guard failed" })) };
+	const { rerender } = render(
+		<Viewer recording={recording} layout={layout} timer={idle} feed={undefined} clock={undefined} />,
+	);
+	expect(node("transition:idle").getAttribute("data-enabled")).toBe("unknown");
+	expect(tip("transition:idle")).toContain("enablement unknown");
+	expect(tip("transition:idle")).not.toContain("not enabled");
+	expect(screen.getByRole("region", { name: "Inspection error" }).textContent).toContain("guard failed");
+	rerender(viewer(1));
+	expect(node("transition:idle").getAttribute("data-enabled")).toBe("false");
+	expect(tip("transition:idle")).toContain("not enabled");
+});
+
 test("a new layout under the same key moves the nodes to its positions", () => {
 	const corner = (id: string): string | undefined =>
 		document.querySelector<HTMLElement>(`.react-flow__node[data-id="${id}"]`)?.style.transform;
@@ -623,4 +852,115 @@ test("the tape of a recording without frames has no tick, and no mark at a place
 	render(viewer(2));
 	const marks = [...document.querySelectorAll<HTMLElement>(".tape-cursor")].map((mark) => mark.style.left);
 	expect(marks).toStrictEqual(["75%"]);
+});
+
+test("renders handler nodes with in-flight badges, reserve/complete inspector details, and variant history labels", () => {
+	const handlerRecording = {
+		format: "petrus-recording-2" as const,
+		source: "handler fixture",
+		title: "Handler flow",
+		nodes: [
+			{ id: "place:inbox", name: "inbox", kind: "place" as const, detail: "Item" },
+			{ id: "handler:check", name: "check", kind: "handler" as const, detail: "item" },
+			{ id: "place:reports", name: "reports", kind: "place" as const, detail: "Report" },
+		],
+		arcs: [
+			{ id: "in", source: "place:inbox", target: "handler:check", label: "item" },
+			{ id: "out", source: "handler:check", target: "place:reports", label: "pass | warn" },
+		],
+		frames: [
+			{ kind: "initial" as const, label: "Empty", at: null, binding: {}, marking: {}, enabled: [], inFlight: [] },
+			{
+				kind: "reserve" as const,
+				label: "check",
+				opId: "check/1",
+				at: 1,
+				binding: { item: "pr-1" },
+				marking: {},
+				enabled: [],
+				inFlight: [{ opId: "check/1", transition: "check", binding: { item: "pr-1" } }],
+			},
+			{
+				kind: "complete" as const,
+				label: "check",
+				opId: "check/1",
+				variant: "warn",
+				value: { status: "warn" },
+				at: 2,
+				binding: { item: "pr-1" },
+				marking: { reports: [{ status: "warn" }] },
+				enabled: [],
+				inFlight: [],
+			},
+		],
+		committedMarking: { reports: [{ status: "warn" }] },
+		committedInFlight: [],
+	};
+	const handlerLayout: NetLayout = {
+		positions: {
+			"place:inbox": { x: 0, y: 0 },
+			"handler:check": { x: 100, y: 0 },
+			"place:reports": { x: 200, y: 0 },
+		},
+		routes: {},
+		inscriptionPoints: {},
+	};
+	render(
+		<Viewer recording={handlerRecording} layout={handlerLayout} timer={idle} feed={undefined} clock={undefined} />,
+	);
+	press("]");
+	expect(sentence()).toBe("reserved check");
+	expect(node("handler:check").getAttribute("data-in-flight")).toBe("1");
+	expect(node("handler:check").querySelector(".busy-badge")?.textContent).toBe("1");
+	expect(node("handler:check").querySelector('[data-flash="true"]')).not.toBeNull();
+	expect(screen.getByText("check/1")).toBeDefined();
+	fireEvent.click(node("handler:check"));
+	expect(screen.getByRole("list", { name: "In-flight activations" }).textContent).toContain("check/1");
+	press("]");
+	expect(sentence()).toBe("completed check");
+	expect(node("handler:check").getAttribute("data-in-flight")).toBe("0");
+	expect(screen.getByText("warn")).toBeDefined();
+	expect(screen.getByLabelText("Result value").textContent).toBe('{"status":"warn"}');
+});
+
+test("the Log tab compares revision numbers after the frame window slides", () => {
+	const run = recordingOf(3);
+	const recording = { ...run, frames: run.frames.map((frame, i) => ({ ...frame, seq: 2010 + i * 4 })) };
+	const notes = [2006, 2018].map((revisionSeq) => ({
+		position: 3,
+		revisionSeq,
+		at: 0,
+		source: "host",
+		text: "saved",
+	}));
+	render(
+		<Viewer recording={recording} layout={layout} timer={idle} feed={undefined} clock={undefined} notes={notes} />,
+	);
+	fireEvent.click(screen.getByRole("tab", { name: "Log" }));
+	const lines = within(screen.getByRole("list", { name: "Host log" })).getAllByRole("listitem");
+	expect(lines.map((line) => line.getAttribute("data-later"))).toStrictEqual(["false", "true"]);
+	expect(lines[0]?.textContent).toContain("revision 2006");
+	expect(lines[1]?.textContent).toContain("revision 2018");
+});
+
+test("a sliding live window flashes only occurrences newer than the previous tail", () => {
+	const run = recordingOf(5);
+	const frames = run.frames.map((frame, i) => ({ ...frame, seq: 10 + i * 4 }));
+	const windowAt = (start: number): ReactElement => (
+		<Viewer
+			recording={{ ...run, frames: frames.slice(start, start + 3) }}
+			layout={layout}
+			timer={idle}
+			feed="live"
+			clock={undefined}
+		/>
+	);
+	const { rerender } = render(windowAt(0));
+	const flash = (): Element | null => node("transition:produce").querySelector('[data-flash="true"]');
+	expect(flash()).toBeNull();
+	rerender(windowAt(1));
+	expect(position()).toBe("2 / 2");
+	expect(flash()).not.toBeNull();
+	rerender(windowAt(2));
+	expect(flash()).toBeNull();
 });

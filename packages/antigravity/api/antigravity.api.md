@@ -189,10 +189,13 @@ export type ControlApi = {
     readonly instances: () => Promise<ApiResult<readonly WireInstance[]>>;
     readonly instance: (instanceId: number) => Promise<ApiResult<WireInstanceSnapshot | null>>;
     readonly alerts: () => Promise<ApiResult<readonly WireAlert[]>>;
+    readonly listRevisions: (instanceId: number, afterSeq: number) => Promise<ApiResult<RevisionChoices>>;
+    readonly readFrame: (instanceId: number, seq: number) => Promise<ApiResult<unknown>>;
     readonly decide: (args: DecideArgs) => Promise<ApiResult<unknown>>;
     readonly abort: (args: AbortArgs) => Promise<ApiResult<unknown>>;
     readonly resolve: (args: ResolveArgs) => Promise<ApiResult<unknown>>;
     readonly raiseStartLimit: (args: RaiseStartLimitArgs) => Promise<ApiResult<unknown>>;
+    readonly retryScheduling: (args: RetrySchedulingArgs) => Promise<ApiResult<unknown>>;
     readonly archive: (args: ArchiveArgs) => Promise<ApiResult<unknown>>;
 };
 
@@ -292,6 +295,7 @@ export type DecideArgs = {
     readonly operationId: string;
     readonly decision: {
         readonly variant: string;
+        readonly value?: unknown;
         readonly note?: string | undefined;
     };
 };
@@ -449,7 +453,7 @@ export function operationTitleMarker(operationId: string): string;
 export function parseConversationId(stdout: string): string;
 
 // @public
-export const PETRUS_ARCHITECT_SKILL = "---\nname: petrus-architect\ndescription: >-\n  Author, verify, deploy and monitor Petrus workflows (coloured Petri nets in .pnet files with\n  .play scenarios). Use when the user wants to build or change an agent workflow, a review or CI\n  loop, a human approval gate, or wants to see why a running Petrus instance waits.\n---\n\n# Petrus architect\n\nA Petrus workflow is a coloured Petri net in a `.pnet` file. Places hold tokens, transitions move\nthem, and a `handler [t]` transition runs work outside the net (an agent, a human decision, a shell\ncommand or a delay) and ends in one of its named variants. Follow this loop; do not skip a step.\n\n## 1 Write the net\n\n- Keep colours finite and small (`colour Seq = 0 | 1 | 2`): proofs explore every state.\n- Keep payloads out of tokens. Put a diff, a log or a prompt in a file and pass its id.\n- Give each handler only the variants the net needs: `variant ok:`, `variant err:`.\n- Compose sub-nets with `use alias = \"./sub.pnet\"` and `fuse a.port = b.port`.\n- Declare `marking initial`, every `final` marking and an `invariant` for each conserved resource.\n\n## 2 Check it: petrus_check\n\nCall petrus_check with `netFile`. Fix every finding before you go on: parse errors give the line,\nPA301 is an unbounded place, PA302 a marking that cannot complete, PA303 a dead transition, PA304 a\nbroken invariant and PA305 a suggested one.\n\n## 3 Play it: petrus_play\n\nWrite one short `.play` per behaviour (`fire [t] x = ...`, `fire [t:ok]`, `expect (p) == ...`,\n`expect quiescent`) and run it with petrus_play. Cover each variant of each handler.\n\n## 4 Deploy it: petrus_deploy\n\nBind each handler transition to a driver in `workflow.toml` (`agent` with an optional Custom Agent\n`profile`, `human` with options, `shell`, `delay`) and its inputs to sensors (`git.local`,\n`fs.watch`, `webhook.http`). Call petrus_deploy with `manifestFile` and `start: true`. A version\nis immutable: deploying a change makes a new version and running instances keep theirs.\n\n## 5 Monitor it: petrus_status and the Control Panel\n\nCall petrus_status to see the marking, in-flight and pending operations and budgets. Open the\nPetrus panel for the live net and the inbox of decisions that need the user.\n\n## When you are the dispatched agent\n\nWhen your prompt names a Petrus operation, finish with petrus_settle: the instanceId, the\noperationId, one of the listed variants and a short summary. Never stop before it is accepted.\n";
+export const PETRUS_ARCHITECT_SKILL = "---\nname: petrus-architect\ndescription: >-\n  Author, verify, deploy and monitor Petrus workflows (coloured Petri nets in .pnet files with\n  .play scenarios). Use when the user wants to build or change an agent workflow, a review or CI\n  loop, a human approval gate, or wants to see why a running Petrus instance waits.\n---\n\n# Petrus architect\n\nA Petrus workflow is a coloured Petri net in a `.pnet` file. Places hold tokens, transitions move\nthem, and a `handler [t]` transition runs work outside the net (an agent, a human decision, a shell\ncommand or a delay) and ends in one of its named variants. Follow this loop; do not skip a step.\n\n## 1 Write the net\n\n- Keep colours finite and small (`colour Seq = 0 | 1 | 2`): proofs explore every state.\n- Keep payloads out of tokens. Put a diff, a log or a prompt in a file and pass its id.\n- Give each handler only the variants the net needs: `variant ok:`, `variant err:`.\n- Compose sub-nets with `use alias = \"./sub.pnet\"` and `fuse a.port = b.port`.\n- Declare `marking initial`, every `final` marking and an `invariant` for each conserved resource.\n\n## 2 Check it: petrus_check\n\nCall petrus_check with `netFile`. Fix every finding before you go on: parse errors give the line,\nPA301 is an unbounded place, PA302 a marking that cannot complete, PA303 a dead transition, PA304 a\nbroken invariant and PA305 a suggested one.\n\n## 3 Play it: petrus_play\n\nWrite one short `.play` per behaviour (`fire [t] x = ...`, `reserve [h] x = ...`, `complete [h] ok x = ...`,\n`expect (p) == ...`, `expect quiescent`) and run it with petrus_play. Cover each variant of each handler.\n\n## 4 Deploy it: petrus_deploy\n\nA handler with no inputs is a source. Deliver source events with petrus_deliver and a stable deliveryKey.\nBind each consuming handler transition to a driver in `workflow.toml` (`agent` with an optional Custom Agent\n`profile`, `human` with options, `shell`, `delay`) and its inputs to sensors (`git.local`,\n`fs.watch`, `webhook.http`). Call petrus_deploy with `manifestFile` and `start: true`. A version\nis immutable: deploying a change makes a new version and running instances keep theirs.\n\n## 5 Monitor it: petrus_status and the Control Panel\n\nCall petrus_status to see the marking, in-flight and pending operations and budgets. Open the\nPetrus panel for the live net and the inbox of decisions that need the user.\n\n## When you are the dispatched agent\n\nWhen your prompt names a Petrus operation, finish with petrus_settle: the instanceId, the\noperationId, one of the listed variants and a short summary. Never stop before it is accepted.\n";
 
 // @public
 export const PETRUS_PLUGIN_NAME = "petrus";
@@ -514,6 +518,20 @@ export type ResolveArgs = {
         readonly variant: string;
         readonly value: unknown;
     };
+};
+
+// @public
+export type RetrySchedulingArgs = {
+    readonly instanceId: number;
+    readonly expectedTaskId: number;
+};
+
+// @public
+export type RevisionChoices = {
+    readonly entries: readonly {
+        readonly seq: number;
+    }[];
+    readonly nextAfterSeq?: number;
 };
 
 // @public
@@ -607,6 +625,8 @@ export type WireFaultedOp = {
 export type WireInbox = {
     readonly pendingOps: readonly WirePendingOp[];
     readonly faultedOps: readonly WireFaultedOp[];
+    readonly schedulingFaults: readonly WireSchedulingFault[];
+    readonly brokenInstances: readonly WireBrokenInstance[];
     readonly pausedBudgets: readonly WirePausedBudget[];
 };
 
@@ -657,6 +677,8 @@ export type WirePendingOp = {
     readonly prompt?: string;
     readonly options?: readonly WireDecisionOption[];
     readonly allowedVariants: readonly string[];
+    readonly nullAcceptedVariants?: readonly string[];
+    readonly variantColourNames?: Readonly<Record<string, string>>;
     readonly conversationId?: string;
     readonly createdAt: number;
     readonly deadlineAt?: number;

@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { MemoryStorage } from "@earendil-works/pi-durable";
 import { listPendingOps, scriptedAgentPort } from "@petrus/drivers";
 import { placeId, tokensAt } from "@petrus/petri-net";
 import { describe, expect, test } from "vitest";
@@ -14,7 +13,7 @@ import {
 	createNonceSource,
 	createTestClock,
 	ctx,
-	enqueueCommit,
+	deliverCommit,
 	initLocalGitRepo,
 	makeTempDir,
 	waitForCondition,
@@ -71,7 +70,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 		const clock = createTestClock(1_000);
 		const port = scriptedAgentPort({ prefix: "skip-b" });
 		const host = await openReadinessHost({
-			storage: new MemoryStorage(),
+			sqlitePath: join(tmp.dir, "readiness.sqlite"),
 			reportPath: join(tmp.dir, "report.md"),
 			clock,
 			setTimer: clock.setTimer,
@@ -81,15 +80,15 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 		});
 		try {
 			const { started } = await deployAndStartReadiness(host, { includeGitIngress: false });
-			await enqueueCommit(host, started.instanceId, 1);
+			await deliverCommit(host, started.instanceId, 1);
 
 			const rev1 = await waitForPendingTransition(host, started.instanceId, "review.review");
 			expect(rev1.profile).toBe("pr-reviewer");
 			expect(rev1.prompt).toContain("commit seq 1 (prior reviewed seq 0)");
 
 			// Commits 2 and 3 arrive while commit 1's review is still running (arrival-first + skip-b).
-			await enqueueCommit(host, started.instanceId, 2);
-			await enqueueCommit(host, started.instanceId, 3);
+			await deliverCommit(host, started.instanceId, 2);
+			await deliverCommit(host, started.instanceId, 3);
 			await waitForCondition(async () => {
 				const snap = await host.snapshot(started.instanceId, ctx);
 				return tokensAt(snap?.state.marking ?? {}, placeId("review.current"))[0] === 3;
@@ -134,7 +133,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 			expect(tokensAt(finalSnap.state.marking, placeId("review.memory"))).toStrictEqual([3]);
 			expect(tokensAt(finalSnap.state.marking, placeId("review.review_ready"))).toStrictEqual([3]);
 			expect(tokensAt(finalSnap.state.marking, placeId("gate.decided"))).toStrictEqual([3]);
-			assertReplayMatchesState(finalSnap.state);
+			await assertReplayMatchesState(host, finalSnap);
 		} finally {
 			await host.close(ctx);
 			tmp.cleanup();
@@ -146,7 +145,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 		const clock = createTestClock(2_000);
 		const port = scriptedAgentPort({ prefix: "sel-first" });
 		const host = await openReadinessHost({
-			storage: new MemoryStorage(),
+			sqlitePath: join(tmp.dir, "readiness.sqlite"),
 			reportPath: join(tmp.dir, "report.md"),
 			clock,
 			setTimer: clock.setTimer,
@@ -156,7 +155,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 		});
 		try {
 			const { started } = await deployAndStartReadiness(host, { includeGitIngress: false });
-			await enqueueCommit(host, started.instanceId, 1);
+			await deliverCommit(host, started.instanceId, 1);
 
 			const rev1 = await waitForPendingTransition(host, started.instanceId, "review.review");
 			await host.settle(
@@ -175,12 +174,12 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 			await host.waitUntilQuiescent(ctx);
 
 			// Commit 2 arrives and is selected before commit 3 arrives (selection-first).
-			await enqueueCommit(host, started.instanceId, 2);
+			await deliverCommit(host, started.instanceId, 2);
 			const rev2 = await waitForPendingTransition(host, started.instanceId, "review.review");
 			expect(rev2.prompt).toContain("commit seq 2 (prior reviewed seq 1)");
 
 			// Commit 3 arrives while commit 2 is in flight -> commit 2's report is withheld without changing review_ready (still 1).
-			await enqueueCommit(host, started.instanceId, 3);
+			await deliverCommit(host, started.instanceId, 3);
 			await waitForCondition(async () => {
 				const snap = await host.snapshot(started.instanceId, ctx);
 				return tokensAt(snap?.state.marking ?? {}, placeId("review.current"))[0] === 3;
@@ -217,7 +216,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 				{ w: { c: 2, m: 1 } },
 				{ w: { c: 3, m: 2 } },
 			]);
-			assertReplayMatchesState(finalSnap.state);
+			await assertReplayMatchesState(host, finalSnap);
 		} finally {
 			await host.close(ctx);
 			tmp.cleanup();
@@ -230,7 +229,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 		const port = scriptedAgentPort({ prefix: "stale-ci" });
 		const ci = createDeferredCi();
 		const host = await openReadinessHost({
-			storage: new MemoryStorage(),
+			sqlitePath: join(tmp.dir, "readiness.sqlite"),
 			reportPath: join(tmp.dir, "report.md"),
 			clock,
 			setTimer: clock.setTimer,
@@ -240,13 +239,13 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 		});
 		try {
 			const { started } = await deployAndStartReadiness(host, { includeGitIngress: false });
-			await enqueueCommit(host, started.instanceId, 1);
+			await deliverCommit(host, started.instanceId, 1);
 
 			await waitForCondition(() => Promise.resolve(ci.startedSeqs.includes(1)));
 			const rev1 = await waitForPendingTransition(host, started.instanceId, "review.review");
 
 			// Commit 2 is adopted BEFORE commit 1's CI finishes.
-			await enqueueCommit(host, started.instanceId, 2);
+			await deliverCommit(host, started.instanceId, 2);
 			await waitForCondition(async () => {
 				const snap = await host.snapshot(started.instanceId, ctx);
 				return tokensAt(snap?.state.marking ?? {}, placeId("review.current"))[0] === 2;
@@ -282,7 +281,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 			const finalSnap = requireSnapshot(await host.snapshot(started.instanceId, ctx));
 			expect(tokensAt(finalSnap.state.marking, placeId("ci.fix_budget"))).toStrictEqual([1]);
 			expect(tokensAt(finalSnap.state.marking, placeId("ci.ci_green"))).toStrictEqual([2]);
-			assertReplayMatchesState(finalSnap.state);
+			await assertReplayMatchesState(host, finalSnap);
 		} finally {
 			await host.close(ctx);
 			tmp.cleanup();
@@ -305,7 +304,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 				);
 
 				const host = await openReadinessHost({
-					storage: new MemoryStorage(),
+					sqlitePath: join(tmp.dir, "readiness.sqlite"),
 					reportPath,
 					repoPath: repoTmp.dir,
 					clock,
@@ -382,7 +381,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 					expect(report).toContain(`Commit: \`${sha2}\``);
 					expect(report).toContain("## PR Readiness Report (seq 2)");
 					assertSingleCommitMarker(report, started.instanceId, sha2);
-					assertReplayMatchesState(finalSnap.state);
+					await assertReplayMatchesState(host, finalSnap);
 				} finally {
 					await host.close(ctx);
 				}
@@ -400,7 +399,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 		const clock = createTestClock(4_500);
 		const port = scriptedAgentPort({ prefix: "two-inst" });
 		const host = await openReadinessHost({
-			storage: new MemoryStorage(),
+			sqlitePath: join(tmp.dir, "readiness.sqlite"),
 			reportPath,
 			clock,
 			setTimer: clock.setTimer,
@@ -415,7 +414,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 				ctx,
 			);
 			for (const instId of [first.started.instanceId, second.instanceId]) {
-				await enqueueCommit(host, instId, 1);
+				await deliverCommit(host, instId, 1);
 				const rev = await waitForPendingTransition(host, instId, "review.review");
 				await host.settle(
 					{ instanceId: instId, operationId: rev.operationId, result: { variant: "reviewed" } },
@@ -445,7 +444,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 		const clock = createTestClock(5_000);
 		const port = scriptedAgentPort({ prefix: "exhaust" });
 		const host = await openReadinessHost({
-			storage: new MemoryStorage(),
+			sqlitePath: join(tmp.dir, "readiness.sqlite"),
 			reportPath: join(tmp.dir, "report.md"),
 			clock,
 			setTimer: clock.setTimer,
@@ -455,7 +454,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 		});
 		try {
 			const { started } = await deployAndStartReadiness(host, { includeGitIngress: false });
-			await enqueueCommit(host, started.instanceId, 1);
+			await deliverCommit(host, started.instanceId, 1);
 
 			const fixOp = await waitForPendingTransition(host, started.instanceId, "ci.diagnose_and_fix");
 			const rev1 = await waitForPendingTransition(host, started.instanceId, "review.review");
@@ -469,7 +468,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 			);
 
 			// Commit 2 arrives and fails CI with fix_budget == 0 -> budget_spent routes 2 to gate.escalate_ci in host.inbox()!
-			await enqueueCommit(host, started.instanceId, 2);
+			await deliverCommit(host, started.instanceId, 2);
 			const rev2 = await waitForPendingTransition(host, started.instanceId, "review.review", rev1.operationId);
 			await host.settle(
 				{ instanceId: started.instanceId, operationId: rev2.operationId, result: { variant: "reviewed" } },
@@ -498,7 +497,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 			expect(tokensAt(finalSnap.state.marking, placeId("ci.ci_green"))).toStrictEqual([0]);
 			expect(tokensAt(finalSnap.state.marking, placeId("gate.decided"))).toStrictEqual([2]);
 			expect(finalSnap.pendingOps).toStrictEqual([]);
-			assertReplayMatchesState(finalSnap.state);
+			await assertReplayMatchesState(host, finalSnap);
 		} finally {
 			await host.close(ctx);
 			tmp.cleanup();
@@ -510,7 +509,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 		const clock = createTestClock(5_500);
 		const port = scriptedAgentPort({ prefix: "abort-pr" });
 		const host = await openReadinessHost({
-			storage: new MemoryStorage(),
+			sqlitePath: join(tmp.dir, "readiness.sqlite"),
 			reportPath: join(tmp.dir, "report.md"),
 			clock,
 			setTimer: clock.setTimer,
@@ -521,7 +520,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 		});
 		try {
 			const { started } = await deployAndStartReadiness(host, { includeGitIngress: false });
-			await enqueueCommit(host, started.instanceId, 1);
+			await deliverCommit(host, started.instanceId, 1);
 
 			const fixOp = await waitForPendingTransition(host, started.instanceId, "ci.diagnose_and_fix");
 			const rev1 = await waitForPendingTransition(host, started.instanceId, "review.review");
@@ -534,7 +533,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 				ctx,
 			);
 
-			await enqueueCommit(host, started.instanceId, 2);
+			await deliverCommit(host, started.instanceId, 2);
 			const rev2 = await waitForPendingTransition(host, started.instanceId, "review.review", rev1.operationId);
 			await host.settle(
 				{ instanceId: started.instanceId, operationId: rev2.operationId, result: { variant: "reviewed" } },
@@ -549,7 +548,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 			await host.waitUntilQuiescent(ctx);
 
 			// Submit commit 3 with passing CI and completed review: gate MUST stay permanently halted (no approve_action!).
-			await enqueueCommit(host, started.instanceId, 3);
+			await deliverCommit(host, started.instanceId, 3);
 			const rev3 = await waitForPendingTransition(host, started.instanceId, "review.review", rev2.operationId);
 			await host.settle(
 				{ instanceId: started.instanceId, operationId: rev3.operationId, result: { variant: "reviewed" } },
@@ -563,7 +562,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 			expect(tokensAt(finalSnap.state.marking, placeId("gate.pr_aborted"))).toStrictEqual([2]);
 			expect(tokensAt(finalSnap.state.marking, placeId("gate.decided"))).toStrictEqual([]);
 			expect(finalSnap.pendingOps).toStrictEqual([]);
-			assertReplayMatchesState(finalSnap.state);
+			await assertReplayMatchesState(host, finalSnap);
 		} finally {
 			await host.close(ctx);
 			tmp.cleanup();
@@ -575,7 +574,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 		const clock = createTestClock(6_000);
 		const port = scriptedAgentPort({ prefix: "abort-race" });
 		const host = await openReadinessHost({
-			storage: new MemoryStorage(),
+			sqlitePath: join(tmp.dir, "readiness.sqlite"),
 			reportPath: join(tmp.dir, "report.md"),
 			clock,
 			setTimer: clock.setTimer,
@@ -585,7 +584,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 		});
 		try {
 			const { started } = await deployAndStartReadiness(host, { includeGitIngress: false });
-			await enqueueCommit(host, started.instanceId, 1);
+			await deliverCommit(host, started.instanceId, 1);
 
 			const rev1 = await waitForPendingTransition(host, started.instanceId, "review.review");
 			const abortStatus = await host.abort({ instanceId: started.instanceId, operationId: rev1.operationId }, ctx);
@@ -644,7 +643,7 @@ describe("pr-readiness composed workflow scenarios and pr-review parity", () => 
 			const finalSnap = requireSnapshot(await host.snapshot(started.instanceId, ctx));
 			expect(finalSnap.pendingOps).toStrictEqual([]);
 			expect(tokensAt(finalSnap.state.marking, placeId("gate.decided"))).toStrictEqual([1]);
-			assertReplayMatchesState(finalSnap.state);
+			await assertReplayMatchesState(host, finalSnap);
 		} finally {
 			await host.close(ctx);
 			tmp.cleanup();

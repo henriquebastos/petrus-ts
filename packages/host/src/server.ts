@@ -18,6 +18,7 @@ import {
 	serializeJson,
 } from "./facet.ts";
 import type { PetrusHost } from "./host-engine.ts";
+import { followInbox } from "./projection-refresher.ts";
 import type { WebhookRouter } from "./ingress.ts";
 import { parseValidatedJson, rpcValidators } from "./rpc-schemas.ts";
 import { connectSocketLink, createSocketLink, probeAndPrepareUnixSocket } from "./socket-link.ts";
@@ -405,18 +406,11 @@ function streamInstanceSse(
 
 function streamInboxSse(host: PetrusHost, res: ServerResponse, sseEnders: Set<() => void>): void {
 	writeSseHeaders(res);
-	const push = (): void => {
-		void host.inbox().then(
-			(snapshot) => {
-				if (!res.writableEnded) {
-					res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
-				}
-			},
-			() => undefined,
-		);
-	};
-	const unsubscribe = host.watchChanges(push);
-	push();
+	const unsubscribe = followInbox(host, (snapshot) => {
+		if (!res.writableEnded) {
+			res.write(`data: ${JSON.stringify(snapshot)}\n\n`);
+		}
+	});
 	trackSseConnection(res, unsubscribe, sseEnders);
 }
 

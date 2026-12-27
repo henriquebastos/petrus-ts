@@ -6,7 +6,7 @@ import { MemoryStorage } from "@earendil-works/pi-durable";
 import { arr, int, obj, str, unknown } from "@earendil-works/pi-schema";
 import { scriptedAgentPort } from "@petrus/drivers";
 import type { LiveMessage } from "@petrus/net-view-model";
-import { placeId } from "@petrus/petri-net";
+import { placeId, transitionId } from "@petrus/petri-net";
 import { describe, expect, test } from "vitest";
 import {
 	asConversationId,
@@ -78,11 +78,11 @@ describe("On-demand followLog 30s idle teardown", () => {
 				]);
 			}
 
-			// Enqueue another token -> follower wakes and emits incremental frames.
-			await host.enqueue({
+			// Deliver another source event -> follower wakes and emits incremental frames.
+			await host.deliver({
 				instanceId: inst.instanceId,
-				requestId: "second",
-				tokens: { [placeId("pending")]: ["ord-2"] },
+				deliveryKey: "second",
+				events: [{ transition: transitionId("arrive"), result: { variant: "ok", value: "ord-2" } }],
 			});
 			await host.waitUntilQuiescent(ctx);
 			await new Promise((r) => setTimeout(r, 20));
@@ -256,7 +256,14 @@ async function exerciseRemainingChordMethods(
 			ctx,
 		),
 	).toMatchObject({ passed: true });
-	await ref.enqueue({ instanceId: String(instanceId), requestId: "chord-enq-2", tokens: { pending: ["ord-2"] } }, ctx);
+	await ref.deliver(
+		{
+			instanceId: String(instanceId),
+			deliveryKey: "chord-enq-2",
+			events: [{ transition: "arrive", result: { variant: "ok", value: "ord-2" } }],
+		},
+		ctx,
+	);
 	await engine.waitUntilQuiescent(ctx);
 	const op2 = firstOp(parseWith(inboxOpsSchema, await ref.inbox(ctx)).pendingOps);
 	await ref.raiseStartLimit({ instanceId: String(instanceId), ceiling: 600 }, ctx);

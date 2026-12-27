@@ -11,28 +11,29 @@ as a handler. [docs/order-process.md](docs/order-process.md) adds a workflow net
 `handler [...]` net on `@petrus/drivers`; [docs/scale.md](docs/scale.md) has scale runs and count budgets.
 The [viewer](docs/viewer.md) shows recorded runs.
 
-Each classical net below has handlers over an outside-service port; its test in `test/` runs it with a fake service,
-a fast-check scheduler that ends the work in any order, and `test/disk.ts`. `test/disk.ts` keeps Durable's storage in
-memory, records the marking of every commit that lands, and kills a process at any storage commit; then a new process,
-with a new Harness over the same storage, enqueues the same batch again (adding nothing when it landed) and runs until
-quiescent, checking the invariant at each commit. By contrast, `test/order-handlers.test.ts` tests the declarative
-`@petrus/drivers` net with its own crashable memory storage, manual clock, explicit reopen steps, and targeted crash
-boundaries (`docs/order-process.md`).
+Each run starts with an initial marking. The scheduler reserves one compatible step per commit. It consumes the
+inputs and creates one coordinator per firing. Even a simple route runs a worker. After the worker and its owned
+children end, the coordinator commits that firing's outputs separately. An active firing holds its inputs until
+settlement, even after a fault. In the equations below, `(free)` counts tokens on a place and `[produce]` counts
+active firings of a transition. The graph needs no extra places to hold work.
+
+The tests use fake services and fast-check to vary completion order. `test/disk.ts` records each committed net
+snapshot and can fail any storage commit. A new Harness reopens the same memory storage. Repeating initialization
+preserves the committed state. The tests check invariants across both runs. `test/order-handlers.test.ts` uses
+its own storage and manual clock for specific crash points.
 
 ## 1 Producer and consumer with a bounded buffer
 
 `src/producer-consumer.ts`. A producer makes an item for each order, and a consumer uses each item. The buffer
 has room for `capacity` items; each free slot is a token on `free`.
 
-- `produce` is a handler transition that takes an order and a slot. Its work makes the item, and its variant
-  `made` puts the item in `buffer`. The slot is taken from the start of the work until the item is used, so the
-  work in flight counts against the capacity.
-- `consume` is a handler transition that takes an item. Its work uses it, and its variant `done` puts the item in
-  `used` and gives the slot back.
+- `produce` takes an order and a slot. Its worker makes the item. The `made` result puts the item in `buffer`.
+  The slot counts against capacity from reservation, even before the worker starts.
+- `consume` takes an item. Its worker uses it. The `done` result puts the item on `used` and returns the slot.
 
-At every commit, `free + produce:busy + buffer + consume:busy = capacity`, and each order is in one stage:
-`orders + produce:busy + buffer + consume:busy + used` is the number of orders. When no task is left, also after
-a crash at any commit and a run of a new process, every item is used once and every slot is free.
+At every commit, `(free) + [produce] + (buffer) + [consume] = capacity`. Each order is in one stage:
+`(orders) + [produce] + (buffer) + [consume] + (used)` is the number of orders. After recovery and completion,
+every item has been used once and every slot is free.
 Test: `test/producer-consumer.test.ts` "keeps the buffer bounded and each order in one stage at every commit,
 under any order of work and a crash at any commit".
 
@@ -41,12 +42,11 @@ under any order of work and a crash at any commit".
 `src/mutual-exclusion.ts`. Processes use a shared resource one at a time. The one token on `mutex` is the
 resource token.
 
-- `critical` is a handler transition that takes a waiting process and the resource token. Its work is the
-  critical section, and its variant `left` gives the token back.
+`critical` takes a waiting process and the resource token. Its worker runs the critical section. The `left`
+result returns the token. At every commit `(mutex) + [critical] = 1`.
 
-So the token is held for the whole work, and `mutex + critical:busy = 1` at every commit. The fake resource
-records each time two holders are inside at once. A holder is an operation, so a second run of one operation
-after a crash is the same holder. Test: `test/mutual-exclusion.test.ts` "never has two holders inside, under any
+The fake resource detects overlapping holders. It counts a retry of the same firing after a crash as the same
+holder. Test: `test/mutual-exclusion.test.ts` "never has two holders inside, under any
 order of work and a crash at any commit".
 
 The worker can choose completion while two children remain live. The resource stays held until both children end
@@ -63,9 +63,9 @@ at once (EWD 310). Each token on `hungry` is one meal a philosopher still wants.
   expression input arc computes the two forks from the philosopher's seat, so a binding chooses only the
   philosopher. Its work is the meal, and its variant `ate` puts the philosopher on `fed` and gives both forks back.
 
-So the forks are held for the whole meal, and philosophers who are not neighbours eat in the same step. At every
-commit each fork is on `forks` or held by one meal on `eat:busy`, so no two neighbours eat at once. No one holds
-one fork and waits for the other, so the net never stops while a philosopher is hungry. Tests:
+Philosophers who are not neighbours can start in the same step. At every commit each fork is on `forks` or
+held by one active `eat` firing. No two neighbours can eat at once. No one holds one fork while waiting for
+the other. Tests:
 `test/dining-philosophers.test.ts` "lets philosophers who are not neighbours eat in the same step, and gives
 every fork back" and "never lets two neighbours eat at once and leaves no one hungry, under any order of meals and
 a crash at any commit".
@@ -77,25 +77,23 @@ enabledBindings call".
 ## 4 Simple protocol
 
 `src/simple-protocol.ts`. A sender sends numbered packets to a receiver over a network that can lose packets and
-acknowledgements, and deliver them in any order. The paper's places and plain transitions keep their names;
-the place `Sent` and the handler transition `Wait` are added for the timer.
+acknowledgements, and deliver them in any order. The paper's places and transitions keep their names.
+The place `Sent` and the transition `Wait` implement the timer.
 
-- `SendPacket` sends the packet that `NextSend` names. It puts a copy on `A` and starts the timer of the packet.
-- `TransmitPacket` and `TransmitAck` are handler transitions. Their work is the network, and their variants are
-  `delivered` (to `B` or `D`) and `lost`. In the paper a free variable `success` makes this choice; here the
-  network makes it.
+- `SendPacket` takes the packet that `NextSend` names. Completion returns `NextSend` and puts copies on `A` and `Sent`.
+- The network decides the outcome of `TransmitPacket` and `TransmitAck` instead of the paper's free variable
+  `success`. The `delivered` variant puts a token on `B` or `D`. The `lost` variant completes without outputs.
 - `ReceivePacket` keeps a packet only when its number is `NextRec`, and puts an acknowledgement with the number
   it expects next on `C`. `ReceiveAck` sets `NextSend` to the number of the acknowledgement.
-- `Wait` is a handler transition, the retransmission timer. It takes the sent packet from `Sent`. Its native task
-  sleeps until its allocation time plus the delay, then returns `elapsed`. The result counts no earlier than that deadline; then
-  `elapsed` puts the packet back on `PacketsToSend`. This is the delay `@+Wait` on that arc in the paper's timed
-  net. The wait is a Durable sleep, so it survives a crash. The paper's other delays are the time the
-  handlers' work takes.
+- `Wait` takes the packet from `Sent`. Its worker sleeps until the reservation time plus the delay, then returns
+  `elapsed`. Completion puts the packet back on `PacketsToSend`. This implements the paper's `@+Wait` delay
+  with a Durable sleep that survives a crash.
 
-At every commit `DataReceived` is the data of the packets before `NextRec`, so the receiver gets the data once
-and in order. When no task is left, also after a crash at any commit and a run of a new process, all data is
-received and acknowledged, and no message or work is left. The property test moves the clock to a timer's end
-at any time, also while a message is in the network. Tests: `test/simple-protocol.test.ts` "sends a lost packet
+At every commit the received data matches the packets before the next expected number. The test reads these
+values from `DataReceived` and `NextRec` or from the active `ReceivePacket` binding. It also counts `NextSend`
+while `SendPacket` or `ReceiveAck` holds it. The test can end a timer while a message is in transit. After
+recovery and completion, the receiver has all data in order and the sender has its acknowledgement.
+Tests: `test/simple-protocol.test.ts` "sends a lost packet
 again when the wait of its timer ends, and not before" and "the receiver gets the data once and in order, under
 any losses, any order of messages and timer ends, and a crash at any commit".
 
@@ -107,12 +105,12 @@ it allows this.
 - Tests crash storage at commit boundaries. They do not prove exclusion for remote work that outlives its process.
   A new process may repeat an external call while the old call still runs. Such resources need a lease or fence
   keyed by the instance and operation id. The same limit applies to a meal and its forks.
-- The nets above declare no variant `aborted`, so aborting a task leaves its operation in flight (see
-  [aborts.md](../../packages/runtime/docs/aborts.md)). A process that never leaves holds the resource token for ever.
+- Cancellation without a result leaves the firing active (see [aborts.md](../../packages/runtime/docs/aborts.md)).
+  A process that never leaves holds the resource token indefinitely.
 - A philosopher can starve. EWD 310 says that taking both forks at once leaves "a particular philosopher being
   starved to death by a conspiration of his two neighbours". If the two neighbours take turns, one of them always
   holds a fork the philosopher between them needs. `definitionOrder` keeps no state, so it cannot hold a
   neighbour back for a philosopher who has waited long. Test: `test/dining-philosophers.test.ts` "lets a
   philosopher starve while both neighbours take turns, because definitionOrder keeps no state".
-- Every example supplies a finite authored-start ceiling. A cycle can span commits but pauses when its next step
-  exceeds the remaining credit. Existing operations still settle. The host must explicitly raise the ceiling to resume starts.
+- Every internal start spends one credit. If a step exceeds the remaining credit, none of it starts. Active
+  firings can still settle. The host can raise the ceiling.

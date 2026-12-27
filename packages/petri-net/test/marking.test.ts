@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { addTokens, emptyMarking, placeId, removeTokens, tokensAt } from "../src/index.ts";
+import { takeExactTokens } from "../src/marking.ts";
 import { keyCountingTokens } from "./arbitraries.ts";
 
 const a = placeId("a");
@@ -33,6 +34,12 @@ describe("marking", () => {
 		const left = removeTokens({ [a]: tokens }, a, [...tokens].reverse());
 		expect(reads()).toBe(2 * size);
 		expect(left).toStrictEqual({});
+	});
+
+	test("exact removal reports a missing copy instead of taking the last unrelated token", () => {
+		const marking = { [a]: [1, 2] };
+		expect(() => takeExactTokens(marking, a, [1, 1])).toThrow(new RangeError("place a holds no token 1"));
+		expect(takeExactTokens(marking, a, [1])).toStrictEqual({ marking: { [a]: [2] }, taken: [1] });
 	});
 
 	test("refuses to remove a token that is not there, which only a bug can cause", () => {

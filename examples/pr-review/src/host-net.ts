@@ -42,7 +42,7 @@ export const published = {
 	id: placeId("Published"),
 	colourSet: colour("Published {seq, sha, review}", obj({ seq: int(), sha: str(), review: Posted })),
 };
-export const mode = { id: placeId("Mode"), colourSet: colour("Mode {publish}", Mode) };
+const mode = { id: placeId("Mode"), colourSet: colour("Mode {publish}", Mode) };
 
 /** A report holds more than its `seq`, which is all that the guard reads. */
 const seqPart = compile(obj({ seq: int() }, { open: true }));
@@ -65,7 +65,7 @@ function classification(id: string, fresh: boolean, place: typeof outbox): Trans
 		],
 		outputs: [
 			{ place: current, expression: ({ c }) => [c] },
-			{ place, expression: ({ r }) => [r] },
+			{ place, expression: ({ r, c }) => (fresh ? [r] : [{ ...parse(hostReportOf, r), supersededBy: seqOf(c) }]) },
 		],
 	};
 }
@@ -103,10 +103,11 @@ export const hostNet: Net = {
 		...net.transitions,
 		classification("Classify", true, outbox),
 		classification("Withhold", false, withheld),
+		publish,
 	],
 };
 
-/** Mode is part of the first batch, so a state directory either previews reviews or posts them, never both. */
+/** Mode is part of the initial marking, so a state directory either previews reviews or posts them, never both. */
 export function hostInitial(publishing: boolean): Marking {
 	return { ...initial, [mode.id]: [{ publish: publishing }] };
 }

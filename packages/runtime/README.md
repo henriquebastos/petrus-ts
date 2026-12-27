@@ -1,54 +1,67 @@
 # @petrus/runtime
 
-Runs net instances on Pi Durable, one net instance per conversation. An enqueue admits tokens and reserves enabled
-bindings with coordinators in one commit. Owned native tasks execute them asynchronously. A retry with the same id
-adds nothing, and the same id with other tokens throws. Time comes from an injected clock.
+Petrus runs one coloured Petri net per Pi Durable conversation. The host delivers events to **sources**,
+transitions with no consuming inputs. A delivery commits the source outputs and requests selection.
+It does not reserve downstream work.
 
-The host installs `@earendil-works/pi-durable` and `@earendil-works/chord` at 1.11.0, the peer dependencies of this
-package, so the host and the runtime share one copy of Durable: its Harness, its registry and its error classes.
+The scheduler reserves a step in a later commit. Each reservation consumes inputs and creates an **active firing**.
+A coordinator launches one worker for that firing and waits for it to end. The coordinator then commits the
+result and its outputs. Even an ordinary route or sink follows this sequence.
+
+## Run a standalone instance
+
+Install `@earendil-works/pi-durable` and `@earendil-works/chord` at 1.11.0 as peer dependencies.
+Use the same clock for the runtime and the Harness. Install the runtime extension and any native child tasks
+before resuming work. Give each runtime object a fresh `nonce`, including after restart.
+
+In this example, the `pay` source accepts an order number as its `ok` result. The routes use default workers.
 
 ```ts excerpt
 import { randomUUID } from "node:crypto";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { createRegistry, Harness } from "@earendil-works/pi-durable";
-import { definitionOrder } from "@petrus/petri-net";
+import { definitionOrder, transitionId } from "@petrus/petri-net";
 import { createRuntime } from "@petrus/runtime";
 
 const clock = { now: () => Date.now() };
 const runtime = createRuntime({
-  name: "comment-replies", nonce: randomUUID(), net, policy: definitionOrder, clock, startLimit: 10_000,
+  name: "orders", graphVersion: "orders-v1", nonce: randomUUID(), net,
+  policy: definitionOrder, clock, startLimit: 10_000,
 });
 const registry = createRegistry();
 registry.install(runtime.extension);
-const harness = await Harness.open(storage, { models, registry, now: clock.now }, BACKGROUND_CONTEXT);
-harness.resume(); // no task runs before this call; waitForIdle or waitForTask waits for tasks
-const instance = runtime.instance(harness, (await harness.root(BACKGROUND_CONTEXT)).id);
-const batch = { requestId: `comment:${String(comment.comment)}`, tokens: { [comments.id]: [comment] } };
-const { ingress, fired } = await instance.enqueue(batch, BACKGROUND_CONTEXT);
-// fired lists the occurrences of the commit; a batch sent again returns the recorded ingress and fires nothing
+const harness = await Harness.open(storage, { models, registry, now: clock.now }, context);
+const instance = runtime.instance(harness, (await harness.root(context)).id);
+await instance.initialize({}, context);
+harness.resume();
+const accepted = await instance.deliver([
+  { transition: transitionId("pay"), result: { variant: "ok", value: "order-42" } },
+], context);
+const { state, scheduling } = await instance.inspect(context);
 ```
 
-The request id names the fact (here a comment), not the delivery that brought it, so a redelivery and a poll of
-the same comment are one batch. See section 2 of
-[examples/comment-replies/README.md](../../examples/comment-replies/README.md).
+`accepted.firings` describes only the source events. The scheduler may already have advanced by the time
+`inspect` returns. Check both `scheduling` and `state.activeFirings`: an idle scheduler can still have workers
+in progress or unresolved results. See `test/scheduling.test.ts` for the complete order net.
 
-A handler transition declares results and their output arcs. `execution(transition, task)` pairs it with a native
-Durable task. The coordinator waits for terminal execution, including ordinary owned children, before settling its result.
-Native tasks own retries, sleeps, and abort results. Faults or missing results retain the binding for operator resolution.
-Plain transitions use the same lifecycle. Replay uses `runtime.net`, not the unexpanded authored net.
+## Choose the host boundary
 
-The required `startLimit` bounds authored starts across commits and restarts. Exhaustion pauses whole steps while
-existing work can still settle. Inspect `instance.budget()` and explicitly raise the ceiling with `raiseStartLimit`.
-Use fresh instances. This model does not migrate old task records.
+- **Standalone:** Call `initialize` to set a starting marking once. If you omit it, the first nonempty delivery
+  starts from an empty marking. Calling `deliver` twice fires the sources twice.
+- **Managed:** `@petrus/host` sets `requireInitialization: true`. It commits initialization with host metadata
+  and uses delivery keys to recognize retries. A missing instance is not an invitation to start over.
+  See the [host README](../host/README.md).
+- **Custom host:** Use `initializeInTx` for setup. In a separate transaction, check your receipt before calling
+  `deliverInTx`. Commit the receipt, cursor and delivery together before acknowledging the sender.
 
-Pi Durable stores the net instances and runs the operations; it is infrastructure. Modules and exported names use
-the words of Petrus: net instance, operation, handler, commit, step. The words of Durable and Chord (document, task,
-Session, `Context`) appear only where the code calls them.
+Use a new instance for a different graph version or execution model. The runtime does not migrate old storage.
+`startLimit` bounds cumulative internal starts, including routes and sinks. It does not limit worker retries.
 
-- [docs/spec.md](docs/spec.md): terms, guarantees, failures and limits, each with the test that proves it.
-- [docs/handlers.md](docs/handlers.md): handler transitions, operations and their tasks, with the same structure.
-- [docs/delays.md](docs/delays.md): native sleeps and explicit retries.
-- [docs/aborts.md](docs/aborts.md): native cancellation and task-defined results.
-- [docs/broken-instances.md](docs/broken-instances.md): bugs in a stored net instance or its net, which the
-  runtime does not retry.
-- [api/runtime.api.md](api/runtime.api.md): the public signatures. `pnpm lint:api` keeps it current.
+## Reference
+
+- [Runtime specification](docs/spec.md): admission, scheduling, budgets and revision data.
+- [Workers and results](docs/handlers.md): register native tasks and publish typed outputs.
+- [Sleeps and retries](docs/delays.md): choose deadlines and checkpoints.
+- [Cancellation](docs/aborts.md): interpret abort requests and worker results.
+- [Faults and operator resolution](docs/broken-instances.md): retry selection or resolve a firing.
+- [Public API](api/runtime.api.md): exported types and signatures.

@@ -1,13 +1,11 @@
 # Handlers and composition in a net file
 
-A `.pnet` file can declare handler transitions and compose sub-nets by port fusion while staying pure:
-`@petrus/net-text` imports only `@petrus/petri-net` and `@marcbachmann/cel-js`, never `@petrus/runtime` or `node:fs`.
-Paths are relative to `packages/net-text`.
+`handler [t]` declares explicit result variants for a transition. Its input arcs determine who can start it.
+A transition with no input arcs is a source. All other transitions reserve inputs before completion.
 
-## 1 Declarative handler transitions
+## 1 Choose the outputs by result
 
-A `handler [t]` line marks transition `t` as a handler whose input arcs come from chains `(p) -x-> [t]` and whose
-outputs come from one or more `variant` lines below it:
+A process holds the lock until `work` completes. Either result returns the lock:
 
 ```text
 (waiting) -p-> [work]
@@ -15,27 +13,54 @@ outputs come from one or more `variant` lines below it:
 handler [work]
   variant ok: -p-> (done), -l-> (mutex)
   variant err: -p-> (failed), -l-> (mutex)
-invariant "one holder" (mutex) + (work:busy) = 1
+marking initial (waiting) <- ()
+marking initial (mutex) <- ()
+final (done) + (mutex), (failed) + (mutex)
+invariant "one holder" (mutex) + [work] = 1
 ```
 
-- Each `variant name: arc (p), ...` lists zero or more output arcs and must immediately follow its `handler [t]`
-  line with no intervening non-`variant` statements. An output arc may use input variables, literals or CEL
-  expressions, checked under any `guard [t]`.
-- Direct chain output arcs from a handler transition are refused (PT216), as are a `variant` without a `handler`
-  above it (including after an unrelated statement) and a `handler` with no variants.
-- Lowering enforces max nesting depth 32 on colour sets (PT215), guaranteeing every busy binding stays at
-  most 33 deep so generated counterexample plays always parse.
-- Lowering produces two pure projections on `LoweredNet`:
-  - `net` (authored places and plain transitions) plus `handlers` (`HandlerSpec[]`, structurally compatible with
-    `packages/runtime/docs/handlers.md` `HandlerTransition` for `withHandlers`).
-  - `analysisNet`: expands each handler `[t]` to `[t] -> (t:busy) -> [t:v]` for each variant `v`, with no external
-    `t:result` place, so formal checks and plays run on a closed two-phase-locking net. When `handlers` is empty,
-    `analysisNet` is `net`.
-- `incidence` covers `analysisNet`, so 2PL invariants such as `(mutex) + (work:busy) = 1` prove structurally.
-- `sources.places` maps `(t:busy)` to `handler [t]`; `sources.transitions` maps `[t]` to `handler [t]` and `[t:v]`
-  to its `variant` line.
+Each `variant` lists zero or more output arcs. For example, `variant drop:` completes without producing tokens.
+A variant without a parameter carries `UNIT`, whose only value is `()`.
+A transition with direct outputs instead of a `handler` declaration has one implicit unit variant, `done`.
 
-## 2 Port fusion composition (`use` and `fuse`)
+Put all variants immediately after the `handler` statement. Another statement ends the group.
+PT216 reports a variant outside a group, a handler without variants, or direct chain outputs on a handler.
+A transition with neither input arcs nor output arcs on any variant also gives PT216.
+
+## 2 Supply a typed result
+
+The host supplies one order to the `arrive` source. The plain `route` transition can then move it to `done`:
+
+```text
+colour Order = "a" | "b"
+place (paid): Order
+place (done): Order
+handler [arrive]
+  variant ok(o: Order): -o-> (paid)
+(paid) -o-> [route] -o-> (done)
+```
+
+`complete [arrive] ok <- "a"` in a [play](../../net-play/README.md) adds `"a"` to `paid` immediately.
+There is no reservation for `arrive`. `reserve [route] o = "a"` consumes the token.
+`complete [route] done` then puts it on `done`.
+
+An explicit variant can declare one parameter of a finite colour set, including a record.
+The parameter is local to that variant's outputs. Use it as a token or in a [CEL expression](expressions.md).
+The transition guard sees only input variables. A parameter cannot hide an input variable (PT201),
+use an unknown colour set (PT202), or have the name `true`, `false` or `null` (PT103).
+
+## 3 Lowering and conservation
+
+- `LoweredNet.net.transitions` lists both forms in first-use order within a module. `LoweredNet.handlers` is the
+  subset with explicit variants. Lowering adds no places for work in progress or results.
+- `sources.transitions` points to the first use of a plain transition or its `handler` declaration.
+  `sources.variants` indexes each `variant` line by transition id and variant name.
+- `incidence` records the combined token changes for a plain firing. `handlerIncidence` separates reservation
+  inputs from outputs per variant for **every consuming transition**, including routes and sinks.
+- In an invariant, `[t]` counts active firings of `t`. Lowering stores these weights in `handlerWeights`.
+  A source never stays active, so `[arrive]` in an invariant gives PT208. Internal proofs exclude arrivals.
+
+## 4 Port fusion (`use` and `fuse`)
 
 A net can import sub-nets with `use alias = "./sub.pnet"` and fuse boundary places with `fuse a.out = b.in`:
 
@@ -47,31 +72,32 @@ fuse a.out = b.ready
 final (b.done)
 ```
 
-- `readNet(source, { file, readFile })` resolves paths relative to `file` with normalized POSIX `/` segments via an
-  iterative explicit-stack loader, rejecting missing files, missing callbacks and arbitrarily deep cycles (PT217)
-  while allowing diamond imports.
-- Imported places, transitions and handlers are prefixed `alias.name` (and `alias.h:busy`, `alias.h:v` for handlers).
-- Imported `invariant` statements are preserved with prefixed names (`alias.<name>`), remapped weights (summed across
-  fused places, checked for PT214 overflow), and `span.file`. `final` is module-local: a composed net declares its own
-  global `final` line rather than inheriting sub-module finals.
-- `fuse left = right` checks that both boundary places have equivalent finite colour sets (the same set of tokens up
-  to object key order, otherwise PT218), merges them into one canonical place, unifies their colour sets so
-  `netProblems` holds, and records fused aliases in `LoweredNet.placeAliases` so nested compositions and plays can
-  still address fused aliases. Initial markings on fused places merge and incidence deltas sum.
+- `readNet(source, { file, readFile })` resolves paths relative to `file` using POSIX path rules.
+  Two modules may import the same file. Missing files, missing callbacks and import cycles give PT217.
+- Imported places and transitions take names of the form `alias.name`.
+- Imported invariants keep their file spans. Lowering prefixes their names and transition ids with the alias.
+  It adds the weights of fused places and checks for overflow (PT214).
+  A composed net declares its own `final` line instead of inheriting the alternatives of its imports.
+- `fuse left = right` requires both places to accept the same tokens, ignoring object key order (PT218).
+  Lowering merges the places, unifies their colour sets, combines their initial tokens and adds their token changes.
+  `LoweredNet.placeAliases` lets other modules and plays use either name.
 - Imported spans carry `span.file` set to the originating module path; `formatDiagnostic` prints `span.file` when set.
   `sources.uses` and `sources.fuses` are preserved recursively across nested imports (`alias.childAlias`).
   `sources.fuses` holds one primary span per canonical fused place: an outer `fuse` overrides an inner child `fuse`
   span on that canonical place.
 
-## 3 Invariants
+## 5 Invariants
 
-- Handler lowering builds a pure base net, `HandlerSpec[]`, a closed 2PL `analysisNet` whose busy colour set enforces
-  the handler guard, and matching incidence and spans. Tests: `test/handlers-compose.test.ts`
-  "lowers handler [t] into a pure base net and handler specs",
-  "projects handler [t] into a closed 2PL analysisNet and exact incidence matrix",
-  "enforces the handler guard on the busy place colour set and busy unpacking",
-  "points handler start, busy place and variant transitions at their declaration spans" and
-  "generated handler nets lower to well-formed nets whose analysisNet firings match the incidence matrix".
+- Sources accept typed results but have no active firing count. Plain routes have one.
+  Tests: `test/handlers-compose.test.ts`
+  "supports typed variant payloads, typed sources, plain [t] invariants, and rejects source [s] invariants and isolated transitions" and
+  "plain nets have empty handlers and populate two-phase handlerIncidence for consuming transitions".
+- Lowering preserves guards, result variants, token counts and declaration spans in one net.
+  Tests: `test/handlers-compose.test.ts`
+  "lowers handler [t] into unified net.transitions without synthetic places",
+  "enforces the handler guard on reserveTransition and rejects bad completions",
+  "points handler and variant lines at their exact declaration spans" and
+  "generated handler nets lower to well-formed nets whose reserve/complete steps match handlerIncidence".
 - Module composition verifies colour-set equivalence, preserves imported invariants and `placeAliases`, supports
   transitive, nested and diamond fusion, preserves file origins and rejects deep cycles and mismatches. Tests:
   `test/handlers-compose.test.ts`

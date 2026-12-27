@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { placeId } from "@petrus/petri-net";
+import { transitionId } from "@petrus/petri-net";
 import { deployAndStartReadiness, openReadinessHost } from "../src/harness.ts";
 import { createFileAgentPort } from "./file-agent-port.ts";
 
@@ -140,12 +140,16 @@ async function runWorker(): Promise<void> {
 	}
 	const host = await createWorkerHost(mode, sqlitePath, reportPath, agentStorePath);
 	const { started } = await deployAndStartReadiness(host, { includeGitIngress: false }, BACKGROUND_CONTEXT);
-	await host.enqueue(
-		{ instanceId: started.instanceId, requestId: "commit:1", tokens: { [placeId("review.commits")]: [1] } },
+	await host.deliver(
+		{
+			instanceId: started.instanceId,
+			deliveryKey: "commit:1",
+			events: [{ transition: transitionId("review.git_commit"), result: { variant: "ok", value: 1 } }],
+		},
 		BACKGROUND_CONTEXT,
 	);
 	if (mode === "allocation") {
-		// Admission + allocation committed in SQLite, before handler tasks run; hold lock until SIGKILL.
+		// The source and scheduling request are durable. No task has run yet.
 		process.stdout.write(`READY:allocation:${String(started.instanceId)}\n`);
 		await hangForever();
 	}

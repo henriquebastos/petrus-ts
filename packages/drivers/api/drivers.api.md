@@ -63,6 +63,7 @@ export type AgentDriverConfig = {
 // @public
 export type AgentPort = {
     readonly findByOperationId: (instanceId: ConversationId, operationId: OperationId, signal: Signal) => Promise<AgentDispatchHandle | undefined>;
+    readonly withdrawQueued?: (instanceId: ConversationId, operationId: OperationId) => Promise<void>;
     readonly spawn: (request: AgentDispatchRequest, signal: Signal) => Promise<AgentDispatchHandle>;
     readonly send: (request: AgentSendRequest, signal: Signal) => Promise<AgentDispatchHandle>;
 };
@@ -153,6 +154,15 @@ export type BoundNet = {
 
 // @public
 export const builtinDrivers: readonly DriverExtension[];
+
+// @public
+export function cloneJsonIterative(root: unknown): {
+    readonly ok: true;
+    readonly value: JsonValue;
+} | {
+    readonly ok: false;
+    readonly reason: string;
+};
 
 // @public
 export function createArtifactStore(host: ArtifactHost): ArtifactStore;
@@ -383,7 +393,7 @@ export type PendingOpsState = {
 export function putArtifactInTx(tx: Tx, conversationId: ConversationId, artifact: ArtifactInput): Promise<ArtifactId>;
 
 // @public
-export function recordPendingOp(tx: Tx, conversationId: ConversationId, op: PendingOp): Promise<void>;
+export function recordPendingOp(tx: Tx, conversationId: ConversationId, op: PendingOp, workerKind?: string): Promise<void>;
 
 // @public
 export function renderTemplate(template: string, binding: Binding): string;
@@ -526,6 +536,9 @@ export type ShellRunner = {
 };
 
 // @public
+export function signalAgentInTx(tx: Tx, harness: Harness, conversationId: ConversationId, operationId: string, payload: AgentSettledPayload): Promise<SignalDelivery>;
+
+// @public
 export type SignalDelivery = {
     readonly accepted: true;
     readonly status: "delivered";
@@ -536,6 +549,9 @@ export type SignalDelivery = {
 
 // @public
 export function updatePendingOpConversation(tx: Tx, conversationId: ConversationId, update: PendingOpConversationUpdate): Promise<boolean>;
+
+// @public
+export function withdrawQueuedAgent(port: AgentPort | undefined, instanceId: ConversationId, opId: OperationId): Promise<void>;
 
 // (No @packageDocumentation comment for this package)
 

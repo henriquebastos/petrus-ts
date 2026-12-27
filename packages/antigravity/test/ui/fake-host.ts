@@ -45,7 +45,7 @@ export type FakeHost = {
 
 export function fakeHost(state: Partial<HostState> = {}): FakeHost {
 	const held: HostState = {
-		inbox: { pendingOps: [], faultedOps: [], pausedBudgets: [] },
+		inbox: { pendingOps: [], faultedOps: [], schedulingFaults: [], brokenInstances: [], pausedBudgets: [] },
 		instances: [],
 		snapshots: {},
 		alerts: [],
@@ -60,6 +60,7 @@ export function fakeHost(state: Partial<HostState> = {}): FakeHost {
 			"api/inbox": held.inbox,
 			"api/instances": held.instances,
 			"api/alerts": held.alerts,
+			"api/rpc/decide": { accepted: true, status: "delivered" },
 		};
 		if (url in lists) return lists[url];
 		return held.snapshots[Number(url.slice("api/instances/".length))] ?? null;

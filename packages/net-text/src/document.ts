@@ -30,11 +30,14 @@ export type ChainNode = { readonly kind: "place" | "transition"; readonly name: 
 /** An arc of a chain, from one node to the next. An empty inscription, `->`, carries one `()`. */
 export type ChainArc = { readonly inscription: readonly Term[]; readonly span: Span };
 
-/** A place and a weight in a sum: `2 (p)`, or `- (p)` for the weight -1. */
-export type WeightedPlace = { readonly weight: number; readonly place: Name };
+/** A place `(p)` or handler `[h]` and a weight in a sum: `2 (p)`, `[work]`, or `- (p)` for weight -1. */
+export type WeightedTerm = { readonly kind: "place" | "handler"; readonly weight: number; readonly name: Name };
 
 /** A field of a record colour set: its name and the colour set of its values. */
 export type RecordField = { readonly name: Name; readonly colour: Name };
+
+/** Optional typed payload parameter on a variant line: `variant ok(p: Payment): ...`. */
+export type VariantParam = { readonly name: Name; readonly colour: Name };
 
 /** One output arc of a handler variant: an arc inscription leading to an output place. */
 export type VariantArc = { readonly arc: ChainArc; readonly place: Name };
@@ -57,13 +60,19 @@ export type Statement =
 	| { readonly kind: "final"; readonly alternatives: readonly (readonly Name[])[]; readonly span: Span }
 	| { readonly kind: "guard"; readonly transition: Name; readonly expression: Expression; readonly span: Span }
 	| { readonly kind: "handler"; readonly transition: Name; readonly span: Span }
-	| { readonly kind: "variant"; readonly name: Name; readonly outputs: readonly VariantArc[]; readonly span: Span }
+	| {
+			readonly kind: "variant";
+			readonly name: Name;
+			readonly param: VariantParam | undefined;
+			readonly outputs: readonly VariantArc[];
+			readonly span: Span;
+	  }
 	| { readonly kind: "use"; readonly alias: Name; readonly file: string; readonly span: Span }
 	| { readonly kind: "fuse"; readonly left: Name; readonly right: Name; readonly span: Span }
 	| {
 			readonly kind: "invariant";
 			readonly name: string;
-			readonly sum: readonly WeightedPlace[];
+			readonly sum: readonly WeightedTerm[];
 			readonly constant: number;
 			readonly span: Span;
 	  };

@@ -1,20 +1,40 @@
 import type { Diagnostic, Literal, LoweredNet, Name, Span, Term } from "@petrus/net-text";
 import { tokenText } from "@petrus/net-text";
-import type { Binding, ColourSet, Net, PlaceId, Token, Transition } from "@petrus/petri-net";
-import { placeId, transitionId } from "@petrus/petri-net";
+import type {
+	Binding,
+	ColourSet,
+	Net,
+	PlaceId,
+	PlainTransition,
+	Token,
+	Transition,
+	TransitionId,
+} from "@petrus/petri-net";
+import { isHandlerTransition, isSourceTransition, placeId, transitionId, variantsOf } from "@petrus/petri-net";
 import type { BindingTerm, Condition, PlayDocument, PlayStatement } from "./document.ts";
 
-/** An `expect` condition with its places and transitions found in the net. */
+/** An `expect` condition with its places, transitions, and handlers found in the net. */
 export type ResolvedCondition =
 	| { readonly kind: "holds"; readonly place: PlaceId; readonly tokens: readonly Token[] }
 	| { readonly kind: "empty"; readonly place: PlaceId }
 	| { readonly kind: "count"; readonly place: PlaceId; readonly count: number }
-	| { readonly kind: "enabled" | "not enabled"; readonly transitions: readonly Transition[] }
+	| { readonly kind: "in-flight-empty"; readonly handler: TransitionId }
+	| { readonly kind: "in-flight-count"; readonly handler: TransitionId; readonly count: number }
+	| { readonly kind: "enabled" | "not enabled"; readonly transitions: readonly TransitionId[] }
 	| { readonly kind: "quiescent" };
 
-/** A step with its places, transitions and tokens found in the net. */
+/** A step with its places, transitions, variants and tokens found in the net. */
 export type ResolvedStep =
-	| { readonly kind: "fire"; readonly transition: Transition; readonly binding: Binding; readonly span: Span }
+	| { readonly kind: "fire"; readonly transition: PlainTransition; readonly binding: Binding; readonly span: Span }
+	| { readonly kind: "reserve"; readonly handler: Transition; readonly binding: Binding; readonly span: Span }
+	| {
+			readonly kind: "complete";
+			readonly handler: Transition;
+			readonly variant: string;
+			readonly binding: Binding;
+			readonly value: Token;
+			readonly span: Span;
+	  }
 	| { readonly kind: "inject"; readonly place: PlaceId; readonly tokens: readonly Token[]; readonly span: Span }
 	| { readonly kind: "expect"; readonly condition: ResolvedCondition; readonly span: Span };
 
@@ -30,16 +50,14 @@ function problem(code: string, message: string, span: Span): Diagnostic {
 }
 
 /**
- * Finds each place, transition, variable and token of the steps in the net, or lists every problem: PL104 (a second
- * `play` or `net` line), PL105 (a variable with two values), PL202 (an unknown place), PL203 (an unknown
- * transition), PL207 (a token outside its colour set), PL209 (an unknown variable) and PL210 (a term that is not a
- * token).
+ * Finds each place, transition, handler, variant, variable and token of the steps in the net, or lists every problem:
+ * PL104, PL105, PL202, PL203, PL207, PL209 and PL210.
  */
 export function resolvePlay(
 	document: PlayDocument,
-	{ analysisNet, placeAliases, whyNotIn }: LoweredNet,
+	{ net, placeAliases, whyNotIn }: LoweredNet,
 ): { readonly steps: readonly ResolvedStep[]; readonly problems: readonly Diagnostic[] } {
-	const resolution: Resolution = { net: analysisNet, placeAliases, whyNotIn, problems: [] };
+	const resolution: Resolution = { net, placeAliases, whyNotIn, problems: [] };
 	for (const kind of ["play", "net"] as const) {
 		for (const { span } of document.statements.filter((statement) => statement.kind === kind).slice(1)) {
 			resolution.problems.push(problem("PL104", `the file has a second ${kind} line`, span));
@@ -56,14 +74,12 @@ type StepResolver<K extends PlayStatement["kind"]> = (
 	statement: StatementOf<K>,
 ) => ResolvedStep | undefined;
 
-/**
- * The step in the net, or `undefined` for a header line or a step with a name that is not in the net. A step with
- * a wrong token is still resolved, as its problem stops the play before it runs.
- */
 const stepResolvers: { readonly [K in PlayStatement["kind"]]: StepResolver<K> } = {
 	play: () => undefined,
 	net: () => undefined,
 	fire: (resolution, step) => resolveFire(resolution, step.transition, step.binding, step.span),
+	reserve: (resolution, step) => resolveReserve(resolution, step.transition, step.binding, step.span),
+	complete: (resolution, step) => resolveComplete(resolution, step),
 	inject: (resolution, step) => resolveInject(resolution, step.place, step.tokens, step.span),
 	expect: (resolution, step) => withSpan(resolveCondition(resolution, step.condition), step.span),
 };
@@ -86,36 +102,97 @@ function resolveFire(
 	terms: readonly BindingTerm[],
 	span: Span,
 ): ResolvedStep | undefined {
-	const transition = findTransition(resolution, name);
+	const transition = findPlainTransition(resolution, name);
 	if (transition === undefined) {
 		return undefined;
 	}
+	return {
+		kind: "fire",
+		transition,
+		binding: resolveBinding(resolution, transition.id, transition.variables, terms),
+		span,
+	};
+}
+
+function resolveReserve(
+	resolution: Resolution,
+	name: Name,
+	terms: readonly BindingTerm[],
+	span: Span,
+): ResolvedStep | undefined {
+	const transition = findConsumingTransition(resolution, name);
+	if (transition === undefined) {
+		return undefined;
+	}
+	return {
+		kind: "reserve",
+		handler: transition,
+		binding: resolveBinding(resolution, transition.id, transition.variables, terms),
+		span,
+	};
+}
+
+function resolveComplete(resolution: Resolution, step: StatementOf<"complete">): ResolvedStep | undefined {
+	const transition = findTransition(resolution, step.transition);
+	if (transition === undefined) {
+		return undefined;
+	}
+	const variants = variantsOf(transition);
+	const variant = Object.hasOwn(variants, step.variant.text) ? variants[step.variant.text] : undefined;
+	if (variant === undefined) {
+		const known = Object.keys(variants).join(", ");
+		resolution.problems.push(
+			problem(
+				"PL203",
+				`transition ${transition.id} has no variant ${step.variant.text}; its variants: ${known}`,
+				step.variant.span,
+			),
+		);
+		return undefined;
+	}
+	const binding = resolveBinding(resolution, transition.id, transition.variables, step.binding);
+	const literal: Literal = step.value ?? { token: null, span: step.variant.span };
+	inColourSet(resolution, literal, variant.value, `variant ${step.variant.text} of ${transition.id}`);
+	return {
+		kind: "complete",
+		handler: transition,
+		variant: step.variant.text,
+		binding,
+		value: literal.token,
+		span: step.span,
+	};
+}
+
+function resolveBinding(
+	resolution: Resolution,
+	id: TransitionId,
+	variables: Readonly<Record<string, ColourSet>>,
+	terms: readonly BindingTerm[],
+): Binding {
 	const binding = new Map<string, Token>();
 	for (const { variable, value } of terms) {
-		const colourSet = variableColourSet(resolution, transition, variable, binding);
+		const colourSet = variableColourSet(resolution, id, variables, variable, binding);
 		if (colourSet !== undefined) {
-			// A value outside the colour set is kept too, so a second value of the variable is found.
 			inColourSet(resolution, value, colourSet, `variable ${variable.text}`);
 			binding.set(variable.text, value.token);
 		}
 	}
-	return { kind: "fire", transition, binding: Object.fromEntries(binding), span };
+	return Object.fromEntries(binding);
 }
 
 function variableColourSet(
 	resolution: Resolution,
-	transition: Transition,
+	id: TransitionId,
+	variables: Readonly<Record<string, ColourSet>>,
 	variable: Name,
 	binding: ReadonlyMap<string, Token>,
 ): ColourSet | undefined {
-	const colourSet = Object.hasOwn(transition.variables, variable.text)
-		? transition.variables[variable.text]
-		: undefined;
+	const colourSet = Object.hasOwn(variables, variable.text) ? variables[variable.text] : undefined;
 	if (colourSet === undefined) {
-		const names = Object.keys(transition.variables);
+		const names = Object.keys(variables);
 		const known = names.length === 0 ? "none" : names.join(", ");
 		resolution.problems.push(
-			problem("PL209", `${transition.id} has no variable ${variable.text}; its variables: ${known}`, variable.span),
+			problem("PL209", `${id} has no variable ${variable.text}; its variables: ${known}`, variable.span),
 		);
 	} else if (binding.has(variable.text)) {
 		resolution.problems.push(problem("PL105", `variable ${variable.text} has a second value`, variable.span));
@@ -150,6 +227,16 @@ const resolvers: { readonly [K in Condition["kind"]]: Resolver<K> } = {
 	},
 	empty: (resolution, condition) => withPlace(findPlace(resolution, condition.place), condition),
 	count: (resolution, condition) => withPlace(findPlace(resolution, condition.place), condition),
+	"in-flight-empty": (resolution, condition) => {
+		const transition = findConsumingTransition(resolution, condition.handler);
+		return transition === undefined ? undefined : { kind: "in-flight-empty", handler: transition.id };
+	},
+	"in-flight-count": (resolution, condition) => {
+		const transition = findConsumingTransition(resolution, condition.handler);
+		return transition === undefined
+			? undefined
+			: { kind: "in-flight-count", handler: transition.id, count: condition.count };
+	},
 	enabled: (resolution, condition) => withTransitions(resolution, condition.kind, condition.transitions),
 	"not enabled": (resolution, condition) => withTransitions(resolution, condition.kind, condition.transitions),
 	quiescent: (_resolution, condition) => condition,
@@ -174,9 +261,9 @@ function withTransitions(
 	resolution: Resolution,
 	kind: "enabled" | "not enabled",
 	names: readonly Name[],
-): ResolvedCondition | undefined {
-	const transitions = names.map((name) => findTransition(resolution, name));
-	return { kind, transitions: transitions.flatMap((transition) => transition ?? []) };
+): ResolvedCondition {
+	const transitions = names.map((name) => findAnyTransition(resolution, name));
+	return { kind, transitions: transitions.flatMap((id) => (id === undefined ? [] : [id])) };
 }
 
 function findPlace(resolution: Resolution, name: Name): PlaceId | undefined {
@@ -189,12 +276,41 @@ function findPlace(resolution: Resolution, name: Name): PlaceId | undefined {
 	return place?.id;
 }
 
+function findPlainTransition(resolution: Resolution, name: Name): PlainTransition | undefined {
+	const transition = findTransition(resolution, name);
+	if (transition === undefined) return undefined;
+	if (isHandlerTransition(transition)) {
+		const message = isSourceTransition(transition)
+			? `${name.text} is a typed source; use complete [${name.text}] <variant>`
+			: `${name.text} is a handler; use reserve [${name.text}] and complete [${name.text}] <variant>`;
+		resolution.problems.push(problem("PL203", message, name.span));
+		return undefined;
+	}
+	return transition;
+}
+
 function findTransition(resolution: Resolution, name: Name): Transition | undefined {
-	const transition = resolution.net.transitions.find(({ id }) => id === transitionId(name.text));
+	const id = transitionId(name.text);
+	const transition = resolution.net.transitions.find((candidate) => candidate.id === id);
 	if (transition === undefined) {
 		resolution.problems.push(problem("PL203", `transition ${name.text} is not in the net`, name.span));
 	}
 	return transition;
+}
+
+function findConsumingTransition(resolution: Resolution, name: Name): Transition | undefined {
+	const transition = findTransition(resolution, name);
+	if (transition !== undefined && isSourceTransition(transition)) {
+		resolution.problems.push(
+			problem("PL203", `source ${name.text} has no in-flight activations; fire or complete it directly`, name.span),
+		);
+		return undefined;
+	}
+	return transition;
+}
+
+function findAnyTransition(resolution: Resolution, name: Name): TransitionId | undefined {
+	return findTransition(resolution, name)?.id;
 }
 
 /** The tokens of the terms, each as many times as its count, when each one is a token of the place's colour set. */

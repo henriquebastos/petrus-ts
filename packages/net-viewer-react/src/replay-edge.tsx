@@ -1,18 +1,20 @@
 import type { ReactElement } from "react";
 import type { Edge, EdgeProps } from "@xyflow/react";
 import { BaseEdge, getBezierPath } from "@xyflow/react";
-import type { Point, ViewOccurrencePhase } from "@petrus/net-view-model";
+import type { Point } from "@petrus/net-view-model";
+
+export type PulseKind = "external" | "reserve" | "complete";
 
 type ArcData = {
 	readonly pulse: number;
-	/** The id of the transition that fired in the last forward step, or null after a jump. */
+	/** The id of the transition or handler that stepped in the last forward step, or null after a jump. */
 	readonly firedId: string | null;
-	/** Execution phase of the fired transition in an authored projection, when folded. */
-	readonly firedPhase: ViewOccurrencePhase | undefined;
-	/** Handler variant chosen when completing a handler transition, when applicable. */
-	readonly firedVariant: string | undefined;
-	/** Handler variants grouped onto this outgoing arc, when applicable. */
-	readonly arcVariants: readonly string[] | undefined;
+	/** What kind of step produced the pulse. */
+	readonly pulseKind?: PulseKind | undefined;
+	/** Exact runtime arc IDs that actually moved tokens in this frame, when recorded. */
+	readonly activeArcIds?: ReadonlySet<string> | undefined;
+	/** Underlying runtime arc IDs mapped onto this visual edge (for grouped variant edges). */
+	readonly arcIds?: readonly string[] | undefined;
 	/** The points of the layout's route, and none for an arc that the layout does not route. */
 	readonly route: readonly Point[];
 	/** The layout's inscription point of the arc, or `undefined` when the layout gives none. */
@@ -20,62 +22,76 @@ type ArcData = {
 };
 type ReplayArc = Edge<ArcData> & { readonly data: ArcData };
 type Role = "input" | "output";
+type TravelSpec = { readonly role: Role; readonly startMs: number };
 
-/** A lead dot and two fading dots behind it, in milliseconds after the start of their phase. */
 const trailDelays = [0, 36, 54] as const;
-/**
- * Input arcs carry their dots first. Output arcs start when those arrive: a dot travels for 300 ms, as `style.css`
- * says.
- */
-const phaseStart: Readonly<Record<Role, number>> = { input: 0, output: 300 };
 const cornerRadius = 10;
-/** The arrowhead stops short of the node, so it does not touch the shape. */
 const nodeGap = 6;
 
-function outputMatches(data: ArcData): boolean {
-	if (data.firedPhase === "start") return false;
-	if (data.firedPhase === "complete" && data.arcVariants !== undefined) {
-		return data.firedVariant !== undefined && data.arcVariants.includes(data.firedVariant);
+function edgeMatchesActive(edgeId: string, data: ArcData): boolean {
+	const active = data.activeArcIds;
+	if (active === undefined) return true;
+	if (active.has(edgeId)) return true;
+	return data.arcIds?.some((id) => active.has(id)) === true;
+}
+
+function travelForReserve(edgeId: string, target: string, firedId: string, data: ArcData): TravelSpec | null {
+	if (data.activeArcIds !== undefined) {
+		return edgeMatchesActive(edgeId, data) ? { role: "input", startMs: 0 } : null;
 	}
-	return true;
+	return target === firedId ? { role: "input", startMs: 0 } : null;
 }
 
-function inputMatches(target: string, data: ArcData): boolean {
-	return target === data.firedId && data.firedPhase !== "complete";
+function travelForProduction(edgeId: string, source: string, firedId: string, data: ArcData): TravelSpec | null {
+	if (data.activeArcIds !== undefined) {
+		return edgeMatchesActive(edgeId, data) ? { role: "output", startMs: 0 } : null;
+	}
+	return source === firedId ? { role: "output", startMs: 0 } : null;
 }
 
-/** What an arc is to the transition that fired, or null for an arc of another transition. */
-function roleOf(source: string, target: string, data: ArcData): Role | null {
-	if (data.firedId === null) return null;
-	if (inputMatches(target, data)) return "input";
-	return source === data.firedId && outputMatches(data) ? "output" : null;
+function hasPulseTarget(data: ArcData): boolean {
+	return data.pulse > 0 && (data.firedId !== null || data.activeArcIds !== undefined);
 }
 
-function startDelayOf(role: Role, firedPhase: ViewOccurrencePhase | undefined): number {
-	return role === "output" && firedPhase === "complete" ? 0 : phaseStart[role];
+function travelOf(id: string, source: string, target: string, data: ArcData): TravelSpec | null {
+	if (!hasPulseTarget(data)) return null;
+	const firedId = data.firedId ?? "";
+	return data.pulseKind === "reserve"
+		? travelForReserve(id, target, firedId, data)
+		: travelForNonReserve(id, source, firedId, data);
 }
 
-function Travel({ path, source, target, data }: EdgeProps<ReplayArc> & { readonly path: string }): ReactElement | null {
-	const role = roleOf(source, target, data);
-	if (data.pulse === 0 || role === null) return null;
-	const baseDelay = startDelayOf(role, data.firedPhase);
+function travelForNonReserve(id: string, source: string, firedId: string, data: ArcData): TravelSpec | null {
+	return data.pulseKind === "complete" || data.pulseKind === "external"
+		? travelForProduction(id, source, firedId, data)
+		: null;
+}
+
+function Travel({
+	id,
+	path,
+	source,
+	target,
+	data,
+}: EdgeProps<ReplayArc> & { readonly path: string }): ReactElement | null {
+	const travel = travelOf(id, source, target, data);
+	if (travel === null) return null;
 	return (
 		<>
 			{trailDelays.map((delay, index) => (
 				<circle
 					key={`${String(data.pulse)}-${String(index)}`}
 					className="travel-token"
-					data-role={role}
+					data-role={travel.role}
 					data-trail={index > 0 ? "true" : undefined}
 					r={index === 0 ? 5 : 3}
-					style={{ offsetPath: `path("${path}")`, animationDelay: `${String(baseDelay + delay)}ms` }}
+					style={{ offsetPath: `path("${path}")`, animationDelay: `${String(travel.startMs + delay)}ms` }}
 				/>
 			))}
 		</>
 	);
 }
 
-/** As SVG path coordinates, the point at `distance` from `from` on the way to `to`, and at most half of the way. */
 function coordinatesToward(from: Point, to: Point, distance: number): string {
 	const length = Math.hypot(to.x - from.x, to.y - from.y);
 	const share = length === 0 ? 0 : Math.min(distance / length, 0.5);
@@ -86,7 +102,6 @@ function coordinatesToward(from: Point, to: Point, distance: number): string {
 
 type Walk = { readonly path: string; readonly before: Point; readonly at: Point };
 
-/** The layout's polyline with rounded corners and a gap at both nodes. */
 function roundedPath(start: Point, second: Point, rest: readonly Point[]): string {
 	const walk = rest.reduce<Walk>(
 		({ path, before, at }, after) => ({
@@ -99,10 +114,6 @@ function roundedPath(start: Point, second: Point, rest: readonly Point[]): strin
 	return `${walk.path} L ${coordinatesToward(walk.at, walk.before, nodeGap)}`;
 }
 
-/**
- * The path of an arc, and the point of its inscription for a layout that gives none: 14 units under the middle
- * of the first segment. An arc without a route is a Bezier curve between its handles.
- */
 function pathAndInscriptionPoint(props: EdgeProps<ReplayArc>): readonly [string, number, number] {
 	const [start, second, ...rest] = props.data.route;
 	if (start === undefined || second === undefined) {
@@ -113,9 +124,8 @@ function pathAndInscriptionPoint(props: EdgeProps<ReplayArc>): readonly [string,
 }
 
 /**
- * Draws an arc at every frame: its path, its inscription when the canvas passes one, and the token travel of a
- * forward step, never of a step back. React Flow calls an arc an edge and an inscription a label, and so do the
- * names that it reads.
+ * Draws an arc at every frame: its path, its inscription when supplied, and token travel driven directly by this
+ * frame's actual arc movements (inputs on `reserve`, outputs on `complete` and `external`).
  */
 export function ReplayEdge(props: EdgeProps<ReplayArc>): ReactElement {
 	const [path, x, y] = pathAndInscriptionPoint(props);

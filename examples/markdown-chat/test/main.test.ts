@@ -2,10 +2,9 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { statePath, usage } from "../src/command.ts";
-import { askedIn } from "./desk.ts";
+import { askedInFile } from "./desk.ts";
 import { answerTo } from "./faux-model.ts";
 import type { Running } from "./host-process.ts";
 import { killProcesses, patience, startHost, timeFor } from "./host-process.ts";
@@ -48,7 +47,7 @@ async function answeredByANewStart(): Promise<readonly string[]> {
 
 /** The user's messages in the transcript of the chat file's state, oldest first. No process may hold the state. */
 async function asked(): Promise<readonly string[]> {
-	return askedIn(await openNodeSqliteStorage(statePath(file)));
+	return askedInFile(statePath(file));
 }
 
 const oneBlock = [

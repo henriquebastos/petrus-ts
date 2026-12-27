@@ -1,14 +1,24 @@
 # @petrus/drivers
 
-Extensible Pi Durable drivers for declarative `handler [...]` transitions on `@petrus/runtime`. Built-in and
-user-defined drivers validate configuration with `@earendil-works/pi-schema`, compose alongside arbitrary TypeScript
-`execution(transition, task)` handlers, and store pending operations and large payloads in Pi Durable documents.
+A driver binds external work to a consuming `handler [t]` in a `.pnet` file. It builds a native Pi Durable
+worker task. The runtime schedules the firing and publishes the result on the net. The host, runtime and
+drivers share one copy of Pi Durable 1.11.0.
 
-The host installs `@earendil-works/pi-durable` and `@earendil-works/chord` at `1.11.0`, the peer dependencies of this
-package, so the host, `@petrus/runtime`, and `@petrus/drivers` share one copy of Durable.
+## 1 Bind a net
+
+`bindLoweredNet` takes the result of `readNet`, a map of bindings by transition ID, a driver registry and
+the services the drivers need. Choose bindings by the work each transition does:
+
+- A source has no consuming inputs. The host supplies its result in a source event. Even a source declared
+  with `handler` must not have a driver or custom execution.
+- An ordinary consuming route or sink needs no binding. The runtime supplies a worker that returns
+  `{ variant: "done", value: null }`.
+- Each consuming `handler` needs a driver binding or a custom `execution(transition, task)`.
+  The execution must use the exact transition object from the parsed net.
+
+This example assumes four consuming handlers and a host that supplies `source`, `clock`, `nonce` and `shellRunner`.
 
 ```ts excerpt
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { readNet } from "@petrus/net-text";
 import { definitionOrder } from "@petrus/petri-net";
 import { createRuntime } from "@petrus/runtime";
@@ -39,87 +49,97 @@ const runtime = createRuntime({
  clock,
  startLimit: 100,
 });
-// Install runtime.extension and any extra driver extensions (bound.extensions) in the Harness registry.
 ```
 
-## 1 Extensible driver contract
+Install `runtime.extension` and each extension in `bound.extensions` in the Harness registry before scheduling.
+Register any extra child tasks too. Call `attachDriverValidators(harness, bound.executions)` on each open so
+signal delivery checks the transitions of that Harness. Initialize the instance with `parsed.value.initial`.
 
-- `defineDriver` compiles a closed `pi-schema` `configSchema` once and produces a self-validating `DriverExtension`
-  (`kind`, `configSchema`, `signals?`, `extension?`, `bind(transition, config, env) => Execution`).
-- `createDriverRegistry` and `createDefaultDriverRegistry` hold immutable driver maps keyed by `kind`.
-- `bindLoweredNet(lowered, bindings, registry, env)` bridges `LoweredNet.{net, handlers}` from `@petrus/net-text`
-  into `{ net, executions, extensions }` for `createRuntime`, supporting both declarative driver bindings and custom
-  `execution(transition, task)` handlers. Hosts must install `bound.extensions` alongside `runtime.extension` in the
-  Harness registry so custom drivers with helper tasks or hooks register properly.
+To add a driver, use `defineDriver` with a unique `kind`, a closed `pi-schema` configuration schema and a
+`bind` function. Register the result with `createDefaultDriverRegistry().register(driver)`. Registration returns
+a new registry. Use `createDriverRegistry` to start without built-ins. Drivers can declare signals and supply
+an extension for helper tasks or hooks.
 
 Test: `test/contract.test.ts` "composes custom drivers and arbitrary TS execution handlers via bindLoweredNet".
 
-## 2 Durable `PendingOpsDoc`, `ArtifactStore`, and signal delivery
+## 2 From reservation to completion
 
-- `PendingOpsDoc` (`petrus.pending-ops`) is a conversation-scoped Pi Durable document. Both `agent` and `human` record
-  their pending entry (including `nullAcceptedVariants`, `variantColourNames`, and any configured `conversationId`)
-  atomically with entering `sleeping`, and remove it while recording `settled[operationId]` in the terminal or abort
-  commit so no ghost pending operations remain. `listPendingOps` filters out entries whose task ended externally
-  (e.g., `faulted` on `restartLimit`), and `deliverAgentResult`/`deliverHumanDecision` reconcile such entries into
-  `settled` while returning `{ accepted: false, status: "closed" }`.
-- `ArtifactDoc` (`petrus.artifact`) and `createArtifactStore` store large payloads (diffs, logs, full shell output)
-  keyed by `artifactId` so Petri net markings stay small and finite.
-- `deliverAgentResult` and `deliverHumanDecision` resolve `operationId -> taskId` from `PendingOpsDoc`, verify task
-  and owner-chain liveness (across task-owned conversations up to any `background` boundary), validate the payload
-  schema (with bounded nesting depth), `allowedVariants`, `nullAcceptedVariants`, `variantColourNames`, and transition
-  colour sets without consuming the signal slot on invalid input, deliver `AgentSettled` or `HumanDecided` via
-  `tx.signal`, and mark `delivered: true` in `PendingOpsDoc` inside one atomic `harness.commit`; after that commit
-  succeeds on accepted delivery, they call `harness.resume()`. Call `attachDriverValidators(harness, bound.executions)`
-  to scope validation deterministically to each `Harness` (without cross-Harness leakage or GC sensitivity even when
-  multiple Harnesses/stores in one process share `(namespace, transitionId)`). When validators are not attached to the
-  `Harness`, delivery validates against `options.transition` intersected with persisted `PendingOpsDoc` constraints
-  (`nullAcceptedVariants`, `variantColourNames`, `variantSchemas`), and fails closed on unverifiable non-`null` values
-  when neither `options.transition` nor a persisted variant schema is present.
-  Use `findPendingOpsByConversation` when multiple concurrent operations may share one external agent conversation
-  (`findPendingOpByConversation` returns `undefined` on ambiguity).
+Each internal start costs one credit, including a route or sink. The scheduler reserves the inputs and creates
+a coordinator. The coordinator launches an owned worker with `ExecutionInput` fields `id`, `transition`,
+`binding` and `startedAt`. The firing ID is the driver's `operationId`. Always pair it with `instanceId`.
 
-## 3 Built-in drivers
+The task chooses its own checkpoints, sleeps, retries and cancellation behavior. A worker can choose a result
+while its children still run. The coordinator waits for `terminal`, not `completing`. It then validates the
+result, publishes only that variant's outputs and requests selection in a separate commit from worker termination.
+A result can release a firing even if the worker ended as `aborted` or `failed`.
 
-- `agent`: dispatches through an injected `AgentPort` (`findByOperationId`, `spawn`, `send`, scoped by
-  `(instanceId, operationId)` within a single Durable store; hosts spanning independent stores use separate port
-  instances or store-prefixed keys) outside transactions. In `prepare`, the parent task atomically spawns an owned
-  child `agent-dispatch` task (which performs lookup-first dispatch with a hard deadline and updates `conversationId`
-  or signals dispatch failure), writes `PendingOpsDoc`, and enters `sleeping` on `AgentSettled.key(operationId)` with a
-  default 15-minute timeout. Persisted checkpoint fields preserve dispatch target, profile, and timeout routing across
-  reopen. Includes `scriptedAgentPort` for offline testing.
-  Tests: `test/agent.test.ts`
-  "dispatches outside tx, indexes PendingOpsDoc while sleeping, settles cleanly, and leaves zero ghost ops",
-  "deduplicates spawn via findByOperationId after a crash between child dispatch and post-dispatch commit, and survives sleep reopen",
-  "scopes lookup-first dedup and scripted results by (instanceId, operationId) across two net instances (1b)",
-  "handles fast agent settling synchronously inside port.spawn without hanging (1c)",
-  and "handles abort-vs-settle race safely and clears PendingOpsDoc on abort".
-  Stateful model property: `test/signal-model.test.ts`
-  "keeps task state, PendingOpsDoc, and net marking consistent across arbitrary delivery, timeout, abort, and reopen sequences".
-- `human`: records decision prompt, options, and optional escalation deadline in `PendingOpsDoc` and sleeps on
-  `HumanDecided.key(operationId)`.
-  Tests: `test/human.test.ts`
-  "publishes typed prompt/options in PendingOpsDoc, validates decisions, survives reopen, and settles cleanly" and
-  "escalates automatically when deadline expires and handles abort-vs-decision race cleanly".
-- `shell`: executes commands outside transactions through an injected `ShellRunner` with `AbortSignal` cancellation
-  and `runtime.setTimer` timeouts (default 120s), caps inline output at 64 KiB (`maxInlineBytes <= 65_536`) via
-  `boundOutput` from `@earendil-works/chord/output`, archives full output in `ArtifactStore` (marking synthetic
-  unresponsive-timeout fallbacks `truncated: true` and `outputAbandoned: true` after a bounded 200ms cleanup grace),
-  filters `config.env` fail-closed through `envAllowlist` (defaulting to `[]` so no `config.env` keys are forwarded
-  unless explicitly listed; host `ShellRunner` owns process-level environment and `cwd` confinement), and maps exit
-  codes or JSON stdout to declared variants (`ok`, `fail`, `timeout`).
-  Tests: `test/shell-delay.test.ts`
-  "bounds inline output with boundOutput at 64 KiB and stores full untruncated output in ArtifactStore",
-  "caps maxInlineBytes at 64 KiB, filters config.env via envAllowlist, and enforces hard deadline across synchronous runner startup",
-  and "supports parseJsonStdout, timer-driven timeout, and AbortSignal cancellation".
-- `delay`: sleeps natively via `{ status: "sleeping", until: clock.now() + delayMs }` without writing `PendingOpsDoc`.
-  Test: `test/shell-delay.test.ts`
-  "sleeps natively until clock.now() + delayMs, survives reopen, and does not write PendingOpsDoc".
+If the worker ends without a result, the firing still holds its inputs. Once both tasks have ended, an operator
+can supply a declared result with `resolve`. Do not repeat external work to repair an output error.
 
-## 4 Limits
+## 3 Agent and human tasks
 
-- Drivers obtain time, command execution, and agent transport only through injected seams (`Clock`, `ShellRunner`,
-  `AgentPort`); this package imports no `node:*` builtins.
-- If Pi Durable faults a task externally via `restartLimit` without running a task commit, the task's `PendingOpsDoc`
-  entry is reconciled on read/delivery by `listPendingOps`, `deliverAgentResult`, and `deliverHumanDecision`; hosts that
-  watch `PendingOpsDoc` directly should filter or reconcile entries against `harness.getTask`.
-- See [api/drivers.api.md](api/drivers.api.md) for the complete public API surface.
+Both drivers record the operation in the instance's `PendingOpsDoc` in the commit that puts the worker to sleep.
+The entry includes the prompt, firing ID, worker task ID, allowed variants and result constraints.
+
+- `human` waits for `HumanDecided`. Set `options` to restrict the choices and supply labels.
+  Set `timeoutMs` for a deadline. Otherwise the decision can wait indefinitely.
+- `agent` waits for `AgentSettled`, dispatch failure or a deadline (default 15 minutes). The same commit
+  creates an owned dispatch task. It calls `AgentPort.findByOperationId` outside the transaction before
+  `spawn` or, for a configured `conversationId`, `send`. A recovered task can reuse an earlier dispatch.
+  `scriptedAgentPort` supports offline tests.
+
+Before finishing a waiting agent operation, the worker requests cancellation of its dispatch task and calls
+`withdrawQueued` if the port implements it. This includes timeout and abort. The port must ignore missing and already placed work. A transient storage failure gets one retry. A second failure blocks normal settlement. Withdraw only the matching
+operation, never the entire conversation. The [Pi adapter](../host/README.md) records the submission ID at
+admission so it can withdraw one queued input even in a shared conversation.
+
+For both drivers, configure `abortVariant` and `abortValue` for a cancellation result. Use `timeoutVariant`
+and `timeoutValue` for a deadline result. Without an explicit timeout variant, a declared `timeout` works
+if it accepts the value. Omitted values default to `null`.
+
+Test: `test/agent.test.ts`
+"deduplicates spawn via findByOperationId after a crash between child dispatch and post-dispatch commit, and survives sleep reopen".
+
+## 4 Deliver a result
+
+Use `deliverAgentResult` or `deliverHumanDecision` with the instance and operation IDs. Delivery checks the
+pending entry, the worker's identity, the status of the worker and its owners, and the payload. The variant
+must be allowed and the value must belong to its colour set. Invalid input does not consume the signal.
+Without an attached validator, delivery checks the supplied `options.transition` and stored constraints.
+It rejects a non-null value that neither a transition nor a stored schema can verify.
+
+One commit sends the signal and sets `delivered: true`. The helper then calls `harness.resume()`.
+Acceptance does not mean the firing has completed. The Pi bridge uses `signalAgentInTx` to validate and
+send the signal in its own terminal commit.
+
+The worker removes the pending entry and records the settlement time and any audit metadata when it finishes.
+Use `listPendingOps` rather than reading the document alone. If a task ended outside the driver, the list
+filters it out. A later delivery reconciles the entry and returns `closed`. Use `findPendingOpsByConversation`
+for shared conversations. `findPendingOpByConversation` returns `undefined` if the match is ambiguous.
+
+Test: `test/signal-model.test.ts`
+"keeps task state, PendingOpsDoc, and net marking consistent across arbitrary delivery, timeout, abort, and reopen sequences".
+
+## 5 Shell and delay tasks
+
+`shell` calls the injected `ShellRunner` outside transactions. It maps exit codes and timeouts to declared
+variants or reads a typed result from successful JSON stdout with `parseJsonStdout`. The default timeout is
+120 seconds. The runner receives an `AbortSignal`. If it ignores cancellation after timeout, the driver waits
+200 ms by default before marking output as abandoned.
+
+`envAllowlist` defaults to empty. It controls only `config.env`. The runner controls the process environment
+and working directory. Inline output cannot exceed 64 KiB. The driver redacts known secret patterns and stores
+the full redacted output in `ArtifactStore`. Use `createArtifactStore` to keep other large payloads out of markings.
+
+`delay` saves the result and sleeps until `clock.now() + delayMs`. The deadline survives reopen. Neither
+`shell` nor `delay` needs an entry in `PendingOpsDoc`.
+
+Tests: `test/shell-delay.test.ts`
+"bounds inline output with boundOutput at 64 KiB and stores full untruncated output in ArtifactStore" and
+"sleeps natively until clock.now() + delayMs, survives reopen, and does not write PendingOpsDoc".
+
+## 6 Limits
+
+An invocation can repeat after a crash. Protect external effects with `(instanceId, operationId)` within one
+Durable store. Across stores, use separate ports or add a store identity to the key. Cancellation does not
+undo external effects. See the [drivers API](api/drivers.api.md).

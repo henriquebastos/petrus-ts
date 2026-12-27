@@ -48,6 +48,8 @@ test("the docs check reports each planted docs defect, in root docs and in packa
 		"package.json": "package.json",
 		"tsconfig.base.json": "tsconfig.base.json",
 		"test/gates/docs.test.ts": "test/gates/docs.test.ts",
+		"test/gates/property.test.ts": "test/gates/property.test.ts",
+		"test/gates/simulation.test.ts": "test/gates/simulation.test.ts",
 		"README.md": "fixtures/docs/root-escapes.md",
 		"docs/spec.md": "fixtures/docs/ignored-spec.md",
 		"docs/feature/spec.md": "fixtures/docs/ignored-spec.md",

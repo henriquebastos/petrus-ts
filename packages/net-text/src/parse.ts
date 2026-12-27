@@ -8,7 +8,8 @@ import type {
 	RecordField,
 	Statement,
 	VariantArc,
-	WeightedPlace,
+	VariantParam,
+	WeightedTerm,
 } from "./document.ts";
 import type { LineReader } from "./reader.ts";
 import {
@@ -149,9 +150,26 @@ function handlerStatement(reader: LineReader, start: Span): Statement {
 
 function variantStatement(reader: LineReader, start: Span): Statement {
 	const name = readWord(reader, "the name of the variant");
+	const param = variantParam(reader);
 	expectSymbol(reader, ":", "`:` and the output arcs of the variant");
 	const outputs = peek(reader) === undefined ? [] : variantArcs(reader);
-	return { kind: "variant", name, outputs, span: spanSince(reader, start) };
+	return { kind: "variant", name, param, outputs, span: spanSince(reader, start) };
+}
+
+const reservedLiterals = new Set(["true", "false", "null"]);
+
+function variantParam(reader: LineReader): VariantParam | undefined {
+	if (acceptSymbol(reader, "(") === undefined) {
+		return undefined;
+	}
+	const name = readWord(reader, "the name of the variant value parameter");
+	if (reservedLiterals.has(name.text)) {
+		fail(reader, error("PT103", `variant parameter name cannot be the literal \`${name.text}\``, name.span));
+	}
+	expectSymbol(reader, ":", "`:` and the colour set of the variant value");
+	const colour = readWord(reader, "the colour set of the variant value");
+	expectSymbol(reader, ")", "`)`");
+	return { name, colour };
 }
 
 function variantArcs(reader: LineReader): readonly VariantArc[] {
@@ -198,9 +216,9 @@ function placeSum(reader: LineReader): readonly Name[] {
 
 function invariantStatement(reader: LineReader, start: Span): Statement {
 	const name = readString(reader) ?? failExpecting(reader, "the name of the invariant, a string").text;
-	const sum = [weightedPlace(reader, readMinus(reader))];
+	const sum = [weightedTerm(reader, readMinus(reader))];
 	for (let sign = signAhead(reader); sign !== undefined; sign = signAhead(reader)) {
-		sum.push(weightedPlace(reader, sign));
+		sum.push(weightedTerm(reader, sign));
 	}
 	expectSymbol(reader, "=", "`+`, `-` or `=` and the constant");
 	const constant = readMinus(reader) * readInteger(reader, "an integer constant");
@@ -214,9 +232,12 @@ function signAhead(reader: LineReader): number | undefined {
 	return acceptSymbol(reader, "-") === undefined ? undefined : -1;
 }
 
-function weightedPlace(reader: LineReader, sign: number): WeightedPlace {
+function weightedTerm(reader: LineReader, sign: number): WeightedTerm {
 	const weight = peek(reader)?.kind === "number" ? readInteger(reader, "an integer weight") : 1;
-	return { weight: sign * weight, place: readPlace(reader) };
+	if (isAtSymbol(reader, "[")) {
+		return { kind: "handler", weight: sign * weight, name: readTransition(reader) };
+	}
+	return { kind: "place", weight: sign * weight, name: readPlace(reader) };
 }
 
 function chain(reader: LineReader): Statement {
