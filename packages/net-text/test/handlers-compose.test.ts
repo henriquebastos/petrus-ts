@@ -13,6 +13,7 @@ import type {
 } from "@petrus/petri-net";
 import {
 	completeTransition,
+	enabledAutomaticElements,
 	enabledElements,
 	fire,
 	fireSource,
@@ -178,6 +179,29 @@ function stepAndCheckIncidence(lowered: LoweredNet, marking: Marking, step: numb
 	const next = fireNamed(lowered.net, element.transition, element.binding, marking);
 	expectDeltas(lowered.net, marking, next, lowered.incidence.get(element.transition));
 	return next;
+}
+
+function generatedHandler(
+	withGuard: boolean,
+	initialCount: number,
+	okCount: number,
+	errCount: number,
+	withTests: boolean,
+): LoweredNet {
+	const lines = [
+		'colour Item = "a" | "b"',
+		"place (in_p): Item",
+		"place (ok_p): Item",
+		"place (err_p): Item",
+		"(in_p) -x-> [h]",
+		...(withTests ? ["(in_p) -x->? [h]", "(ok_p) -x->0 [h]"] : []),
+		...(withGuard ? ['guard [h] `x == "a"`'] : []),
+		"handler [h]",
+		`  variant ok: -${String(okCount)} * x-> (ok_p)`,
+		errCount === 0 ? "  variant err:" : `  variant err: -${String(errCount)} * x-> (err_p)`,
+		`marking initial (in_p) <- ${String(initialCount)} * "a", "b"`,
+	];
+	return mustLower(lines.join("\n"));
 }
 
 describe("declarative handler transitions", () => {
@@ -472,7 +496,7 @@ describe("declarative handler transitions", () => {
 			"f.pnet:5:1: error[PT216]: variant orphan has no handler above it",
 			"f.pnet:6:15: error[PT216]: handler h cannot have direct output arcs; put outputs in variant lines",
 			"f.pnet:8:10: error[PT201]: handler h is declared twice",
-			"f.pnet:9:16: error[PT205]: variable y is on no input arc of h, so no binding gives it a value",
+			"f.pnet:9:16: error[PT205]: variable y is on no input or read arc of h, so no binding gives it a value",
 			"f.pnet:9:27: error[PT206]: variable x holds A, but place pb holds B",
 			"f.pnet:10:11: error[PT201]: variant ok of handler h is declared twice",
 			'f.pnet:11:21: error[PT207]: token "z" is not in A, the colour set of place pa',
@@ -493,6 +517,250 @@ describe("declarative handler transitions", () => {
 			inputs: new Map([[placeId("a"), -1]]),
 			variants: new Map([["done", new Map([[placeId("b"), 1]])]]),
 		});
+	});
+
+	test("a test arc needs a consuming input even with plain or typed outputs", () => {
+		const source = [
+			"(mode) -2 * m->? [copy] -m-> (out)",
+			"handler [open]",
+			"variant ok(value: UNIT): -value-> (gate)",
+			"(gate) ->0 [open]",
+			"(stop) ->0 [raise] -> (stop)",
+			"(mode) ->? [start]",
+			"handler [start]",
+			"variant yes: -> (started)",
+			"(gate) ->0 [start]",
+		].join("\n");
+		expect(errorLines(source)).toStrictEqual([
+			"f.pnet:1:8: error[PT222]: add a consuming input arc to [copy] to use read or inhibitor arcs",
+			"f.pnet:4:8: error[PT222]: add a consuming input arc to [open] to use read or inhibitor arcs",
+			"f.pnet:5:8: error[PT222]: add a consuming input arc to [raise] to use read or inhibitor arcs",
+			"f.pnet:6:8: error[PT222]: add a consuming input arc to [start] to use read or inhibitor arcs",
+		]);
+	});
+
+	test("reservation records the tests and completion uses the original read and typed result", () => {
+		const source = [
+			"colour N = 0 | 1 | 2",
+			"colour Extra = 0 | 1",
+			"place (limit): N",
+			"place (accepted): N",
+			"(accepted) -`n + 1`->0 [offer]",
+			"(limit) -n->? [offer]",
+			"guard [offer] `n < 2`",
+			"handler [offer]",
+			"variant add(extra: Extra): -`n + extra`-> (accepted)",
+			"variant skip:",
+			"marking initial (limit) <- 1, 2",
+			"[request] -> (pending) -> [offer]",
+			"marking initial (pending) <- 2 * ()",
+		].join("\n");
+		expect(printNet(parseNet(source).document)).toBe(`${source}\n`);
+		const { net, initial, handlerIncidence } = mustLower(source);
+		const offer = mustHandler(net, "offer");
+		expect(netProblems(net)).toStrictEqual([]);
+		expect(isSourceTransition(offer)).toBe(false);
+		expect(handlerIncidence.get(offer.id)?.inputs).toStrictEqual(new Map([["pending", -1]]));
+		const binding = { n: 1 };
+		expect(enabledAutomaticElements(net, initial)).toStrictEqual([{ transition: "offer", binding }]);
+		const reserved = reserveTransition(offer, binding, initial);
+		if (!reserved.ok) throw new Error("offer did not reserve");
+		expect(reserved.value.marking).toStrictEqual({ limit: [1, 2], pending: [null] });
+		expect(reserved.value.tests).toStrictEqual([
+			{ kind: "read", arcId: "read:offer:0", place: "limit", tokens: [1] },
+			{ kind: "inhibitor", arcId: "inhibitor:offer:0", place: "accepted", tokens: [2] },
+		]);
+		const changed = { ...reserved.value.marking, [placeId("accepted")]: [2] };
+		expect(reserveTransition(offer, binding, changed).ok).toBe(false);
+		expect(completeNamed(net, "offer", binding, "add", changed, 1)).toStrictEqual({
+			limit: [1, 2],
+			pending: [null],
+			accepted: [2, 2],
+		});
+		expect(errorLines(`${source}\ninvariant "bad" [request] = 0`)).toStrictEqual([
+			"f.pnet:14:18: error[PT208]: transition request is a source and has no in-flight activations",
+		]);
+		expect(errorLines(source.replace("n < 2", "true"))).toStrictEqual([
+			"f.pnet:5:13: error[PT211]: the expression gives 3 for n = 2; it is not in N, the colour set of place accepted",
+			"f.pnet:9:29: error[PT211]: the expression gives 3 for n = 2, extra = 1; it is not in N, the colour set of place accepted",
+		]);
+	});
+
+	test("read and inhibitor arcs alone leave plain and explicit transitions isolated", () => {
+		expect(errorLines("(gate) ->? [open]\n(stop) ->0 [close]\nhandler [close]\nvariant done:")).toStrictEqual([
+			"f.pnet:1:13: error[PT216]: transition open has neither consuming inputs nor outputs",
+			"f.pnet:3:1: error[PT216]: transition close has neither consuming inputs nor outputs",
+		]);
+	});
+
+	test("variant parameters cannot hide read variables or supply inhibitor terms", () => {
+		const source = [
+			"(gate) -key->? [open]",
+			"(stop) -result, `result`->0 [open]",
+			"handler [open]",
+			"variant ok(result: UNIT): -result-> (done)",
+			"variant fail(key: UNIT): -key-> (failed)",
+			"(pending) -> [open]",
+		].join("\n");
+		expect(errorLines(source)).toStrictEqual([
+			"f.pnet:2:9: error[PT205]: variable result is on no input or read arc of open, so no binding gives it a value",
+			"f.pnet:2:18: error[PT210]: the expression is not valid: Unknown variable: result",
+			"f.pnet:5:14: error[PT201]: variant parameter key shadows a variable bound by an input or read arc of open",
+		]);
+	});
+
+	test("local names do not multiply the bindings of variant outputs or inhibitors", () => {
+		const source = [
+			"colour Id = 1 | 2 | 3 | 4 | 5",
+			"colour C = { a: Id, b: Id, c: Id }",
+			"place (p): C",
+			"place (q): C",
+			"(p) -x->? [send]",
+			"(p) -other->? [send]",
+			"(q) -`[other].map(x, x)[0]`->0 [send]",
+			"guard [send] `[1].exists(x, x == 1)`",
+			"handler [send]",
+			"variant ok(y: C): -`[y].map(x, x)[0]`-> (q)",
+			"(pending) -> [send]",
+		].join("\n");
+		const send = mustHandler(mustLower(source).net, "send");
+		const binding = { x: { a: 1, b: 2, c: 3 }, other: { a: 2, b: 3, c: 4 } };
+		const result = { a: 3, b: 4, c: 5 };
+		expect(send.inhibitors?.[0]?.expression(binding)).toStrictEqual([binding.other]);
+		expect(mustVariant(send, "ok").outputs[0]?.expression(binding, result)).toStrictEqual([result]);
+	});
+
+	test("an unknown imported place does not hide a count on an inhibitor", () => {
+		const source = 'use gate = "gate.pnet"\n(gate.missing) -1 * ()->0 [send] -> (out)';
+		expect(errorLines(source, "main.pnet", { "gate.pnet": "place (stop): UNIT" })).toStrictEqual([
+			"main.pnet:2:2: error[PT208]: place gate.missing is not in the net",
+			"main.pnet:2:17: error[PT220]: an inhibitor arc tests whether a token is there, so a count has no meaning",
+		]);
+	});
+
+	test("a bad variant output does not hide a missing consuming input when another output is valid", () => {
+		const source = ["(mode) ->? [send]", "handler [send]", "variant ok: -> (out)", "variant fail: ->? (error)"].join(
+			"\n",
+		);
+		expect(errorLines(source)).toStrictEqual([
+			"f.pnet:1:8: error[PT222]: add a consuming input arc to [send] to use read or inhibitor arcs",
+			"f.pnet:4:15: error[PT221]: a variant output must use `->`, not a read or inhibitor arc",
+		]);
+	});
+
+	test("an unresolved output or test does not hide a missing consuming input", () => {
+		const source = [
+			"(mode) ->? [send] -> (out)",
+			"[send] -> (gate.missing)",
+			"(gate.missing) ->? [start]",
+			"(stop) ->0 [start] -> (started)",
+		].join("\n");
+		expect(errorLines(source)).toStrictEqual([
+			"f.pnet:1:8: error[PT222]: add a consuming input arc to [send] to use read or inhibitor arcs",
+			"f.pnet:2:12: error[PT208]: place gate.missing is not in the net",
+			"f.pnet:3:2: error[PT208]: place gate.missing is not in the net",
+			"f.pnet:4:8: error[PT222]: add a consuming input arc to [start] to use read or inhibitor arcs",
+		]);
+	});
+
+	test("an unresolved input or invalid variant output does not imply a missing consuming input", () => {
+		const source = [
+			'use gate = "gate.pnet"',
+			"(gate.missing) -> [send] -> (out)",
+			"(mode) ->? [send]",
+			"(stop) ->0 [work]",
+			"handler [work]",
+			"variant ok: ->? (ready)",
+			"[send] -> (gate.missing)",
+			"(mode) ->? [start] -> (gate.missing)",
+		].join("\n");
+		expect(errorLines(source, "main.pnet", { "gate.pnet": "place (gate): UNIT" })).toStrictEqual([
+			"main.pnet:2:2: error[PT208]: place gate.missing is not in the net",
+			"main.pnet:6:13: error[PT221]: a variant output must use `->`, not a read or inhibitor arc",
+			"main.pnet:7:12: error[PT208]: place gate.missing is not in the net",
+			"main.pnet:8:24: error[PT208]: place gate.missing is not in the net",
+		]);
+	});
+
+	test("a counted term invalidates the whole inhibitor when locating the first valid test", () => {
+		const source = "(stop) -(), 1 * ()->0 [send] -> (out)\n(mode) ->? [send]";
+		expect(errorLines(source)).toStrictEqual([
+			"f.pnet:1:13: error[PT220]: an inhibitor arc tests whether a token is there, so a count has no meaning",
+			"f.pnet:2:8: error[PT222]: add a consuming input arc to [send] to use read or inhibitor arcs",
+		]);
+	});
+
+	test("reports each test on a variant output and each inhibitor count at its imported line", () => {
+		const source = [
+			"(stop) -1 * ()->0 [work]",
+			"handler [work]",
+			"variant ok: ->? (ready), -()->0 (done)",
+			"variant skip:",
+		].join("\n");
+		expect(printNet(parseNet(source).document)).toBe(`${source}\n`);
+		const lowered = readNet(source);
+		expect(lowered.ok ? [] : lowered.error.map(({ span }) => source.slice(span.start, span.end))).toStrictEqual([
+			"1",
+			"->?",
+			"-()->0",
+		]);
+		expect(errorLines('use job = "work.pnet"', "main.pnet", { "work.pnet": source })).toStrictEqual([
+			"work.pnet:1:9: error[PT220]: an inhibitor arc tests whether a token is there, so a count has no meaning",
+			"work.pnet:3:13: error[PT221]: a variant output must use `->`, not a read or inhibitor arc",
+			"work.pnet:3:26: error[PT221]: a variant output must use `->`, not a read or inhibitor arc",
+		]);
+	});
+
+	test("fusion preserves tests and read bindings but counts only token movements", () => {
+		const child = [
+			"colour N = 0 | 1 | 2",
+			"place (limit): N",
+			"place (blocked): N",
+			"place (done): N",
+			"(limit) -n, 0->? [work]",
+			"(queue) -item-> [work]",
+			"(blocked) -`n + 1`->0 [work]",
+			"guard [work] `n == 1`",
+			"handler [work]",
+			"variant ok(value: N): -`value == 0 ? n : value`-> (done)",
+			"(done) -x-> [send]",
+			"(limit) -x->? [send]",
+			"(blocked) -x->0 [send]",
+			"marking initial (queue) <- ()",
+		].join("\n");
+		const root = [
+			'use job = "job.pnet"',
+			"colour Number = 2 | 1 | 0",
+			"place (allowed): Number",
+			"place (banned): Number",
+			"fuse allowed = job.limit",
+			"fuse banned = job.blocked",
+			"marking initial (allowed) <- 0, 1",
+		].join("\n");
+		const { net, initial, incidence, handlerIncidence } = mustLower(root, "root.pnet", { "job.pnet": child });
+		expect(netProblems(net)).toStrictEqual([]);
+		const work = mustHandler(net, "job.work");
+		const send = mustTransition(net, "job.send");
+		expect(Object.keys(work.variables)).toStrictEqual(["n", "item"]);
+		expect(work.variables.n).toBe(mustPlace(net, "allowed").colourSet);
+		expect(work.reads?.map((arc) => arc.place.id)).toStrictEqual(["allowed", "allowed"]);
+		expect(work.inhibitors?.[0]?.place).toBe(mustPlace(net, "banned"));
+		const binding = { n: 1, item: null };
+		expect(enabledElements(net, initial)).toStrictEqual([{ transition: work.id, binding }]);
+		expect(enabledElements(net, { ...initial, [placeId("banned")]: [2] })).toStrictEqual([]);
+		const reserved = reserveNamed(net, work.id, binding, initial);
+		expect(reserved).toStrictEqual({ allowed: [0, 1] });
+		const completed = completeNamed(net, work.id, binding, "ok", reserved, 0);
+		expect(completed).toStrictEqual({ allowed: [0, 1], "job.done": [1] });
+		expect(enabledElements(net, completed)).toStrictEqual([{ transition: send.id, binding: { x: 1 } }]);
+		expect(enabledElements(net, { ...completed, [placeId("banned")]: [1] })).toStrictEqual([]);
+		expect(enabledElements(net, { [placeId("job.done")]: [1] })).toStrictEqual([]);
+		expect(handlerIncidence.get(work.id)).toStrictEqual({
+			inputs: new Map([["job.queue", -1]]),
+			variants: new Map([["ok", new Map([["job.done", 1]])]]),
+		});
+		expect(incidence.get(send.id)).toStrictEqual(new Map([["job.done", -1]]));
+		expect(handlerIncidence.get(send.id)?.inputs).toStrictEqual(incidence.get(send.id));
 	});
 
 	test("an arc between two plain transitions leaves both isolated", () => {
@@ -568,7 +836,7 @@ describe("declarative handler transitions", () => {
 			'invariant "bad_source" [source_ev] = 0',
 		].join("\n");
 		expect(errorLines(badTyped)).toStrictEqual([
-			"f.pnet:5:14: error[PT201]: variant parameter o shadows an input variable of work",
+			"f.pnet:5:14: error[PT201]: variant parameter o shadows a variable bound by an input or read arc of work",
 			"f.pnet:5:17: error[PT202]: colour set Missing is not declared",
 			"f.pnet:6:1: error[PT216]: transition empty_source has neither consuming inputs nor outputs",
 			"f.pnet:10:25: error[PT208]: transition source_ev is a source and has no in-flight activations",
@@ -586,7 +854,7 @@ describe("declarative handler transitions", () => {
 			"  variant ok(x: Zero): -`x`-> (out_p)",
 		].join("\n");
 		expect(errorLines(shadowCrash)).toStrictEqual([
-			"f.pnet:8:14: error[PT201]: variant parameter x shadows an input variable of work",
+			"f.pnet:8:14: error[PT201]: variant parameter x shadows a variable bound by an input or read arc of work",
 		]);
 
 		// Preserves exact first-use transition order across mixed plain and handler transitions.
@@ -654,24 +922,18 @@ describe("declarative handler transitions", () => {
 		fc.integer({ min: 1, max: 3 }),
 		fc.integer({ min: 1, max: 2 }),
 		fc.integer({ min: 0, max: 2 }),
+		fc.boolean(),
 	])(
 		"generated handler nets lower to well-formed nets whose reserve/complete steps match handlerIncidence",
-		(withGuard, initialCount, okCount, errCount) => {
-			const lines = [
-				'colour Item = "a" | "b"',
-				"place (in_p): Item",
-				"place (ok_p): Item",
-				"place (err_p): Item",
-				"(in_p) -x-> [h]",
-				...(withGuard ? ['guard [h] `x == "a"`'] : []),
-				"handler [h]",
-				`  variant ok: -${String(okCount)} * x-> (ok_p)`,
-				errCount === 0 ? "  variant err:" : `  variant err: -${String(errCount)} * x-> (err_p)`,
-				`marking initial (in_p) <- ${String(initialCount)} * "a", "b"`,
-			];
-			const lowered = mustLower(lines.join("\n"));
+		(withGuard, initialCount, okCount, errCount, withTests) => {
+			const lowered = generatedHandler(withGuard, initialCount, okCount, errCount, withTests);
 			expect(netProblems(lowered.net)).toStrictEqual([]);
 			expect(markingProblems(lowered.net, lowered.initial)).toStrictEqual([]);
+			if (withTests) {
+				expect(enabledElements(lowered.net, lowered.initial)).toStrictEqual(
+					initialCount > 1 ? [{ transition: "h", binding: { x: "a" } }] : [],
+				);
+			}
 			let marking: Marking | undefined = lowered.initial;
 			for (let step = 0; step < 6 && marking !== undefined; step += 1) {
 				marking = stepAndCheckIncidence(lowered, marking, step);

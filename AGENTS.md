@@ -55,6 +55,7 @@ Read `README.md` first. Then read the doc for the topic you change, in full:
 ## Done means green
 
 - Run `pnpm check` while iterating and `pnpm verify` before you say a change is done. Report the result.
+- For end-to-end checks, read [docs/verification.md](docs/verification.md) before running or diagnosing `pnpm verify:e2e`.
 - `.github/workflows/ci.yml` runs isolated `pnpm verify` and `pnpm test:evicting` on pushes and pull requests to
   `main`, plus PR-only `pnpm mutate:changed`. There are no git hooks.
 - A behaviour change comes with a test that fails without it. Prefer a fast-check property when a rule holds for all inputs.

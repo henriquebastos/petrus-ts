@@ -1,12 +1,12 @@
 import type { Candidate, EvaluatedArc, EvaluatedDemand, TransitionIndex } from "./candidate-binding.ts";
 import { compareCandidates, validDemand } from "./candidate-binding.ts";
-import type { NotABinding, NotEnabled } from "./fire.ts";
-import { isSourceTransition, outputArcTokens } from "./fire.ts";
+import type { NotABinding } from "./fire.ts";
+import { isSourceTransition } from "./fire.ts";
 import type { NotAResult } from "./handlers.ts";
 import { evaluateCompletion } from "./handlers.ts";
 import type { PlaceId } from "./ids.ts";
 import type { Changes } from "./index-notify.ts";
-import { changed, createCandidates, notify } from "./index-notify.ts";
+import { changed, createCandidates, notify, ready } from "./index-notify.ts";
 import type { IndexState } from "./index-state.ts";
 import { countAt, placeIn } from "./index-state.ts";
 import type { IndexedMarking } from "./indexed-marking.ts";
@@ -16,14 +16,15 @@ import { removeIndexed } from "./place-index.ts";
 import type { Result } from "./result.ts";
 import { ok } from "./result.ts";
 import type { BindingElement, ReservedElement, SelectionPolicy } from "./step.ts";
+import type { Demand } from "./step-order.ts";
+import { stepOrder, stepOutputs } from "./step-order.ts";
 import type { Token } from "./token.ts";
 import { materializeBinding } from "./token.ts";
 
-type Demand = ReadonlyMap<PlaceId, ReadonlyMap<string, number>>;
 type Allocation = {
 	readonly element: BindingElement;
 	readonly transition: Transition;
-	readonly arcs: readonly EvaluatedArc[];
+	readonly demand: EvaluatedDemand;
 };
 
 /** Result of an indexed reservation step: the updated owner, reserved firings with actual per-arc inputs, and budget flag. */
@@ -56,19 +57,22 @@ function list(state: IndexState, automaticOnly: boolean): readonly BindingElemen
 		if (isSourceTransition(owner.transition)) {
 			if (automaticOnly) return [];
 			owner.listed ??= listSourceElements(state, owner);
-			return owner.listed;
+		} else {
+			owner.listed ??= listElements(state, owner);
 		}
-		owner.listed ??= [...owner.enabled]
-			.sort((left, right) => compareCandidates(left, right, state.places))
-			.map((candidate) => elementFor(state, candidate));
 		return owner.listed;
 	});
 }
 
 function listSourceElements(state: IndexState, owner: TransitionIndex): readonly BindingElement[] {
-	// A source has no variable inputs, so only the empty binding can be enabled.
 	createCandidates(state, owner, undefined);
-	return [...owner.enabled].map((candidate) => elementFor(state, candidate));
+	return listElements(state, owner);
+}
+
+function listElements(state: IndexState, owner: TransitionIndex): readonly BindingElement[] {
+	return [...owner.enabled.keys()]
+		.sort((left, right) => compareCandidates(left, right, state.places))
+		.map((candidate) => elementFor(state, candidate));
 }
 
 function elementFor(state: IndexState, candidate: Candidate): BindingElement {
@@ -87,7 +91,7 @@ export function reserveStepIndexed(
 	policy: SelectionPolicy,
 	limit: number = Number.POSITIVE_INFINITY,
 ): IndexedReservedStep {
-	const { state, taken } = selectIndexed(indexed, policy, limit);
+	const { state, taken } = selectIndexed(indexed, policy, limit, "reserve");
 	if (taken === undefined) {
 		return { indexed: ownIndex(state), reserved: [], limited: true };
 	}
@@ -115,7 +119,7 @@ export function stepIndexed(
 	readonly fired: readonly BindingElement[];
 	readonly limited: boolean;
 } {
-	const { state, taken } = selectIndexed(indexed, policy, limit);
+	const { state, taken } = selectIndexed(indexed, policy, limit, "fire");
 	if (taken === undefined) {
 		return { indexed: ownIndex(state), fired: [], limited: true };
 	}
@@ -130,10 +134,13 @@ function selectIndexed(
 	indexed: IndexedMarking,
 	policy: SelectionPolicy,
 	limit: number,
+	mode: "reserve" | "fire",
 ): { readonly state: IndexState; readonly taken: readonly Allocation[] | undefined } {
 	checkLimit(limit);
 	const state = consumeIndex(indexed);
-	const taken = allocate(state, policy(list(state, true)));
+	const choices = resolveChoices(state, policy(list(state, true)));
+	if (limit < 1 && choices.length > 0) return { state, taken: undefined };
+	const taken = allocate(state, choices, mode);
 	return { state, taken: taken.length > limit ? undefined : taken };
 }
 
@@ -144,13 +151,8 @@ function checkLimit(limit: number): void {
 }
 
 function appendPlainOutputs(state: IndexState, taken: readonly Allocation[], changes: Changes): void {
-	for (const { transition, element } of taken) {
-		if (transition.variants !== undefined) {
-			continue;
-		}
-		for (const arc of transition.outputs) {
-			appendToIndex(state, arc.place.id, outputArcTokens(transition, arc, element.binding), changes);
-		}
+	for (const item of taken) {
+		for (const { place, tokens } of stepOutputs(item)) appendToIndex(state, place, tokens, changes);
 	}
 }
 
@@ -171,7 +173,7 @@ export function completeTransitionIndexed(
 }
 
 /**
- * Fires a source (environment) transition atomically on an indexed marking. Validates enablement and result before
+ * Fires a source (environment) transition atomically on an indexed marking. Validates the binding and result before
  * mutating the index, so a returned error leaves `indexed` unspent and untouched.
  */
 export function fireSourceIndexed(
@@ -179,7 +181,7 @@ export function fireSourceIndexed(
 	binding: Binding,
 	result: HandlerResult,
 	indexed: IndexedMarking,
-): Result<IndexedCompletedTransition, NotABinding | NotEnabled | NotAResult> {
+): Result<IndexedCompletedTransition, NotABinding | NotAResult> {
 	if (!isSourceTransition(transition)) {
 		throw new Error(`${transition.id}: not a source transition`);
 	}
@@ -207,20 +209,26 @@ function applyIndexedOutputs(indexed: IndexedMarking, outputs: readonly ArcMovem
 	return { indexed: ownIndex(state), outputs };
 }
 
-function allocate(state: IndexState, elements: readonly BindingElement[]): readonly Allocation[] {
+function resolveChoices(state: IndexState, elements: readonly BindingElement[]): readonly Allocation[] {
 	const byId = new Map(state.transitions.map((owner) => [owner.transition.id, owner]));
-	const reserved = new Map<PlaceId, Map<string, number>>();
-	const taken: Allocation[] = [];
-	for (const { transition, binding } of elements) {
+	return [...elements.values()].flatMap(({ transition, binding }) => {
 		const element = { transition, binding };
 		const owner = ownerOf(byId, element);
 		const resolved = demandFor(state, owner, element);
-		if (resolved !== undefined && fits(state, reserved, resolved.demand.counts)) {
-			mergeDemand(reserved, resolved.demand.counts);
-			taken.push({ element: resolved.element, transition: owner.transition, arcs: resolved.demand.arcs });
+		return resolved === undefined ? [] : [{ ...resolved, transition: owner.transition }];
+	});
+}
+
+function allocate(state: IndexState, choices: readonly Allocation[], mode: "reserve" | "fire"): readonly Allocation[] {
+	const reserved = new Map<PlaceId, Map<string, number>>();
+	const order = stepOrder(choices, mode);
+	for (const choice of choices) {
+		if (!fits(state, reserved, choice.demand.inputs)) continue;
+		if (order.take(choice, () => choice.demand)) {
+			mergeDemand(reserved, choice.demand.inputs);
 		}
 	}
-	return taken;
+	return order.ordered();
 }
 
 function ownerOf(byId: ReadonlyMap<string, TransitionIndex>, element: BindingElement): TransitionIndex {
@@ -243,18 +251,12 @@ function demandFor(
 ): { readonly element: BindingElement; readonly demand: EvaluatedDemand } | undefined {
 	const candidate = state.bindings.get(element.binding);
 	if (candidate?.owner === owner) {
-		const demand = cachedDemand(candidate);
+		const demand = owner.enabled.get(candidate);
 		return demand === undefined ? undefined : { element, demand };
 	}
 	const binding = materializeBinding(element.binding, `${owner.transition.id}: policy binding`);
 	const demand = validDemand(owner.transition, binding);
-	return demand === undefined ? undefined : { element: { transition: element.transition, binding }, demand };
-}
-
-function cachedDemand(candidate: Candidate): EvaluatedDemand | undefined {
-	return candidate.arcs !== undefined && candidate.demand !== undefined
-		? { arcs: candidate.arcs, counts: candidate.demand }
-		: undefined;
+	return ready(state, demand) ? { element: { transition: element.transition, binding }, demand } : undefined;
 }
 
 function fits(state: IndexState, reserved: Demand, demand: Demand): boolean {
@@ -279,11 +281,12 @@ function consumeAllocations(
 	changes: Changes,
 ): readonly ReservedElement[] {
 	const reserved: ReservedElement[] = [];
-	for (const { element, arcs } of taken) {
+	for (const { element, demand } of taken) {
 		reserved.push({
 			transition: element.transition,
 			binding: element.binding,
-			inputs: consumeArcsIndexed(state, arcs, changes),
+			inputs: consumeArcsIndexed(state, demand.arcs, changes),
+			tests: demand.tests,
 		});
 	}
 	return reserved;

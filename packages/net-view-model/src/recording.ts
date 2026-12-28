@@ -1,6 +1,7 @@
 import { arr, bool, compile, int, lit, map, nul, num, obj, opt, str, union, unknown } from "@earendil-works/pi-schema";
 import type { LiveMessage } from "./live.ts";
 import type { Recording } from "./model.ts";
+import { hasValidTestEvidence } from "./test-evidence.ts";
 
 const node = obj({
 	id: str(),
@@ -17,6 +18,7 @@ const arc = obj({
 	target: str(),
 	label: str(),
 	kind: opt(union([lit("read"), lit("inhibitor")])),
+	readVariables: opt(arr(str())),
 	variants: opt(arr(str())),
 	arcIds: opt(arr(str())),
 });
@@ -121,7 +123,7 @@ const liveMessageSchema = union([
 const isLiveMessage = compile(liveMessageSchema).check;
 
 const nodeOptionalKeys = ["source", "variants"] as const;
-const arcOptionalKeys = ["kind", "variants", "arcIds"] as const;
+const arcOptionalKeys = ["kind", "readVariables", "variants", "arcIds"] as const;
 const frameOptionalKeys = ["enabledError", "started", "completed", "seq", "graphVersion"] as const;
 
 function hasUndefinedKey(record: Readonly<Record<string, unknown>>, keys: readonly string[]): boolean {
@@ -141,16 +143,19 @@ function hasUndefinedInRecording(value: Recording): boolean {
 	);
 }
 
-function hasUndefinedInMessage(value: LiveMessage): boolean {
-	if (value.type === "recording") {
-		return hasUndefinedInRecording(value.recording);
-	}
-	return value.type === "frames" && hasUndefinedInFrames(value.frames);
+function validRecording(value: Recording): boolean {
+	return !hasUndefinedInRecording(value) && hasValidTestEvidence(value.frames, value, value.committedInFlight);
+}
+
+function validMessage(value: LiveMessage): boolean {
+	if (value.type === "recording") return validRecording(value.recording);
+	if (value.type !== "frames") return true;
+	return !hasUndefinedInFrames(value.frames) && hasValidTestEvidence(value.frames, undefined, value.committedInFlight);
 }
 
 /** Validates a parsed JSON value as a `Recording`, throwing a `TypeError` on schema violation. */
 export function readRecording(value: unknown): Recording {
-	if (!isRecording(value) || hasUndefinedInRecording(value)) {
+	if (!isRecording(value) || !validRecording(value)) {
 		throw new TypeError("The recording has an invalid format");
 	}
 	return value;
@@ -158,7 +163,7 @@ export function readRecording(value: unknown): Recording {
 
 /** Validates a parsed JSON value as a `LiveMessage`, throwing a `TypeError` on schema violation. */
 export function readLiveMessage(value: unknown): LiveMessage {
-	if (!isLiveMessage(value) || hasUndefinedInMessage(value)) {
+	if (!isLiveMessage(value) || !validMessage(value)) {
 		throw new TypeError("The live message has an invalid format");
 	}
 	return value;

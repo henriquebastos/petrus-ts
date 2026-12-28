@@ -1,7 +1,7 @@
 # petri-net specification
 
 Petrus uses the enabling rule from Jensen and Kristensen, _Coloured Petri Nets_ (2009), definition 4.2.
-A consuming transition can start when the guard holds and the input places supply all the required tokens.
+A consuming transition can start when its guard holds, its inputs are available and its tests pass.
 Petrus separates that start from the choice of a result. [steps.md](steps.md) covers simultaneous starts.
 
 ## 1 Terms
@@ -14,32 +14,36 @@ Petrus separates that start from the choice of a result. [steps.md](steps.md) co
   A `PlainTransition` gives `outputs` directly. A `HandlerTransition` groups outputs by result in `variants`.
 - A **binding** gives each variable a value of its colour set and satisfies the guard.
   A transition and a binding form a **binding element**.
-- A **variable input arc** takes one token per entry in its variable list. Each variable must appear on such an arc.
+- A **variable input arc** takes one token per entry in its variable list. Each variable must occur on a variable input or read arc.
   The engine cannot infer values from guards or expressions.
 - An **expression input arc** computes the tokens to take from the binding. Demands from the same place add up.
-- A **source** has no input arcs. Only the host or a manual simulation fires it.
-  Other transitions are **automatic**, including sinks, which consume tokens but produce none.
+- A **read arc** binds like an input but takes no tokens. On one binding, input and read demands add up.
+- An **inhibitor arc** blocks a binding when any token it lists occurs on its place.
+- A **source** has no incoming arcs: no consuming, read or inhibitor arcs. Only the host or a manual simulation fires it.
+  Every other transition must have a consuming input. Sinks consume tokens but produce none.
+  Test: `test/handlers.test.ts` "reads and inhibitors require a consuming input even when a transition has outputs".
 - A **result** names a variant and supplies a value of its colour set. `variantsOf` treats direct outputs as
   one variant with `DEFAULT_RESULT`, `{ variant: "done", value: null }`.
   An explicit variant's output expressions read the starting binding and the result value.
   Its optional `domain` lists values for analysis. Execution checks `value.contains`, not membership in `domain`.
 
 Guards and arc expressions must be pure and deterministic. The indexed engine caches guards and input demands.
-They can inspect object key order, but state-space analysis requires them to ignore it.
+Use token values, not object identity, prototypes or frozen state.
+Callbacks can inspect object key order, but state-space analysis requires them to ignore it.
 
 ## 2 Firing
 
 - `fireSource` checks the binding, guard and result and adds the chosen outputs in one operation.
   It rejects consuming transitions. A source cannot reserve or complete separately.
-  Tests: `test/handlers.test.ts` "classifies sources by absence of consuming input arcs and distinguishes explicit variants",
+  Tests: `test/handlers.test.ts` "classifies sources by absence of incoming arcs and distinguishes explicit variants",
   "fireSource and fireSourceIndexed fire typed and concise sources and reject non-sources" and
   "reserveTransition matches input consumption, records per-arc inputs, and rejects sources".
 - `reserveTransition` consumes the inputs of one enabled automatic binding without evaluating outputs.
-  A binding with zero total demand is not enabled, even if an input arc computes an empty list.
+  A binding with zero consuming demand is not enabled, even if an input arc computes an empty list.
   Tests: `test/handlers.test.ts` "rejects automatic bindings that consume zero tokens, even with expression input arcs" and
   "reserveStep and reserveStepIndexed exclude sources, reject source selections, and never evaluate outputs".
 - `completeTransition` checks the original binding and result, then adds only the chosen variant's outputs.
-  It does not consume inputs again. The caller tracks which reservations remain active.
+  It neither consumes inputs nor repeats the tests. The caller tracks which reservations remain active.
   Both operations return the new marking and the tokens moved on each nonempty arc in order.
   Parallel arcs have distinct ids. Tests: `test/handlers.test.ts`
   "captures actual FIFO consumed token representations per arc without rerunning input expressions and avoids arc ID collisions" and
@@ -54,12 +58,27 @@ They can inspect object key order, but state-space analysis requires them to ign
 
 ## 3 Bindings and markings
 
+- Bindings use JSON zero for either sign of zero and ordinary objects for null-prototype records.
+  Consumption evidence keeps the original tokens. Tests: `test/handlers.test.ts`
+  "explicit bindings normalize zero once before guards, tests and outputs" and
+  `test/indexed-step.test.ts` "retained bindings normalize nested null prototypes without changing the token taken".
 - `enabledBindings` lists each enabled binding once, in variable declaration order.
-  Values come from variable input arcs in arc order, then arrival order.
+  Values come from variable input arcs before read arcs, in arc order, then arrival order.
   Tests: `test/model.test.ts` "enabledBindings lists each binding the model enables, once" and
   `test/fire.test.ts` "lists each enabled binding once: variables in declaration order, values in arrival order",
   "takes a variable's values only from the places of its own arcs" and
   "takes a variable's values only from variable input arcs, in their order".
+- Arc declarations follow indexed entries, not custom iterators. Test: `test/handlers.test.ts`
+  "the indexed entries of %s supply bindings even with a different iterator".
+- Tests do not move tokens. Tests: `test/fire.test.ts` "a read arc binds a variable and firing leaves its tokens",
+  "read and input arcs from one place add up",
+  "an inhibitor arc disables a binding while its place holds a token that the arc gives" and
+  "an inhibitor expression must give tokens of its place".
+- Reservations record the tested tokens, including empty lists, with stable arc ids.
+  Tests: `test/handlers.test.ts` "a reservation binds a read and records the absent values without consuming them" and
+  "a reservation records each test once and completion never repeats it".
+- `matchesReadBinding` compares read tokens with the bound values in declaration order.
+  Test: `test/handlers.test.ts` "variable reads match own binding values in order, including repetitions".
 - Firing removes the first equal token and drops empty places.
   Tests: `test/fire.test.ts` "treats tokens with equal JSON values as equal, whatever the key order",
   "removes a place that has no tokens left" and `test/marking.test.ts`
@@ -77,7 +96,7 @@ They can inspect object key order, but state-space analysis requires them to ign
 ## 4 Failures
 
 - `not-a-binding` lists missing, extra or mistyped values, a false guard or zero demand on an automatic transition.
-  `not-enabled` lists the tokens each input place lacks. Tests: `test/fire.test.ts`
+  `not-enabled` lists missing input and read tokens and any inhibitor matches. Tests: `test/fire.test.ts`
   "reports each wrong value as not-a-binding and does not run the guard",
   "reports a false guard as not-a-binding" and "reports the tokens that each input place lacks as not-enabled".
 - An unknown variant or a value outside its colour set gives `not-a-result`.
@@ -88,9 +107,10 @@ They can inspect object key order, but state-space analysis requires them to ign
 - `removeTokens` throws `RangeError` for a missing token.
   Test: `test/marking.test.ts` "refuses to remove a token that is not there, which only a bug can cause".
 - `netProblems` checks ids, arc endpoints, variables, colour set identity, join keys and variant domains.
-  A transition needs at least one input or output arc across all variants.
+  A transition needs at least one consuming input or output arc across all variants.
   Tests: `test/handlers.test.ts` "netProblems validates transitions, isolation, duplicate ids, variant arcs, domains, variables, and joinKeys" and
-  `test/net-problems.test.ts` "checks variables on variable input arcs only, and checks the place of an expression input arc".
+  `test/net-problems.test.ts` "checks read variables and the places of read and inhibitor arcs" and
+  "checks variables on variable input arcs only, and checks the place of an expression input arc".
 - `markingProblems` checks place membership, nonempty token lists and token types.
   Test: `test/net-problems.test.ts` "reports a place outside the net, an empty place, and a token outside its colour set".
 

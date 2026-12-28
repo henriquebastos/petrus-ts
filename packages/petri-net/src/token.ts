@@ -4,11 +4,18 @@
  */
 export type Token = null | boolean | number | string | readonly Token[] | { readonly [key: string]: Token };
 
+const visiting: unique symbol = Symbol();
+type Copies = Map<unknown, Token | typeof visiting>;
+
 /**
  * Single-pass validation and materialization of a strict plain-JSON token list.
  * Reads every property at most once and produces plain data free of getters, sparse holes, Dates, functions, or symbols.
  */
 export function materializeTokenList(tokens: unknown, label: string): readonly Token[] {
+	return copyList(tokens, label, new Map([[tokens, visiting]]));
+}
+
+function copyList(tokens: unknown, label: string, copies: Copies): readonly Token[] {
 	if (!Array.isArray(tokens)) {
 		throw new TypeError(`${label}: expected an array of tokens`);
 	}
@@ -17,7 +24,7 @@ export function materializeTokenList(tokens: unknown, label: string): readonly T
 		if (!Object.hasOwn(tokens, i)) {
 			throw new TypeError(`${label}: sparse array is not a valid token`);
 		}
-		out.push(materializeToken(tokens[i], label));
+		out.push(materializeToken(tokens[i], label, copies));
 	}
 	return out;
 }
@@ -36,15 +43,19 @@ function materializePrimitive(value: unknown, label: string): null | boolean | n
 	return typeof value === "number" ? materializeNumber(value, label) : undefined;
 }
 
-function materializeToken(value: unknown, label: string): Token {
+function materializeToken(value: unknown, label: string, copies: Copies): Token {
 	const primitive = materializePrimitive(value, label);
 	if (primitive !== undefined) {
 		return primitive;
 	}
-	if (Array.isArray(value)) {
-		return materializeTokenList(value, label);
-	}
-	return materializePlainObject(value, label);
+
+	const known = copies.get(value);
+	if (known === visiting) throw new TypeError(label + ": cyclic token");
+	if (known !== undefined) return known;
+	copies.set(value, visiting);
+	const copy = Array.isArray(value) ? copyList(value, label, copies) : materializePlainObject(value, label, copies);
+	copies.set(value, copy);
+	return copy;
 }
 
 function assertPlainRecord(value: unknown, label: string): asserts value is object {
@@ -57,17 +68,17 @@ function assertPlainRecord(value: unknown, label: string): asserts value is obje
 	}
 }
 
-/** Single-pass materialization of a policy-supplied binding (normalizing `-0 -> 0` and validating strict JSON). */
+/** Copy each shared representative once per binding, rejecting cycles and normalizing signed zero. */
 export function materializeBinding(binding: unknown, label: string): Readonly<Record<string, Token>> {
-	return materializePlainObject(binding, label);
+	return materializePlainObject(binding, label, new Map([[binding, visiting]]));
 }
 
-function materializePlainObject(value: unknown, label: string): Readonly<Record<string, Token>> {
+function materializePlainObject(value: unknown, label: string, copies: Copies): Readonly<Record<string, Token>> {
 	assertPlainRecord(value, label);
 	const out: Record<string, Token> = {};
 	for (const key of Object.keys(value)) {
 		Object.defineProperty(out, key, {
-			value: materializeToken(Reflect.get(value, key), label),
+			value: materializeToken(Reflect.get(value, key), label, copies),
 			enumerable: true,
 			configurable: true,
 			writable: true,
@@ -78,67 +89,98 @@ function materializePlainObject(value: unknown, label: string): Readonly<Record<
 
 /** The same text for equal tokens: object keys are sorted first. Rejects non-JSON values without invoking toJSON. */
 export function tokenKey(token: Token): string {
-	return encodeToken(token);
+	return valueKey(token);
 }
 
-function encodeNumberToken(value: number): string {
+function valueKey(value: unknown): string {
+	return encodeToken(value, {});
+}
+
+/** Checks stored variable-read evidence without calling an arc expression. */
+export function matchesReadBinding(
+	variables: readonly string[],
+	binding: Readonly<Record<string, unknown>>,
+	tokens: readonly unknown[],
+): boolean {
+	try {
+		const expected = Array.from(variables.values(), (name) =>
+			Object.hasOwn(binding, name) ? binding[name] : undefined,
+		);
+		return valueKey(expected) === valueKey(tokens);
+	} catch {
+		return false;
+	}
+}
+
+type Encoding = { needsCopy?: true };
+
+function encodeNumberToken(value: number, encoding: Encoding): string {
 	if (!Number.isFinite(value)) {
 		throw new TypeError(`non-finite number ${String(value)} is not a valid token`);
 	}
+	if (Object.is(value, -0)) encoding.needsCopy = true;
 	return String(value);
 }
 
-function encodePrimitiveToken(value: unknown): string | undefined {
+function encodePrimitiveToken(value: unknown, encoding: Encoding): string | undefined {
 	if (value === null) return "null";
 	if (typeof value === "boolean") return String(value);
 	if (typeof value === "string") return JSON.stringify(value);
-	return typeof value === "number" ? encodeNumberToken(value) : undefined;
+	return typeof value === "number" ? encodeNumberToken(value, encoding) : undefined;
 }
 
-function encodeArrayToken(items: readonly unknown[]): string {
+function encodeArrayToken(items: readonly unknown[], encoding: Encoding): string {
 	const parts: string[] = [];
 	for (let i = 0; i < items.length; i += 1) {
 		if (!Object.hasOwn(items, i)) {
 			throw new TypeError("sparse array is not a valid token");
 		}
-		parts.push(encodeToken(items[i]));
+		parts.push(encodeToken(items[i], encoding));
 	}
 	return `[${parts.join(",")}]`;
 }
 
-function encodePlainObjectToken(value: object): string {
+function encodePlainObjectToken(value: object, encoding: Encoding): string {
 	const proto: unknown = Object.getPrototypeOf(value);
 	if (proto !== Object.prototype && proto !== null) {
 		throw new TypeError("token must be a plain JSON object");
 	}
+	if (proto === null) encoding.needsCopy = true;
 	const keys = Object.keys(value).sort();
-	const parts = keys.map((key) => `${JSON.stringify(key)}:${encodeToken(Reflect.get(value, key))}`);
+	const parts = keys.map((key) => `${JSON.stringify(key)}:${encodeToken(Reflect.get(value, key), encoding)}`);
 	return `{${parts.join(",")}}`;
 }
 
-function encodeToken(value: unknown): string {
-	const primitive = encodePrimitiveToken(value);
+function encodeToken(value: unknown, encoding: Encoding): string {
+	const primitive = encodePrimitiveToken(value, encoding);
 	if (primitive !== undefined) {
 		return primitive;
 	}
 	if (Array.isArray(value)) {
-		return encodeArrayToken(value);
+		return encodeArrayToken(value, encoding);
 	}
 	if (typeof value === "object" && value !== null) {
-		return encodePlainObjectToken(value);
+		return encodePlainObjectToken(value, encoding);
 	}
 	throw new TypeError(`${typeof value} is not a valid token`);
 }
 
 /** A token with its `tokenKey`, so that each multiset operation computes the key once. */
-export type KeyedToken = { readonly token: Token; readonly key: string };
+export type KeyedToken = { readonly token: Token; readonly key: string; readonly bindingValue: Token };
+
+/** Normalize signed zeros and null-prototype records for binding. Evidence keeps the original token. */
+export function keyedToken(token: Token): KeyedToken {
+	const encoding: Encoding = {};
+	const key = encodeToken(token, encoding);
+	return { token, key, bindingValue: encoding.needsCopy ? materializeToken(token, "binding", new Map()) : token };
+}
 
 /** How many tokens of each key a multiset holds. A key it does not hold is not listed. */
 export type TokenCounts = ReadonlyMap<string, number>;
 
 /** Each token with its key, in the same order. */
 export function keyedTokens(tokens: readonly Token[]): readonly KeyedToken[] {
-	return tokens.map((token) => ({ token, key: tokenKey(token) }));
+	return tokens.map(keyedToken);
 }
 
 /** How many of the tokens have each key. */
@@ -174,7 +216,7 @@ export function distinctTokens(tokens: readonly KeyedToken[]): readonly Token[] 
 			seen.add(key);
 			return fresh;
 		})
-		.map(({ token }) => token);
+		.map(({ bindingValue }) => bindingValue);
 }
 
 /**

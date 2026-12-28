@@ -1,3 +1,3 @@
 // Planted defect, appended to the real packages/petri-net/src/index.ts: one `export *` drags the storage adapter in.
-// Reaches 17 petri-net, 27 net-analysis, 31 net-text, 37 net-play, 52 net-check, 27 runtime and 39 drivers files: one above each budget.
+// Reaches 18 petri-net, 28 net-analysis, 32 net-text, 38 net-play, 53 net-check, 28 runtime and 40 drivers files: one above each budget.
 export * from "./storage.ts";

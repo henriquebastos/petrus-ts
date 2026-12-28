@@ -11,7 +11,7 @@ import {
 	tokenKey,
 	transitionId,
 } from "@petrus/petri-net";
-import type { Diagnostic, LoweredNet, NetDocument, Span, Statement, Term } from "../src/index.ts";
+import type { ChainArc, Diagnostic, LoweredNet, NetDocument, Span, Statement, Term } from "../src/index.ts";
 import { formatDiagnostic, lowerNet, parseNet, printNet, readNet, tokenText } from "../src/index.ts";
 
 const mutualExclusion = `// Dijkstra's mutual exclusion
@@ -119,6 +119,123 @@ describe("examples", () => {
 		expect(fireNamed(net, "eat", {}, initial)).toStrictEqual({ fork: [null, null], fed: [null] });
 	});
 
+	test("reads `->?` and `->0` only from a place to a transition", () => {
+		const source = [
+			"[start] -> (p) ->? [check] -> (q) ->0 [once] -> (seen)",
+			"(ticket) -> [check]",
+			"(ticket) -> [once]",
+			"marking initial (ticket) <- 2 * ()",
+			"",
+		].join("\n");
+		expect(printNet(parseNet(source).document)).toBe(source);
+		const { net, initial, incidence } = lowered(source);
+		const enabled = (marking: Marking): readonly string[] =>
+			enabledElements(net, marking).map(({ transition }) => transition);
+		expect(enabled(initial)).toStrictEqual(["start", "once"]);
+		const started = fireNamed(net, "start", {}, initial);
+		expect(enabled(started)).toStrictEqual(["start", "check", "once"]);
+		const checked = fireNamed(net, "check", {}, started);
+		expect(checked).toStrictEqual({ p: [null], q: [null], ticket: [null] });
+		expect(enabled(checked)).toStrictEqual(["start", "check"]);
+		expect(incidence.get(transitionId("check"))).toStrictEqual(
+			new Map([
+				[placeId("ticket"), -1],
+				[placeId("q"), 1],
+			]),
+		);
+		expect(incidence.get(transitionId("once"))).toStrictEqual(
+			new Map([
+				[placeId("ticket"), -1],
+				[placeId("seen"), 1],
+			]),
+		);
+
+		const wrong = "[t] ->? (p)\n[t] -x->0 (p)\n(p) ->0 (q)\n[t] ->? [u]\n[t] -> (p) -> [u]";
+		expect(errors(wrong)).toStrictEqual(
+			[1, 2, 3, 4].map(
+				(line) =>
+					`f.pnet:${String(line)}:5: error[PT219]: a read or inhibitor arc goes from a place to a transition`,
+			),
+		);
+	});
+
+	test("each read or inhibitor arrow is one lexeme", () => {
+		const source = "(p) -> ? [t]\n(p) -> 0 [t]\n(p) ->?? [t]\n(p) ->00 [t]";
+		expect(parseNet(source).diagnostics.map(({ code, span }) => [code, span.column])).toStrictEqual([
+			["PT102", 8],
+			["PT103", 8],
+			["PT102", 8],
+			["PT103", 8],
+		]);
+	});
+
+	test("an inhibitor term with a count or an unbound variable is an error", () => {
+		const source = [
+			"colour C = 1",
+			"place (p): C",
+			"(p) -x->? [t]",
+			"(p) -x, 2 * x, 1 * 1->0 [t]",
+			"(p) -y->0 [t]",
+			"(q) -x->0 [t]",
+			"(p) -`1`->? [t]",
+			"(p) -2->? [t]",
+			"(p) -2->0 [t]",
+			"(q) -x-> [t]",
+			"(p) ->0 [t]",
+		].join("\n");
+		expect(printNet(parseNet(source).document)).toBe(`${source}\n`);
+		expect(errors(source)).toStrictEqual([
+			"f.pnet:4:9: error[PT220]: an inhibitor arc tests whether a token is there, so a count has no meaning",
+			"f.pnet:4:16: error[PT220]: an inhibitor arc tests whether a token is there, so a count has no meaning",
+			"f.pnet:5:6: error[PT205]: variable y is on no input or read arc of t, so no binding gives it a value",
+			"f.pnet:6:6: error[PT206]: variable x holds C, but place q holds UNIT",
+			"f.pnet:7:6: error[PT213]: a read arc tests tokens or binds variables; use CEL only in a guard or on an output or inhibitor arc",
+			"f.pnet:8:6: error[PT207]: token 2 is not in C, the colour set of place p",
+			"f.pnet:9:6: error[PT207]: token 2 is not in C, the colour set of place p",
+			"f.pnet:10:6: error[PT204]: variable x takes C elsewhere, but place q holds UNIT",
+			"f.pnet:11:5: error[PT207]: token () (a bare arc carries one) is not in C, the colour set of place p",
+		]);
+	});
+
+	test("lowering rejects a counted inhibitor even in a document without a count span", () => {
+		const [chain] = parseNet("(p) ->0 [t] -> (q)").document.statements;
+		if (chain?.kind !== "chain") {
+			throw new Error("expected a chain");
+		}
+		const term: Term = { count: 2, value: { kind: "token", token: null }, span: chain.span };
+		const arcs = chain.arcs.map((arc) => (arc.mode === "inhibit" ? { ...arc, inscription: [term] } : arc));
+		const document = { statements: [{ ...chain, arcs }] };
+		expect(printNet(document)).toBe("(p) -2 * ()->0 [t] -> (q)\n");
+		const result = lowerNet(document);
+		expect(result.ok ? [] : result.error.map(({ code }) => code)).toStrictEqual(["PT220"]);
+	});
+
+	test("a read binds the variables of an inhibitor and a guard protects its expression", () => {
+		const source = [
+			"colour N = 0 | 1 | 2 | 3",
+			"place (p): N",
+			"place (q): N",
+			"(q) -x, `x + 1`->0 [t]",
+			"(p) -2 * x, 0->? [t] -x-> (q)",
+			"guard [t] `x < 3`",
+			"marking initial (p) <- 0, 2 * 1, 2 * 2, 2 * 3",
+			"marking initial (q) <- 3",
+			"(ticket) -> [t]",
+			"marking initial (ticket) <- 2 * ()",
+		].join("\n");
+		const { net, initial } = lowered(source);
+		const [t] = net.transitions;
+		expect(t?.reads?.map((arc) => arc.variables ?? arc.expression({}))).toStrictEqual([["x", "x"], [0]]);
+		expect(t?.inhibitors?.map((arc) => arc.expression({ x: 1 }))).toStrictEqual([[1, 2]]);
+		expect(enabledElements(net, initial).map(({ binding }) => binding)).toStrictEqual([{ x: 1 }]);
+		const fired = fireNamed(net, "t", { x: 1 }, initial);
+		expect(fired).toStrictEqual({ p: [0, 1, 1, 2, 2, 3, 3], q: [3, 1], ticket: [null] });
+		expect(enabledElements(net, fired)).toStrictEqual([]);
+		expect(errors(source.replace("x < 3", "true"))).toStrictEqual([
+			"f.pnet:4:9: error[PT211]: the expression gives 4 for x = 3; it is not in N, the colour set of place q",
+		]);
+	});
+
 	test("an arc with variables and tokens takes both, and an output repeats a variable as often as its count", () => {
 		const { net, initial } = lowered(
 			'colour C = "a" | "b"\nplace (p): C\nplace (q): C\n(p) -x, "b"-> [t] -2 * x, "a"-> (q)\nmarking initial (p) <- "a", "b"\n',
@@ -192,8 +309,8 @@ describe("examples", () => {
 			"f.pnet:2:8: error[PT201]: colour set C is declared twice",
 			"f.pnet:4:8: error[PT201]: place p is declared twice",
 			"f.pnet:5:12: error[PT202]: colour set Nope is not declared",
-			"f.pnet:6:5: error[PT207]: token () (a bare `->` carries one) is not in C, the colour set of place p",
-			"f.pnet:6:13: error[PT205]: variable y is on no input arc of t, so no binding gives it a value",
+			"f.pnet:6:5: error[PT207]: token () (a bare arc carries one) is not in C, the colour set of place p",
+			"f.pnet:6:13: error[PT205]: variable y is on no input or read arc of t, so no binding gives it a value",
 			"f.pnet:7:15: error[PT206]: variable x holds C, but place r holds UNIT",
 			"f.pnet:9:5: error[PT203]: an arc must join a place and a transition, not two places",
 			"f.pnet:10:5: error[PT203]: an arc must join a place and a transition, not two transitions",
@@ -337,7 +454,7 @@ describe("examples", () => {
 		const first = net.transitions[0];
 		expect(() =>
 			first === undefined || isHandlerTransition(first) ? undefined : first.outputs[0]?.expression({}),
-		).toThrow("variable x has no value, though lowering checked that an input arc binds it");
+		).toThrow("variable x has no value, though lowering checked that an input or read arc binds it");
 	});
 
 	test("returns only the syntax errors when a line does not parse, so the rest gives no false errors", () => {
@@ -408,6 +525,11 @@ const termArbitrary: fc.Arbitrary<Term> = fc.record({
 	span: fc.constant(nowhere),
 });
 const termsArbitrary = fc.array(termArbitrary, { minLength: 1, maxLength: 3 });
+const arcArbitrary: fc.Arbitrary<ChainArc> = fc.record({
+	mode: fc.constantFrom("ordinary", "read", "inhibit"),
+	inscription: fc.oneof(fc.constant([]), termsArbitrary),
+	span: fc.constant(nowhere),
+});
 const placeNames = fc.array(nameArbitrary, { minLength: 1, maxLength: 3 });
 
 const statementArbitrary: fc.Arbitrary<Statement> = fc.oneof(
@@ -444,13 +566,10 @@ const statementArbitrary: fc.Arbitrary<Statement> = fc.oneof(
 				minLength: arcCount + 1,
 				maxLength: arcCount + 1,
 			}),
-			arcs: fc.array(
-				fc.record({ inscription: fc.oneof(fc.constant([]), termsArbitrary), span: fc.constant(nowhere) }),
-				{
-					minLength: arcCount,
-					maxLength: arcCount,
-				},
-			),
+			arcs: fc.array(arcArbitrary, {
+				minLength: arcCount,
+				maxLength: arcCount,
+			}),
 			span: fc.constant(nowhere),
 		}),
 	),
@@ -498,7 +617,7 @@ const statementArbitrary: fc.Arbitrary<Statement> = fc.oneof(
 		param: fc.option(fc.record({ name: nameArbitrary, colour: nameArbitrary }), { nil: undefined }),
 		outputs: fc.array(
 			fc.record({
-				arc: fc.record({ inscription: fc.oneof(fc.constant([]), termsArbitrary), span: fc.constant(nowhere) }),
+				arc: arcArbitrary,
 				place: nameArbitrary,
 			}),
 			{ minLength: 0, maxLength: 3 },
@@ -535,18 +654,29 @@ function colouredArc(withX: boolean): fc.Arbitrary<string> {
 		});
 }
 
-/** One transition: its arcs as chain lines. When an output gives x, an input takes it. */
+/** One transition: an input or read arc binds x if any output or inhibitor needs it. */
 const transitionArbitrary = fc
 	.tuple(
 		fc.boolean(),
 		fc.array(colouredArc(false), { maxLength: 1 }),
 		fc.array(fc.boolean().chain(colouredArc), { maxLength: 2 }),
-		fc.array(fc.tuple(fc.constantFrom(...unitPlaces), fc.integer({ min: 1, max: 2 }), fc.boolean()), {
-			maxLength: 2,
-		}),
+		fc.array(
+			fc.tuple(
+				fc.constantFrom(...unitPlaces),
+				fc.integer({ min: 1, max: 2 }),
+				fc.constantFrom("input", "output", "read", "inhibit"),
+			),
+			{
+				maxLength: 2,
+			},
+		),
+		fc.constantFrom("->", "->?"),
+		fc.subarray(colouredPlaces, { maxLength: 1 }),
 	)
-	.map(([withX, inputs, outputs, units]) => ({
+	.map(([withX, inputs, outputs, units, arrow, tested]) => ({
 		inputs: [...(withX ? ["p0|x"] : []), ...inputs],
+		arrow,
+		inhibitors: tested.map((place) => `(${place}) -${withX ? "x" : '"b"'}->0`),
 		outputs: withX ? outputs : outputs.filter((arc) => !arc.includes("x")),
 		units,
 	}));
@@ -559,22 +689,40 @@ const validNetArbitrary: fc.Arbitrary<string> = fc
 	)
 	.map(([transitions, marked]) => {
 		const head = ['colour C = "a" | "b"', ...colouredPlaces.map((place) => `place (${place}): C`)];
-		const arcs = transitions.flatMap(({ inputs, outputs, units }, index) => {
+		const arcs = transitions.flatMap(({ inputs, outputs, units, arrow, inhibitors }, index) => {
 			const name = `[t${String(index)}]`;
 			const coloured = (arc: string): readonly string[] => arc.split("|");
 			return [
-				`${name} -> (u0)`,
-				...inputs.map((arc) => `(${coloured(arc)[0] ?? ""}) -${coloured(arc)[1] ?? ""}-> ${name}`),
+				`(u0) -> ${name} -> (u0)`,
+				...inputs.map((arc) => `(${coloured(arc)[0] ?? ""}) -${coloured(arc)[1] ?? ""}${arrow} ${name}`),
+				...inhibitors.map((test) => `${test} ${name}`),
 				...outputs.map((arc) => `${name} -${coloured(arc)[1] ?? ""}-> (${coloured(arc)[0] ?? ""})`),
-				...units.map(([place, count, input]) =>
-					input ? `(${place}) -${String(count)} * ()-> ${name}` : `${name} -${String(count)} * ()-> (${place})`,
-				),
+				...units.map(([place, count, mode]) => {
+					const inscription = `-${String(count)} * ()->`;
+					switch (mode) {
+						case "input":
+							return `(${place}) ${inscription} ${name}`;
+						case "read":
+							return `(${place}) ${inscription}? ${name}`;
+						case "inhibit":
+							return `(${place}) ->0 ${name}`;
+						case "output":
+							return `${name} ${inscription} (${place})`;
+					}
+				}),
 			];
 		});
 		const marking = marked.map(
 			(place, index) => `marking initial (${place}) <- ${index % 2 === 0 ? '"a"' : '2 * "b"'}`,
 		);
-		return [...head, ...arcs, "(u1) -> [never]", "marking initial (u0) <- ()", ...marking].join("\n");
+		return [
+			...head,
+			...arcs,
+			"(u1) -> [never]",
+			"[supply] -> (u0)",
+			"marking initial (u0) <- 3 * ()",
+			...marking,
+		].join("\n");
 	});
 
 /** The value without its spans, which printing does not keep. */
@@ -585,7 +733,7 @@ function withoutSpans(value: unknown): unknown {
 	if (typeof value === "object" && value !== null) {
 		return Object.fromEntries(
 			Object.entries(value)
-				.filter(([key]) => key !== "span")
+				.filter(([key]) => key !== "span" && key !== "countSpan")
 				.map(([key, inner]) => [key, withoutSpans(inner)]),
 		);
 	}
@@ -638,7 +786,7 @@ describe("records", () => {
 			'f.pnet:11:24: error[PT207]: token {"id": 1} is not in Order, the colour set of place p: field amount is missing',
 			'f.pnet:12:24: error[PT207]: token {"id": 1, "amount": 50, "note": "x"} is not in Order, the colour set of place p: Order has no field "note"',
 			"f.pnet:13:24: error[PT207]: token [1, 50] is not in Order, the colour set of place p: Order holds objects with the fields id, amount",
-			"f.pnet:13:33: error[PT207]: token () (a bare `->` carries one) is not in Order, the colour set of place p: Order holds objects with the fields id, amount",
+			"f.pnet:13:33: error[PT207]: token () (a bare arc carries one) is not in Order, the colour set of place p: Order holds objects with the fields id, amount",
 			"f.pnet:13:37: error[PT207]: token 5 is not in Order, the colour set of place p: Order holds objects with the fields id, amount",
 			'f.pnet:14:24: error[PT207]: token {"order": {"id": 3, "amount": 50}, "ok": null} is not in Item, the colour set of place q: field order holds {"id": 3, "amount": 50}, which is not in Order: field id holds 3, which is not in Id',
 		]);
@@ -819,8 +967,8 @@ describe("expressions", () => {
 			"f.pnet:5:21: error[PT211]: the expression fails for n = 0: division by zero",
 			"f.pnet:6:25: error[PT210]: the expression is not valid: Unexpected token: EOF",
 			"f.pnet:7:24: error[PT210]: the expression is not valid: Unknown variable: m",
-			"f.pnet:8:10: error[PT213]: an input arc takes tokens or binds variables; an expression computes a token only on an output arc or in a guard",
-			"f.pnet:9:28: error[PT213]: a marking holds tokens; an expression computes a token only on an output arc or in a guard",
+			"f.pnet:8:10: error[PT213]: an input arc takes tokens or binds variables; use CEL only in a guard or on an output or inhibitor arc",
+			"f.pnet:9:28: error[PT213]: a marking holds tokens; use CEL only in a guard or on an output or inhibitor arc",
 			"f.pnet:10:8: error[PT208]: transition nowhere is not in the net",
 			"f.pnet:11:1: error[PT201]: transition bad has a second guard",
 			"f.pnet:12:23: error[PT210]: the expression is not valid: timestamp is not allowed in a net; use all, exists, exists_one, map, filter, has, size, contains, startsWith, endsWith, int, double, string, bool",
@@ -838,6 +986,13 @@ describe("expressions", () => {
 		const values = Array.from({ length: 101 }, (_value, index) => String(index)).join(" | ");
 		expect(errors(`colour B = ${values}\nplace (p): B\n(p) -a, b-> [t]\nguard [t] \`a < b\`\n`)).toStrictEqual([
 			"f.pnet:4:11: error[PT212]: the expression reads 10201 bindings, more than the 10000 that lowering checks",
+		]);
+		expect(
+			errors(
+				`colour B = ${values}\nplace (p): B\n(p) -a, b->? [t] -> (out)\n(p) -\`a + b\`->0 [t]\n(ticket) -> [t]\n`,
+			),
+		).toStrictEqual([
+			"f.pnet:4:6: error[PT212]: the expression reads 10201 bindings, more than the 10000 that lowering checks",
 		]);
 		const [inc] = lowered(counter).net.transitions;
 		expect(() => inc?.guard({ n: "x" })).toThrow('the expression `n < 3` fails for n = "x": no such overload');
@@ -941,7 +1096,7 @@ describe("properties", () => {
 			unit: fc.oneof(
 				fc.constantFrom(...Array.from('()[]-><,*+=|:"\\ \n/abxnet0123colourplacefinalinvariantmarking')),
 				fc.constantFrom("\u2028", "\t", "\r", "\uFEFF", "é", "🙂", "9999999", "1e999"),
-				fc.constantFrom("`", "guard", "type", "for", " n ", " + ", " < ", "`n + 1`", "`n < 3`"),
+				fc.constantFrom("->?", "->0", "`", "guard", "type", "for", " n ", " + ", " < ", "`n + 1`", "`n < 3`"),
 				fc.constantFrom("handler", "variant", "use", "fuse", ".", ":"),
 				fc.constantFrom("{", "}", '{"k": ', "{ k: C", "[".repeat(40), "colour R = {"),
 			),
@@ -981,6 +1136,8 @@ describe("properties", () => {
 		"place (m): N",
 		"(n) -2 * x-> [t] -`x`, `x == 2 ? 0 : x + 1`-> (m)",
 		"(m) -y-> [back] -`y`, 0-> (n)",
+		"(m) -`x`->0 [t]",
+		"(u) ->? [t]",
 		"(u) -> [back] -2 * ()-> (u)",
 		"marking initial (n) <- 4 * 0, 2 * 1",
 		"marking initial (u) <- ()",

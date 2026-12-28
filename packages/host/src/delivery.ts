@@ -26,7 +26,7 @@ export type ScopedDeliveryRequest = {
 	readonly integration: string;
 	/** Integration-specific idempotency key for this delivery. */
 	readonly deliveryKey: string;
-	/** Ordered source events validated sequentially against intermediate markings. */
+	/** Source events in delivery order. Validation does not depend on the marking. */
 	readonly events: readonly SourceEvent[];
 	/** Optional original envelope/content identity (e.g. Git commit SHA + base) compared on retries. */
 	readonly contentKey?: JsonValue | undefined;

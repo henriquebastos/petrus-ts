@@ -1,18 +1,21 @@
+import type { EvaluatedInputs } from "./fire.ts";
+import type { Demand } from "./step-order.ts";
+import { countsOf, stepOrder, testsOf, stepOutputs } from "./step-order.ts";
 import {
+	applyOutputs,
 	checkEnablement,
 	demandFromArcs,
 	enabledBindingsIn,
 	enabledBindingsWithArcs,
 	isSourceTransition,
-	produce,
 } from "./fire.ts";
 import type { PlaceId, TransitionId } from "./ids.ts";
 import { placeId } from "./ids.ts";
 import type { KeyedMarking, Marking } from "./marking.ts";
 import { keyedMarking } from "./marking.ts";
-import type { ArcMovement, Binding, Net, Transition } from "./net.ts";
+import type { ArcMovement, Binding, Net, Transition, TestEvidence } from "./net.ts";
 import type { Token } from "./token.ts";
-import { countKeys, keyedTokens, materializeBinding, tokenKey } from "./token.ts";
+import { tokenKey, materializeBinding } from "./token.ts";
 
 /** A transition and a binding of its variables: what fires. */
 export type BindingElement = { readonly transition: TransitionId; readonly binding: Binding };
@@ -22,6 +25,7 @@ export type ReservedElement = {
 	readonly transition: TransitionId;
 	readonly binding: Binding;
 	readonly inputs: readonly ArcMovement[];
+	readonly tests: readonly TestEvidence[];
 };
 
 /**
@@ -48,28 +52,24 @@ export function enabledElements(net: Net, marking: Marking): readonly BindingEle
 	return enabledElementsIn(net.transitions, keyedMarking(marking));
 }
 
-/** Enabled binding elements eligible for automatic scheduling: excludes source transitions (no consuming inputs). */
+/** Enabled binding elements eligible for automatic scheduling: excludes source transitions (no incoming arcs). */
 export function enabledAutomaticElements(net: Net, marking: Marking): readonly BindingElement[] {
 	return enabledElementsIn(automaticTransitions(net), keyedMarking(marking));
 }
 
 function automaticTransitions(net: Net): readonly Transition[] {
-	return net.transitions.filter((transition) => !isSourceTransition(transition));
+	return [...net.transitions.values()].filter((transition) => !isSourceTransition(transition));
 }
 
 function enabledElementsIn(transitions: readonly Transition[], marking: KeyedMarking): readonly BindingElement[] {
-	return transitions.flatMap((transition) =>
+	return [...transitions.values()].flatMap((transition) =>
 		enabledBindingsIn(transition, marking).map((binding) => ({ transition: transition.id, binding })),
 	);
 }
 
-type CachedArcs = WeakMap<Binding, { readonly transition: TransitionId; readonly arcs: readonly ArcMovement[] }>;
+type CachedArcs = WeakMap<Binding, EvaluatedInputs & { readonly transition: TransitionId }>;
 
-type Taken = {
-	readonly element: BindingElement;
-	readonly transition: Transition;
-	readonly arcs: readonly ArcMovement[];
-};
+type Taken = EvaluatedInputs & { readonly element: BindingElement; readonly transition: Transition };
 
 /**
  * Selects a compatible reservation step for automatic (consuming) transitions without evaluating any output arcs.
@@ -78,7 +78,7 @@ type Taken = {
 export function reserveStep(net: Net, marking: Marking, policy: SelectionPolicy): ReservedStep {
 	const keyed = keyedMarking(marking);
 	const { elements, cache } = enumerateAutomatic(net, keyed);
-	const taken = allocate(net, keyed, policy(elements), cache);
+	const taken = allocate(net, keyed, policy(elements), cache, "reserve");
 	return consumeStep(marking, keyed, taken);
 }
 
@@ -89,14 +89,11 @@ export function reserveStep(net: Net, marking: Marking, policy: SelectionPolicy)
 export function fireStep(net: Net, marking: Marking, policy: SelectionPolicy): FiredStep {
 	const keyed = keyedMarking(marking);
 	const { elements, cache } = enumerateAutomatic(net, keyed);
-	const taken = allocate(net, keyed, policy(elements), cache);
+	const taken = allocate(net, keyed, policy(elements), cache, "fire");
 	const { marking: remaining } = consumeStep(marking, keyed, taken);
 	return {
 		fired: taken.map(({ element }) => element),
-		marking: taken.reduce(
-			(next, { element, transition }) => produceIfPlain(transition, element.binding, next),
-			remaining,
-		),
+		marking: applyOutputs(remaining, taken.flatMap(stepOutputs)),
 	};
 }
 
@@ -107,16 +104,12 @@ function enumerateAutomatic(
 	const cache: CachedArcs = new WeakMap();
 	const elements: BindingElement[] = [];
 	for (const transition of automaticTransitions(net)) {
-		for (const { binding, arcs } of enabledBindingsWithArcs(transition, marking)) {
-			cache.set(binding, { transition: transition.id, arcs });
+		for (const { binding, ...evaluated } of enabledBindingsWithArcs(transition, marking)) {
+			cache.set(binding, { transition: transition.id, ...evaluated });
 			elements.push({ transition: transition.id, binding });
 		}
 	}
 	return { elements, cache };
-}
-
-function produceIfPlain(transition: Transition, binding: Binding, marking: Marking): Marking {
-	return transition.variants === undefined ? produce(transition, binding, marking) : marking;
 }
 
 /** Walks the elements in order and takes each one whose input tokens the ones taken before it left free. */
@@ -125,48 +118,59 @@ function allocate(
 	marking: KeyedMarking,
 	elements: readonly BindingElement[],
 	cache: CachedArcs,
+	mode: "reserve" | "fire",
 ): readonly Taken[] {
-	const byId = new Map(net.transitions.map((transition) => [transition.id, transition]));
-	const free = new Map<PlaceId, Map<string, number>>();
-	const freeAt = (place: PlaceId): Map<string, number> => {
-		const counts = free.get(place) ?? new Map(marking.counts(place));
-		free.set(place, counts);
-		return counts;
-	};
-	const taken: Taken[] = [];
-	for (const { transition: id, binding } of elements) {
+	const byId = new Map(Array.from(net.transitions.values(), (transition) => [transition.id, transition]));
+
+	const freeAt = remainingCounts(marking);
+
+	const choices = [...elements.values()].flatMap(({ transition: id, binding }) => {
 		const element = { transition: id, binding };
 		const transition = transitionOf(byId, element);
-		const resolved = allocatedArcs(transition, element, freeAt, cache);
-		if (resolved !== undefined) {
-			demandFromArcs(resolved.arcs).forEach((wanted, place) => {
+		const item = allocatedArcs(transition, element, marking, cache);
+		return item === undefined ? [] : [{ ...item, demand: countsOf(demandFromArcs(item.arcs)) }];
+	});
+	const order = stepOrder(choices, mode);
+	for (const item of choices) {
+		const { demand } = item;
+		if (!fitsArcs(demand, freeAt)) continue;
+		if (order.take(item, () => ({ inputs: demand, ...testsOf(item.tests) }))) {
+			demand.forEach((wanted, place) => {
 				takeFree(freeAt(place), wanted);
 			});
-			taken.push({ element: resolved.element, transition, arcs: resolved.arcs });
 		}
 	}
-	return taken;
+	return order.ordered();
 }
 
 function allocatedArcs(
 	transition: Transition,
 	element: BindingElement,
-	freeAt: (place: PlaceId) => ReadonlyMap<string, number>,
+	marking: KeyedMarking,
 	cache: CachedArcs,
-): { readonly element: BindingElement; readonly arcs: readonly ArcMovement[] } | undefined {
+): Taken | undefined {
 	const cached = cache.get(element.binding);
 	if (cached?.transition === transition.id) {
-		return fitsArcs(cached.arcs, freeAt) ? { element, arcs: cached.arcs } : undefined;
+		return { element, transition, arcs: cached.arcs, tests: cached.tests };
 	}
 	const binding = materializeBinding(element.binding, `${transition.id}: policy binding`);
-	const checked = checkEnablement(transition, binding, freeAt);
-	return checked.ok ? { element: { transition: element.transition, binding }, arcs: checked.value } : undefined;
+	const checked = checkEnablement(transition, binding, marking.counts);
+	return checked.ok ? { element: { transition: transition.id, binding }, transition, ...checked.value } : undefined;
 }
 
-function fitsArcs(arcs: readonly ArcMovement[], freeAt: (place: PlaceId) => ReadonlyMap<string, number>): boolean {
-	return [...demandFromArcs(arcs)].every(([place, wanted]) => {
+function remainingCounts(marking: KeyedMarking): (place: PlaceId) => Map<string, number> {
+	const free = new Map<PlaceId, Map<string, number>>();
+	return (place) => {
+		const counts = free.get(place) ?? new Map(marking.counts(place));
+		free.set(place, counts);
+		return counts;
+	};
+}
+
+function fitsArcs(demand: Demand, freeAt: (place: PlaceId) => ReadonlyMap<string, number>): boolean {
+	return [...demand].every(([place, wanted]) => {
 		const available = freeAt(place);
-		return [...countKeys(keyedTokens(wanted))].every(([key, need]) => (available.get(key) ?? 0) >= need);
+		return [...wanted].every(([key, need]) => (available.get(key) ?? 0) >= need);
 	});
 }
 
@@ -183,12 +187,8 @@ function transitionOf(byId: ReadonlyMap<TransitionId, Transition>, element: Bind
 	return transition;
 }
 
-/** Takes `tokens` from the free counts of one place, and changes `counts`. The check before it found them all free. */
-function takeFree(counts: Map<string, number>, tokens: readonly Token[]): void {
-	for (const token of tokens) {
-		const key = tokenKey(token);
-		counts.set(key, (counts.get(key) ?? 0) - 1);
-	}
+function takeFree(counts: Map<string, number>, wanted: ReadonlyMap<string, number>): void {
+	for (const [key, need] of wanted) counts.set(key, (counts.get(key) ?? 0) - need);
 }
 
 type PlaceQueue = {
@@ -210,7 +210,7 @@ function consumeStep(marking: Marking, keyed: KeyedMarking, taken: readonly Take
 		places.set(place, built);
 		return built;
 	};
-	const reserved = taken.map(({ element, arcs }) => ({
+	const reserved = taken.map(({ element, arcs, tests }) => ({
 		transition: element.transition,
 		binding: element.binding,
 		inputs: arcs.map((arc) => ({
@@ -218,6 +218,7 @@ function consumeStep(marking: Marking, keyed: KeyedMarking, taken: readonly Take
 			place: arc.place,
 			tokens: popTokens(queueOf(arc.place), arc.tokens),
 		})),
+		tests,
 	}));
 	return { reserved, marking: rebuildMarking(marking, places) };
 }

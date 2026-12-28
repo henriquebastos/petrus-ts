@@ -99,7 +99,7 @@ const expressionArcArbitrary: fc.Arbitrary<ExpressionInputArc> = fc.record({
  * A transition whose variables are exactly the variables on its variable input arcs, all of colour set Value.
  * Some input arcs compute their tokens from the binding instead.
  */
-export const transitionArbitrary: fc.Arbitrary<PlainTransition> = fc
+export const ordinaryTransition: fc.Arbitrary<PlainTransition> = fc
 	.record({
 		id: fc.constantFrom("t1", "t2", "t3").map(transitionId),
 		inputs: fc.array(fc.oneof({ arbitrary: variableArcArbitrary, weight: 3 }, expressionArcArbitrary), {
@@ -120,9 +120,27 @@ export const transitionArbitrary: fc.Arbitrary<PlainTransition> = fc
 		),
 	}));
 
+/** Move inputs to reads only when a consuming input remains. */
+export const transitionArbitrary: fc.Arbitrary<PlainTransition> = fc
+	.tuple(
+		ordinaryTransition,
+		fc.array(fc.boolean(), { maxLength: 3 }),
+		fc.array(expressionArcArbitrary, { maxLength: 2 }),
+	)
+	.map(([transition, read, inhibitors]) => ({
+		...transition,
+		inputs: transition.inputs.filter((_, index) => read[index] !== true),
+		reads: transition.inputs.filter((_, index) => read[index] === true),
+		inhibitors,
+	}))
+	.filter(
+		(transition) =>
+			transition.inputs.length > 0 || (transition.reads.length === 0 && transition.inhibitors.length === 0),
+	);
+
 /**
- * How a test picks a binding. For each variable an index picks a token from the place of its first variable input
- * arc; an index past the end takes the fallback value instead. The shape sometimes drops a variable or adds one.
+ * An index picks a token from the first variable input or read arc. An index past the end selects the fallback.
+ * The shape sometimes drops a variable or adds one.
  */
 export type Choice = {
 	readonly indices: readonly number[];
@@ -142,8 +160,9 @@ export function chooseBinding(
 	tokensOf: (place: PlaceId) => readonly Token[],
 	choice: Choice,
 ): Binding {
+	const arcs = [...transition.inputs, ...(transition.reads ?? [])];
 	const values = Object.keys(transition.variables).map((name, index): [string, Token] => {
-		const arc = transition.inputs.find((input) => input.variables?.includes(name) === true);
+		const arc = arcs.find((input) => input.variables?.includes(name) === true);
 		const candidates = arc === undefined ? [] : tokensOf(arc.place.id);
 		return [name, candidates[choice.indices[index] ?? 0] ?? choice.fallbacks[index] ?? null];
 	});

@@ -1,6 +1,11 @@
-import type { Binding, Transition } from "./net.ts";
+import type { Binding, InputArc, Transition } from "./net.ts";
 import type { Token } from "./token.ts";
-import { tokenKey } from "./token.ts";
+import { materializeBinding, tokenKey } from "./token.ts";
+
+/** Input arcs supply values first, then read arcs. */
+export function bindingArcs(transition: Transition): readonly InputArc[] {
+	return [transition.inputs, transition.reads ?? []].flat();
+}
 
 /**
  * Lists why `binding` is not a binding of `transition`: a variable with no value, a value for a name that is not
@@ -8,6 +13,10 @@ import { tokenKey } from "./token.ts";
  * values are right. An empty list means it is a binding.
  */
 export function bindingProblems(transition: Transition, binding: Binding): readonly string[] {
+	return normalizedBindingProblems(transition, materializeBinding(binding, transition.id));
+}
+
+export function normalizedBindingProblems(transition: Transition, binding: Binding): readonly string[] {
 	const problems = valueProblems(transition, binding);
 	if (problems.length > 0 || transition.guard(binding)) {
 		return problems;

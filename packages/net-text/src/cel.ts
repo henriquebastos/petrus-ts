@@ -145,7 +145,14 @@ function rangeOf(node: ASTNode): { readonly start: number; readonly end: number 
 }
 
 function identifiers(node: ASTNode): readonly string[] {
-	return node.op === "id" ? [node.args] : children(node).flatMap(identifiers);
+	if (node.op === "id") return [node.args];
+	if (node.op === "rcall" && comprehensions.has(node.args[0])) {
+		// The iteration variable hides an outer name in the body, never in the receiver.
+		const [, receiver, [local, ...body]] = node.args;
+		const outer = body.flatMap(identifiers).filter((name) => name !== local?.args);
+		return [...identifiers(receiver), ...outer];
+	}
+	return children(node).flatMap(identifiers);
 }
 
 function children(node: ASTNode): readonly ASTNode[] {

@@ -106,10 +106,10 @@ export type FiredStep = {
 };
 
 // @public
-export function fireSource(transition: Transition, binding: Binding, result: HandlerResult, marking: Marking): Result<CompletedTransition, NotABinding | NotEnabled | NotAResult>;
+export function fireSource(transition: Transition, binding: Binding, result: HandlerResult, marking: Marking): Result<CompletedTransition, NotABinding | NotAResult>;
 
 // @public
-export function fireSourceIndexed(transition: Transition, binding: Binding, result: HandlerResult, indexed: IndexedMarking): Result<IndexedCompletedTransition, NotABinding | NotEnabled | NotAResult>;
+export function fireSourceIndexed(transition: Transition, binding: Binding, result: HandlerResult, indexed: IndexedMarking): Result<IndexedCompletedTransition, NotABinding | NotAResult>;
 
 // @public
 export function fireStep(net: Net, marking: Marking, policy: SelectionPolicy): FiredStep;
@@ -162,6 +162,9 @@ export type IndexedReservedStep = {
 export function indexMarking(net: Net, marking: Marking): IndexedMarking;
 
 // @public
+export type InhibitorArc<V extends string = string> = OutputArc<V>;
+
+// @public
 export type InputArc<V extends string = string> = VariableInputArc<V> | ExpressionInputArc<V>;
 
 // @public
@@ -200,6 +203,9 @@ export function markingOfIndexed(indexed: IndexedMarking): Marking;
 export function markingProblems(net: Net, marking: Marking): readonly string[];
 
 // @public
+export function matchesReadBinding(variables: readonly string[], binding: Readonly<Record<string, unknown>>, tokens: readonly unknown[]): boolean;
+
+// @public
 export type Net = {
     readonly places: readonly Place[];
     readonly transitions: readonly Transition[];
@@ -227,6 +233,10 @@ export type NotEnabled = {
     readonly kind: "not-enabled";
     readonly transition: TransitionId;
     readonly shortfalls: readonly Shortfall[];
+    readonly inhibited?: readonly {
+        readonly place: PlaceId;
+        readonly token: Token;
+    }[];
 };
 
 // @public
@@ -276,6 +286,7 @@ export type ReservedElement = {
     readonly transition: TransitionId;
     readonly binding: Binding;
     readonly inputs: readonly ArcMovement[];
+    readonly tests: readonly TestEvidence[];
 };
 
 // @public
@@ -288,6 +299,7 @@ export type ReservedStep = {
 export type ReservedTransition = {
     readonly marking: Marking;
     readonly inputs: readonly ArcMovement[];
+    readonly tests: readonly TestEvidence[];
 };
 
 // @public
@@ -319,6 +331,14 @@ export function stepIndexed(indexed: IndexedMarking, policy: SelectionPolicy, li
     readonly indexed: IndexedMarking;
     readonly fired: readonly BindingElement[];
     readonly limited: boolean;
+};
+
+// @public
+export function testArcId(transition: TransitionId, kind: TestEvidence["kind"], index: number): string;
+
+// @public
+export type TestEvidence = ArcMovement & {
+    readonly kind: "read" | "inhibitor";
 };
 
 // @public

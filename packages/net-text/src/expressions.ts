@@ -22,7 +22,7 @@ export type LoweredExpression = (binding: Binding) => Token;
 /** A lowered expression and the variables it reads. */
 export type Lowered = { readonly evaluate: LoweredExpression; readonly variables: readonly string[] };
 
-/** The bindings for which an output arc runs: those of a true guard. */
+/** The bindings for which an output or inhibitor arc runs: those of a true guard. */
 export type Condition = { readonly variables: readonly string[]; readonly holds: (binding: Binding) => boolean };
 
 /** The condition of a transition without a guard. */

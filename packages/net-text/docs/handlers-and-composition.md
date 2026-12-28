@@ -1,7 +1,7 @@
 # Handlers and composition in a net file
 
-`handler [t]` declares explicit result variants for a transition. Its input arcs determine who can start it.
-A transition with no input arcs is a source. All other transitions reserve inputs before completion.
+`handler [t]` declares explicit result variants for a transition. A source has no incoming arcs.
+Read and inhibitor arcs require a consuming input, even when a variant has outputs (PT222).
 
 ## 1 Choose the outputs by result
 
@@ -25,7 +25,8 @@ A transition with direct outputs instead of a `handler` declaration has one impl
 
 Put all variants immediately after the `handler` statement. Another statement ends the group.
 PT216 reports a variant outside a group, a handler without variants, or direct chain outputs on a handler.
-A transition with neither input arcs nor output arcs on any variant also gives PT216.
+PT216 also reports a transition with neither consuming inputs nor outputs on any variant.
+Use only `->` on variant outputs. The arrows `->?` and `->0` give PT221.
 
 ## 2 Supply a typed result
 
@@ -44,9 +45,12 @@ handler [arrive]
 There is no reservation for `arrive`. `reserve [route] o = "a"` consumes the token.
 `complete [route] done` then puts it on `done`.
 
+To pause routing, add `(paused) ->0 [route]`. The host can still deliver orders while `paused` holds a token.
+The inhibitor blocks new reservations, not completions. An order already in `route` can finish.
+
 An explicit variant can declare one parameter of a finite colour set, including a record.
 The parameter is local to that variant's outputs. Use it as a token or in a [CEL expression](expressions.md).
-The transition guard sees only input variables. A parameter cannot hide an input variable (PT201),
+Guards and inhibitors see variables from input and read arcs. A parameter cannot hide either kind of variable (PT201),
 use an unknown colour set (PT202), or have the name `true`, `false` or `null` (PT103).
 
 ## 3 Lowering and conservation
@@ -57,6 +61,7 @@ use an unknown colour set (PT202), or have the name `true`, `false` or `null` (P
   `sources.variants` indexes each `variant` line by transition id and variant name.
 - `incidence` records the combined token changes for a plain firing. `handlerIncidence` separates reservation
   inputs from outputs per variant for **every consuming transition**, including routes and sinks.
+  Both maps omit test arcs.
 - In an invariant, `[t]` counts active firings of `t`. Lowering stores these weights in `handlerWeights`.
   A source never stays active, so `[arrive]` in an invariant gives PT208. Internal proofs exclude arrivals.
 
@@ -80,6 +85,7 @@ final (b.done)
   A composed net declares its own `final` line instead of inheriting the alternatives of its imports.
 - `fuse left = right` requires both places to accept the same tokens, ignoring object key order (PT218).
   Lowering merges the places, unifies their colour sets, combines their initial tokens and adds their token changes.
+  It also redirects reads and inhibitors to the merged place.
   `LoweredNet.placeAliases` lets other modules and plays use either name.
 - Imported spans carry `span.file` set to the originating module path; `formatDiagnostic` prints `span.file` when set.
   `sources.uses` and `sources.fuses` are preserved recursively across nested imports (`alias.childAlias`).
@@ -88,6 +94,17 @@ final (b.done)
 
 ## 5 Invariants
 
+- A transition tests the marking only when it reserves consuming inputs. Completion uses the reserved binding.
+  Tests: `test/handlers-compose.test.ts`
+  "reservation records the tests and completion uses the original read and typed result",
+  "a test arc needs a consuming input even with plain or typed outputs" and
+  "read and inhibitor arcs alone leave plain and explicit transitions isolated".
+- With a valid output, PT222 points to the first resolved read or uncounted inhibitor,
+  even if another output is invalid.
+  An unresolved consuming input takes precedence. Tests: `test/handlers-compose.test.ts`
+  "a bad variant output does not hide a missing consuming input when another output is valid",
+  "an unresolved output or test does not hide a missing consuming input" and
+  "an unresolved input or invalid variant output does not imply a missing consuming input".
 - Sources accept typed results but have no active firing count. Plain routes have one.
   Tests: `test/handlers-compose.test.ts`
   "supports typed variant payloads, typed sources, plain [t] invariants, and rejects source [s] invariants and isolated transitions" and
@@ -101,6 +118,7 @@ final (b.done)
 - Module composition verifies colour-set equivalence, preserves imported invariants and `placeAliases`, supports
   transitive, nested and diamond fusion, preserves file origins and rejects deep cycles and mismatches. Tests:
   `test/handlers-compose.test.ts`
+  "fusion preserves tests and read bindings but counts only token movements",
   "composes modules via port fusion, verifies ColourSet equivalence and fires end to end",
   "preserves file origins, use spans and fuse spans across composed modules",
   "preserves imported invariants across fusion, keeps finals module-local and checks invariant overflow/collisions",

@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
+import { readNet } from "@petrus/net-text";
+import { projectNet } from "@petrus/net-view-model";
 import { createControlApi } from "../../src/ui/api.ts";
 import { ControlPanel } from "../../src/ui/control-panel.tsx";
 import type { Bridge } from "../../src/ui/seams.ts";
@@ -356,6 +358,72 @@ test("seeking outside the live window reads only the chosen revision and keeps f
 	fireEvent.click(screen.getByRole("button", { name: "Back to live" }));
 	expect(position()).toBe("4 / 4");
 });
+
+test.each([
+	["no", "yes"],
+	["yes", "no"],
+])(
+	"a direct seek rejects a read that contradicts its binding without leaving the live feed",
+	async (read, displayed) => {
+		const parsed = readNet(
+			'net review\ncolour State = "yes" | "no"\nplace (approval): State\n(ticket) -> [dispatch]\n(approval) -status->? [dispatch]',
+		);
+		if (!parsed.ok) throw new Error("invalid dispatch net");
+		const message = revisions(2);
+		const recording = { ...message.recording, ...projectNet(parsed.value.net) };
+		const host = liveHost();
+		show(host, {});
+		await openCanvas();
+		host.push(feed, { ...message, recording });
+		await screen.findByRole("heading", { name: "review.pnet" });
+		const binding = { status: "yes" };
+		const choose = (token: string, status: string): void => {
+			const completed = [
+				{
+					id: "dispatch/1",
+					transition: "dispatch",
+					binding,
+					startedAt: 2,
+					completedAt: 3,
+					variant: "done",
+					value: null,
+					outputs: [],
+					inputs: [{ arcId: "input:dispatch:0", place: "ticket", tokens: [null] }],
+					tests: [{ kind: "read", arcId: "read:dispatch:0", place: "approval", tokens: [token] }],
+				},
+			];
+			const frame = {
+				kind: "complete",
+				label: "old dispatch",
+				seq: 3,
+				graphVersion: "review@1",
+				at: 3,
+				opId: "dispatch/1",
+				variant: "done",
+				value: null,
+				binding: { status },
+				marking: {},
+				inFlight: [],
+				enabled: [],
+				completed,
+			};
+			host.state.answers = { "api/rpc/readFrame": { ok: true, value: frame } };
+			fireEvent.change(screen.getByRole("spinbutton", { name: "Revision sequence" }), { target: { value: "3" } });
+			fireEvent.click(screen.getByRole("button", { name: "Go to revision" }));
+		};
+		choose(read, displayed);
+		await screen.findByText(/recording has an invalid format/);
+		expect(screen.queryByRole("button", { name: "Back to live" })).toBeNull();
+		expect(position()).toBe("2 / 2");
+		choose("yes", "yes");
+		await screen.findByRole("button", { name: "Back to live" });
+		expect(host.rpc("readFrame")).toStrictEqual([
+			{ instanceId: "1", seq: 3 },
+			{ instanceId: "1", seq: 3 },
+		]);
+		expect(host.rpc("listRevisions")).toHaveLength(0);
+	},
+);
 
 test("revision pages use the last exact sequence as the next cursor", async () => {
 	const host = liveHost();

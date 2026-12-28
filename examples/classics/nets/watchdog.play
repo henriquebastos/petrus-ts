@@ -1,0 +1,23 @@
+net "watchdog.pnet"
+reserve [tick] t = 0
+reserve [answer] j = {"id": "b", "deadline": 2}
+complete [tick] elapsed
+reserve [expire] j = {"id": "a", "deadline": 1}, t = 1
+expect (clock) == 1
+reserve [tick] t = 1
+expect [expire] count 1
+complete [tick] elapsed
+expect (clock) == 2
+complete [expire] done
+expect (expired) == "a"
+expect [answer] count 1
+expect not enabled [expire]
+complete [answer] received
+expect (answered) == "b"
+expect not enabled [answer] [expire]
+reserve [close] i = "b"
+expect [close] count 1
+complete [close] done
+expect (closed) == "b"
+expect (answered) empty
+expect quiescent

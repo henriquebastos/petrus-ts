@@ -1,0 +1,34 @@
+net watchdog "A watchdog for two jobs"
+colour Id = "a" | "b"
+colour Tick = 0 | 1 | 2
+colour Job = { id: Id, deadline: Tick }
+place (clock): Tick
+place (running): Job
+place (answered): Id
+place (closed): Id
+place (expired): Id
+
+(clock) -t-> [tick]
+guard [tick] `t < 2`
+handler [tick]
+  variant elapsed: -`t + 1`-> (clock)
+
+(running) -j-> [answer]
+(answered) -`j.id`->0 [answer]
+handler [answer]
+  variant received: -j-> (running), -`j.id`-> (answered)
+
+(running) -j-> [expire] -`j.id`-> (expired)
+(clock) -t->? [expire]
+(answered) -`j.id`->0 [expire]
+guard [expire] `t >= j.deadline`
+
+(running) -j-> [close] -`j.id`-> (closed)
+(answered) -i-> [close]
+guard [close] `i == j.id`
+
+marking initial (clock) <- 0
+marking initial (running) <- {"id": "a", "deadline": 1}, {"id": "b", "deadline": 2}
+final (clock) + (closed), (clock) + (expired), (clock) + (closed) + (expired)
+invariant "each job in one stage" (running) + [answer] + [close] + [expire] + (closed) + (expired) = 2
+invariant "one clock" (clock) + [tick] = 1

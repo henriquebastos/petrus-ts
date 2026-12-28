@@ -160,6 +160,46 @@ describe("examples", () => {
 		]);
 	});
 
+	test("a self-inhibiting source fails at its test arc before analysis", () => {
+		const source = 'use worker = "worker.pnet"';
+		const report = checkNet(source, {
+			...limits,
+			read: { file: "main.pnet", readFile: () => "handler [raise]\nvariant ok: -> (flag)\n(flag) ->0 [raise]" },
+		});
+		expect(report.passed).toBe(false);
+		expect(lines(report)).toStrictEqual([
+			"worker.pnet:3:8: error[PT222]: add a consuming input arc to [raise] to use read or inhibitor arcs",
+		]);
+	});
+
+	test("PA301 names the inhibitor that stops a sequence from repeating", () => {
+		const source = [
+			"net flag",
+			"(flag) ->0 [raise] -> (flag)",
+			"(permit) -> [raise] -> (permit)",
+			"(flag) ->? [log] -> (entry)",
+			"(entry) ->0 [log]",
+			"(permit) -> [log] -> (permit)",
+			"marking initial (permit) <- ()",
+			"final (flag) + (entry) + (permit)",
+		].join("\n");
+		const partial = checkNet(source, { maxStates: 3 });
+		expect(partial.passed).toBe(true);
+		expect(lines(partial)[0]).toBe(
+			"f.pnet:1:1: warning[PA301]: cannot decide whether the net is bounded: the search stopped at its limit of 3 states before it found every reachable marking. The inhibitor arc from (flag) to [raise] prevents a sequence that adds tokens from repeating",
+		);
+		const complete = checkNet(source, { maxStates: 5 });
+		expect(complete.passed).toBe(true);
+		expect(lines(complete).slice(0, 6)).toStrictEqual([
+			"f.pnet:1:1: note[PA301]: the net is bounded (proved on the state space)",
+			"  (flag) holds at most 1",
+			"  (permit) holds at most 1",
+			"  (entry) holds at most 1",
+			"  [raise] holds at most 1",
+			"  [log] holds at most 1",
+		]);
+	});
+
 	test("an invariant with weights near 2^53 is refuted by its exact sum, and weights beyond them are an error", () => {
 		const places = "place (a): UNIT\nplace (d): UNIT\n(c) -> [t] -> (b)\n";
 		const marked = ["a", "b", "c", "d"].map((place) => `marking initial (${place}) <- ()\n`).join("");

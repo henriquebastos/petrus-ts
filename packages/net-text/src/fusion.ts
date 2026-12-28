@@ -5,7 +5,6 @@ import type {
 	Marking,
 	Place,
 	PlaceId,
-	PlainTransition,
 	Token,
 	Transition,
 	TransitionId,
@@ -281,50 +280,38 @@ export function rewriteAnyTransition(
 	mapPlace: (place: Place) => Place,
 	mapColour: (colourSet: ColourSet) => ColourSet,
 ): Transition {
-	return isHandlerTransition(transition)
-		? rewriteHandler(transition, id, mapPlace, mapColour)
-		: rewriteTransition(transition, id, mapPlace, mapColour);
-}
-
-/** Rewrites a plain transition's id, places and variable colour sets using the provided mappers. */
-function rewriteTransition(
-	transition: PlainTransition,
-	id: TransitionId,
-	mapPlace: (place: Place) => Place,
-	mapColour: (colourSet: ColourSet) => ColourSet,
-): PlainTransition {
-	return {
+	const { inputs, reads = [], inhibitors = [] } = transition;
+	const start = {
 		id,
 		variables: rewriteVariables(transition.variables, mapColour),
 		guard: transition.guard,
-		inputs: transition.inputs.map((arc) => rewriteInputArc(arc, mapPlace)),
-		outputs: transition.outputs.map((arc) => ({ place: mapPlace(arc.place), expression: arc.expression })),
+		inputs: inputs.map((arc) => rewriteInputArc(arc, mapPlace)),
+		reads: reads.map((arc) => rewriteInputArc(arc, mapPlace)),
+		inhibitors: inhibitors.map((arc) => ({ place: mapPlace(arc.place), expression: arc.expression })),
 	};
+	return isHandlerTransition(transition)
+		? { ...start, variants: rewriteVariants(transition, mapPlace, mapColour) }
+		: {
+				...start,
+				outputs: transition.outputs.map((arc) => ({ place: mapPlace(arc.place), expression: arc.expression })),
+			};
 }
 
-/** Rewrites a handler transition's id, places and colour sets using the provided mappers. */
-function rewriteHandler(
+function rewriteVariants(
 	handler: HandlerTransition,
-	id: TransitionId,
 	mapPlace: (place: Place) => Place,
 	mapColour: (colourSet: ColourSet) => ColourSet,
-): HandlerTransition {
-	return {
-		id,
-		variables: rewriteVariables(handler.variables, mapColour),
-		guard: handler.guard,
-		inputs: handler.inputs.map((arc) => rewriteInputArc(arc, mapPlace)),
-		variants: Object.fromEntries(
-			Object.entries(handler.variants).map(([name, variant]) => [
-				name,
-				{
-					...variant,
-					value: variant.value === unit ? unit : mapColour(variant.value),
-					outputs: variant.outputs.map((arc) => ({ place: mapPlace(arc.place), expression: arc.expression })),
-				},
-			]),
-		),
-	};
+): HandlerTransition["variants"] {
+	return Object.fromEntries(
+		Object.entries(handler.variants).map(([name, variant]) => [
+			name,
+			{
+				...variant,
+				value: variant.value === unit ? unit : mapColour(variant.value),
+				outputs: variant.outputs.map((arc) => ({ place: mapPlace(arc.place), expression: arc.expression })),
+			},
+		]),
+	);
 }
 
 function rewriteVariables(

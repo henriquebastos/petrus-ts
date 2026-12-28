@@ -34,7 +34,7 @@ Test: `test/mcp-and-connect.test.ts` "status returns the inbox when a broken ins
 
 ### Deliver a source event
 
-A source has no consuming inputs. Do not bind it to a driver. To fire a `submit` source whose `done`
+A source has no incoming arcs. Do not bind it to a driver. To fire a `submit` source whose `done`
 variant accepts `null`, pass these arguments to `petrus_deliver`:
 
 ```json
@@ -114,7 +114,8 @@ the panel can display it without replaying earlier firings.
 
 1. Choose **List revisions**. Use **Next revisions** to page through stored sequence numbers.
 2. Select a sequence or enter one directly. Sequences can have gaps.
-3. Choose **Go to revision**. The panel fetches only that frame and checks its sequence and graph version.
+3. Choose **Go to revision**. The panel fetches only that frame. It checks the sequence, graph version,
+   tested inputs and bound read values against the live graph.
 4. Choose **Back to live** to return to the current view.
 
 While you inspect a revision, the live feed continues separately. The historical canvas omits live actions,
@@ -127,6 +128,7 @@ A place with the same name gets no badge. If the transition is missing, the canv
 Tests: `test/ui/live-canvas.test.tsx`
 "pending, running and faulted operations select only their transition or handler, never a namesake place",
 "a missing transition leaves the decision in Needs You without a canvas target",
+"a direct seek rejects a read that contradicts its binding without leaving the live feed",
 "seeking outside the live window reads only the chosen revision and keeps following separately" and
 "a reconnect placeholder does not replace the selected revision".
 See the [Antigravity API](api/antigravity.api.md).

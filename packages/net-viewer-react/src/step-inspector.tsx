@@ -216,7 +216,7 @@ function TestsList({
 	return (
 		<section className="step-section" aria-label="Tested conditions">
 			<h3>
-				Tested conditions <span className="count">{tests.length}</span>
+				Tested conditions at reservation <span className="count">{tests.length}</span>
 			</h3>
 			{tests.map((item) => (
 				<div key={item.arcId} className="change-place" data-test-kind={item.kind} data-arc-id={item.arcId}>
@@ -224,6 +224,7 @@ function TestsList({
 						<SelectableName kind="place" name={item.place} onSelectNamed={onSelectNamed} />
 						<span className="change-delta">{item.kind}</span>
 					</div>
+					{item.tokens.length === 0 && <span className="muted">No tokens tested.</span>}
 					{item.tokens.map((token, index) => (
 						<JsonValue key={index} value={token} />
 					))}

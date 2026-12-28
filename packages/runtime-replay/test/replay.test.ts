@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { ColourSet, HandlerTransition, Net, Place, PlainTransition } from "@petrus/petri-net";
 import { inputArcId, outputArcId, placeId, transitionId } from "@petrus/petri-net";
+import type { Recording } from "@petrus/net-view-model";
 import { readRecording } from "@petrus/net-view-model";
 import type { LastChange, NetInstanceSnapshot } from "@petrus/runtime";
 import { frameFromSnapshot, recordingFromSnapshots } from "../src/index.ts";
@@ -8,6 +9,12 @@ import { frameFromSnapshot, recordingFromSnapshots } from "../src/index.ts";
 const text: ColourSet = { name: "Text", contains: (v) => typeof v === "string" };
 const paid: Place = { id: placeId("paid"), colourSet: text };
 const audit: Place = { id: placeId("audit"), colourSet: text };
+const approved: Place = { id: placeId("approved"), colourSet: text };
+const holds: Place = { id: placeId("holds"), colourSet: text };
+
+function forbidden(): never {
+	throw new Error("test expressions must never run during playback");
+}
 
 const paySource: HandlerTransition<never> = {
 	id: transitionId("pay"),
@@ -38,6 +45,11 @@ const route: PlainTransition<"o"> = {
 		throw new Error("guard must never run during playback");
 	},
 	inputs: [{ place: paid, variables: ["o"] }],
+	reads: [
+		{ place: approved, variables: ["o", "o"] },
+		{ place: approved, expression: forbidden },
+	],
+	inhibitors: [{ place: holds, expression: forbidden }],
 	outputs: [
 		{
 			place: audit,
@@ -54,7 +66,12 @@ const route: PlainTransition<"o"> = {
 	],
 };
 
-const net: Net = { places: [paid, audit], transitions: [paySource, route] };
+const net: Net = { places: [paid, approved, holds, audit], transitions: [paySource, route] };
+const tests = [
+	{ arcId: "read:route:0", kind: "read", place: approved.id, tokens: ["o1", "o1"] },
+	{ arcId: "read:route:1", kind: "read", place: approved.id, tokens: [] },
+	{ arcId: "inhibitor:route:0", kind: "inhibitor", place: holds.id, tokens: ["o1"] },
+] as const;
 
 describe("self-contained single-revision playback frames", () => {
 	const baseSnapshot: NetInstanceSnapshot = {
@@ -141,7 +158,7 @@ describe("self-contained single-revision playback frames", () => {
 	test("materializes a cold completion frame with full inputs, tests, parallel outputs, and zero engine calls", () => {
 		const snapshot: NetInstanceSnapshot = {
 			...baseSnapshot,
-			marking: { [audit.id]: ["o1", "o1"] },
+			marking: { [audit.id]: ["o1", "o1"], [holds.id]: ["o1"] },
 			lastChange: {
 				kind: "complete",
 				at: 42,
@@ -154,7 +171,7 @@ describe("self-contained single-revision playback frames", () => {
 						startedAt: 10,
 						completedAt: 42,
 						inputs: [{ arcId: inputArcId(route.id, 0), place: paid.id, tokens: ["o1"] }],
-						tests: [{ arcId: "read:route:0", kind: "read", place: "approved", tokens: ["o1"] }],
+						tests,
 						variant: "done",
 						value: null,
 						outputs: [
@@ -172,7 +189,8 @@ describe("self-contained single-revision playback frames", () => {
 		expect(frame.graphVersion).toBe("v1");
 		const [completed] = frame.completed ?? [];
 		expect(completed?.inputs).toStrictEqual([{ arcId: inputArcId(route.id, 0), place: paid.id, tokens: ["o1"] }]);
-		expect(completed?.tests).toHaveLength(1);
+		expect(frame.started).toBeUndefined();
+		expect(completed?.tests).toStrictEqual(tests);
 		expect(completed?.outputs).toHaveLength(2);
 
 		const rec = recordingFromSnapshots({
@@ -182,7 +200,142 @@ describe("self-contained single-revision playback frames", () => {
 			graphVersion: "v1",
 			snapshots: [{ snapshot, seq: 19 }],
 		});
+		expect(rec.arcs.filter((arc) => arc.kind !== undefined).map((arc) => arc.id)).toStrictEqual(
+			tests.map((arc) => arc.arcId),
+		);
 		expect(readRecording(rec)).toStrictEqual(rec);
+	});
+
+	test("refuses source tests and checks a reservation against the authored test arcs on export", () => {
+		const external: LastChange = {
+			kind: "external",
+			at: 5,
+			started: [pay.id],
+			completed: [{ ...pay, tests: [{ ...tests[0], arcId: "read:pay:0" }] }],
+		};
+		expect(() => frameFromSnapshot({ ...baseSnapshot, lastChange: external })).toThrow(/test evidence/i);
+		const active = {
+			id: "route/2",
+			transition: route.id,
+			binding: { o: "o1" },
+			startedAt: 10,
+			inputs: [{ arcId: inputArcId(route.id, 0), place: paid.id, tokens: ["o1"] }],
+			tests: [tests[0]],
+			coordinatorTaskId: 9,
+		};
+		const snapshot: NetInstanceSnapshot = {
+			...baseSnapshot,
+			activeFirings: { [active.id]: active },
+			lastChange: { kind: "reserve", at: 10, started: [active.id], completed: [] },
+		};
+		expect(() => recordingFromSnapshots({ net, title: "Orders", source: "test", snapshots: [{ snapshot }] })).toThrow(
+			/test evidence/i,
+		);
+	});
+
+	test("a graphless snapshot rejects outputs on an active firing's test arc", () => {
+		const active = {
+			id: "route/1",
+			transition: route.id,
+			binding: { o: "o1" },
+			startedAt: 4,
+			inputs: [{ arcId: inputArcId(route.id, 0), place: paid.id, tokens: ["o1"] }],
+			tests,
+			coordinatorTaskId: 7,
+		};
+		const source = { ...pay, id: "pay/2", outputs: [{ arcId: tests[0].arcId, place: approved.id, tokens: ["o1"] }] };
+		const snapshot: NetInstanceSnapshot = {
+			...baseSnapshot,
+			activeFirings: { [active.id]: active },
+			lastChange: { kind: "external", at: 5, started: [source.id], completed: [source] },
+		};
+		expect(() => frameFromSnapshot(snapshot)).toThrow(/test evidence/i);
+	});
+
+	test("a direct historical seek checks read tokens and consuming inputs against the pinned graph", () => {
+		const pinned = recordingFromSnapshots({
+			net,
+			title: "Orders",
+			graphVersion: "v1",
+			source: "test",
+			snapshots: [],
+		});
+		const firing = {
+			id: "route/2",
+			transition: route.id,
+			binding: { o: "o1" },
+			startedAt: 10,
+			completedAt: 42,
+			inputs: [{ arcId: inputArcId(route.id, 0), place: paid.id, tokens: ["o1"] }],
+			tests,
+			variant: "done",
+			value: null,
+			outputs: [{ arcId: outputArcId(route.id, "done", 0), place: audit.id, tokens: ["o1"] }],
+		};
+		const change: LastChange = { kind: "complete", at: 42, started: [], completed: [firing] };
+		const frame = frameFromSnapshot({ ...baseSnapshot, lastChange: change }, 37);
+		expect(readRecording({ ...pinned, frames: [frame] }).frames).toStrictEqual([frame]);
+		for (const corrupt of [
+			{ ...firing, tests: [{ ...tests[0], tokens: ["o1", "o2"] }, tests[1], tests[2]] },
+			{ ...firing, inputs: firing.outputs },
+		]) {
+			const snapshot = { ...baseSnapshot, lastChange: { ...change, completed: [corrupt] } };
+			const bad = frameFromSnapshot(snapshot, 37);
+			expect(() => readRecording({ ...pinned, frames: [bad] })).toThrow(TypeError);
+			expect(() =>
+				recordingFromSnapshots({ net, title: "Orders", source: "test", snapshots: [{ snapshot }] }),
+			).toThrow(/test evidence/i);
+		}
+	});
+
+	test("export checks each read variable against the binding in order, including repeated names", () => {
+		const checked: Net = {
+			places: net.places,
+			transitions: [
+				{
+					...route,
+					variables: { o: text, reviewer: text },
+					reads: [
+						{ place: approved, variables: ["o", "reviewer", "o"] },
+						{ place: approved, expression: forbidden },
+					],
+				},
+			],
+		};
+		function exportCompletion(tokens: readonly string[], binding: Readonly<Record<string, string>>): Recording {
+			const firing = {
+				id: "route/2",
+				transition: route.id,
+				binding,
+				startedAt: 10,
+				completedAt: 42,
+				inputs: [{ arcId: inputArcId(route.id, 0), place: paid.id, tokens: ["o1"] }],
+				tests: [{ ...tests[0], tokens }, tests[1], tests[2]],
+				variant: "done",
+				value: null,
+				outputs: [],
+			};
+			const lastChange: LastChange = { kind: "complete", at: 42, started: [], completed: [firing] };
+			return recordingFromSnapshots({
+				net: checked,
+				title: "Review",
+				source: "test",
+				snapshots: [{ snapshot: { ...baseSnapshot, lastChange } }],
+			});
+		}
+		const binding = { o: "o1", reviewer: "Lee" };
+		const correct = ["o1", "Lee", "o1"];
+		expect(exportCompletion(correct, binding).frames[0]?.completed).toMatchObject([
+			{ tests: [{ ...tests[0], tokens: correct }, tests[1], tests[2]] },
+		]);
+		for (const wrong of [
+			["Lee", "o1", "o1"],
+			["o1", "Lee"],
+			["o1", "Lee", "o2"],
+		]) {
+			expect(() => exportCompletion(wrong, binding)).toThrow(/test evidence/i);
+		}
+		expect(() => exportCompletion(correct, { o: "o1" })).toThrow(/test evidence/i);
 	});
 
 	test("preserves enabled inspection errors, external batches, reserve, and budget pause frames", () => {
@@ -199,7 +352,7 @@ describe("self-contained single-revision playback frames", () => {
 					binding: { o: "o1" },
 					startedAt: 5,
 					inputs: [{ arcId: inputArcId(route.id, 0), place: paid.id, tokens: ["o1"] }],
-					tests: [],
+					tests,
 					coordinatorTaskId: 9,
 				},
 			},
@@ -212,6 +365,8 @@ describe("self-contained single-revision playback frames", () => {
 		expect(reserve.enabledError).toBe("guard exploded");
 		expect(reserve.started).toStrictEqual(["route/1"]);
 		expect(reserve.inFlight[0]?.inputs).toHaveLength(1);
+		expect(reserve.inFlight[0]?.tests).toStrictEqual(tests);
+		expect(reserve.completed).toBeUndefined();
 		expect(() =>
 			frameFromSnapshot({
 				...base,

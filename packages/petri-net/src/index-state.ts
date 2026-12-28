@@ -10,7 +10,7 @@ export type IndexState = {
 	readonly places: Map<PlaceId, PlaceIndex>;
 	readonly placeOrder: Set<PlaceId>;
 	readonly transitions: readonly TransitionIndex[];
-	readonly readers: Map<PlaceId, { readonly owner: TransitionIndex; readonly domain: Domain }[]>;
+	readonly domainsByPlace: Map<PlaceId, { readonly owner: TransitionIndex; readonly domain: Domain }[]>;
 	readonly watchers: Map<PlaceId, Map<string, Set<Candidate>>>;
 	readonly bindings: WeakMap<Binding, Candidate>;
 	journal: MarkingJournalOp[];
@@ -18,21 +18,21 @@ export type IndexState = {
 };
 
 export function indexState(net: Net): IndexState {
-	const transitions = net.transitions.map(transitionIndex);
+	const transitions = Array.from(net.transitions.values(), transitionIndex);
 	const state: IndexState = {
 		places: new Map(),
 		placeOrder: new Set(),
 		transitions,
-		readers: new Map(),
+		domainsByPlace: new Map(),
 		watchers: new Map(),
 		bindings: new WeakMap(),
 		journal: [],
 	};
 	for (const owner of transitions) {
 		for (const domain of owner.domains) {
-			const readers = state.readers.get(domain.place) ?? [];
-			readers.push({ owner, domain });
-			state.readers.set(domain.place, readers);
+			const domains = state.domainsByPlace.get(domain.place) ?? [];
+			domains.push({ owner, domain });
+			state.domainsByPlace.set(domain.place, domains);
 		}
 	}
 	return state;

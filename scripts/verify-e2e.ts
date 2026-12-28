@@ -7,11 +7,12 @@
  *        (agentapi dispatch boundary is simulated with a temp executable shim via ANTIGRAVITY_AGENTAPI_EXE)
  *   EP4: real stdio JSON-RPC 2.0 `petrus-mcp.ts` (full initialize + notifications/initialized + all 6 tools + error path)
  *   EP5: real `petrus-stop-hook.ts` binary (continue, 2nd-stop alert monotonicity, stale socket + missing socket fail-open)
- *   EP6: real headless Chromium driving the live Control Panel UI (live SSE push, Live Canvas, Publish report + exact op marker)
- *        + real `petrus-antigravity` install & doctor
+ *   EP6: real headless Chromium driving the live Control Panel UI (inbox update without manual reload, Live Canvas, Publish report + exact op marker)
+ *        + single-frame SQLite playback in Chromium and real `petrus-antigravity` install & doctor
  *
  * Usage:
  *   pnpm verify:e2e [--screenshots <dir>] [--keep-temp]
+ *   pnpm verify:e2e --cold-frame [--screenshots <dir>] [--keep-temp]  # formal CLI and cold playback only
  */
 import assert from "node:assert/strict";
 import {
@@ -32,6 +33,8 @@ import type { Static } from "@earendil-works/pi-schema";
 import { arr, bool, compile, int, lit, map, obj, opt, str, unknown } from "@earendil-works/pi-schema";
 import { gitCursorKey, scopedCursorKey, sensorIntegrationScope } from "../packages/host/src/index.ts";
 import { readCommitShaFromSqlite, readSqliteConversationDocs } from "../examples/pr-readiness/src/commit-lookup.ts";
+import { coldRecording } from "./e2e-cold-frame.ts";
+import { verifyColdViewer } from "./e2e-cold-viewer.ts";
 import type { BrowserSession, ManagedProcess, McpSpawnTarget, McpStdioClient } from "./e2e-helpers.ts";
 import {
 	buildSanitizedBrowserEnv,
@@ -59,6 +62,7 @@ const CLOSED_NETS: readonly string[] = [
 	"examples/classics/nets/mutual-exclusion.pnet",
 	"examples/classics/nets/order.pnet",
 	"examples/classics/nets/order-handlers.pnet",
+	"examples/classics/nets/watchdog.pnet",
 	"examples/pr-readiness/nets/review.pnet",
 	"examples/pr-readiness/nets/ci-fix.pnet",
 	"examples/pr-readiness/nets/human-gate.pnet",
@@ -69,6 +73,7 @@ const PLAY_FILES: readonly string[] = [
 	"examples/classics/nets/mutual-exclusion.play",
 	"examples/classics/nets/order.play",
 	"examples/classics/nets/order-handlers.play",
+	"examples/classics/nets/watchdog.play",
 	"examples/pr-readiness/plays/review.play",
 	"examples/pr-readiness/plays/review-selection-first.play",
 	"examples/pr-readiness/plays/ci-fix.play",
@@ -236,7 +241,11 @@ const shellArtifactValidator = compile(
 	),
 );
 
-type CliOptions = { readonly screenshotDir: string | undefined; readonly keepTemp: boolean };
+type CliOptions = {
+	readonly screenshotDir: string | undefined;
+	readonly keepTemp: boolean;
+	readonly coldFrameOnly: boolean;
+};
 
 type SidecarRuntime = {
 	readonly fakeHome: string;
@@ -277,7 +286,11 @@ function parseScreenshotFlag(argv: readonly string[]): string | undefined {
 }
 
 function parseOptions(argv: readonly string[]): CliOptions {
-	return { screenshotDir: parseScreenshotFlag(argv), keepTemp: argv.includes("--keep-temp") };
+	return {
+		screenshotDir: parseScreenshotFlag(argv),
+		keepTemp: argv.includes("--keep-temp"),
+		coldFrameOnly: argv.includes("--cold-frame"),
+	};
 }
 
 function logStep(tag: string, message: string): void {
@@ -717,7 +730,7 @@ async function verifyMcpDeliverAndErrorPath(rt: SidecarRuntime, mcp: McpStdioCli
 	assert.equal(archiveRes.status, 200, "failed to archive helper deliver probe instance");
 }
 
-/** Commit 1 failing CI -> SIGKILL recovery -> Commit 2 green CI -> settle fix & review#1 -> return review#2 for live SSE EP6. */
+/** Commit 1 failing CI -> SIGKILL recovery -> Commit 2 green CI -> settle fix & review#1 -> return review#2 for the control panel. */
 async function runGitCiCrashRecoveryToReview2(
 	rt: SidecarRuntime,
 	instanceId: number,
@@ -864,8 +877,8 @@ function assertCleanBrowser(browser: BrowserSession): void {
 	assert.equal(consoleErrors.length, 0, `browser console errors: ${JSON.stringify(consoleErrors)}`);
 }
 
-/** EP6a: Drive real Chromium, prove live SSE push when MCP settles review#2, capture 3 screenshots, verify exact publish op+marker. */
-async function verifyEp6ChromiumUiAndLiveSse(
+/** EP6a: Drive real Chromium, observe the inbox update when MCP settles review#2, capture 3 screenshots, verify exact publish op+marker. */
+async function verifyEp6ChromiumUi(
 	rt: SidecarRuntime,
 	instanceId: number,
 	sha2: string,
@@ -879,7 +892,7 @@ async function verifyEp6ChromiumUiAndLiveSse(
 	const decisionNote = "Approved in Chromium E2E after CI green on commit 2";
 	const browser = createBrowserSession(`petrus-e2e-${String(process.pid)}`, buildSanitizedBrowserEnv());
 	try {
-		// Open Control Panel BEFORE settling review#2 so gate.approve_action arrives LIVE via SSE with zero reload!
+		// Open the control panel before settling the second review.
 		browser.run("open", rt.panelUrl);
 		browser.run("set", "viewport", "1280", "800");
 		browser.run("set", "media", "light");
@@ -896,13 +909,13 @@ async function verifyEp6ChromiumUiAndLiveSse(
 			assert.equal(rev2Settled.accepted, true);
 			logStep(
 				"EP4",
-				`MCP petrus_settle review#2 PASS (-> ${rev2Settled.status}); observing live SSE push in Chromium`,
+				`MCP petrus_settle review#2 PASS (-> ${rev2Settled.status}); waiting for the inbox to update in Chromium`,
 			);
 		} finally {
 			await closeMcpStrict(mcp);
 		}
 
-		// No reload: gate.approve_action MUST arrive over live SSE!
+		// The panel polls for changes. Wait for the approval without manually reloading the page.
 		browser.run("wait", "--text", "gate.approve_action");
 		browser.run("screenshot", s1);
 
@@ -919,7 +932,7 @@ async function verifyEp6ChromiumUiAndLiveSse(
 		assertCleanBrowser(browser);
 		logStep(
 			"EP6",
-			`Chromium UI + live SSE PASS (0 console/page errors, canvas=${String(canvasStats.nodes)} nodes/${String(canvasStats.edges)} edges/${String(canvasStats.badges)} badge, publishOp=${publishOpId})`,
+			`Chromium UI + inbox update without manual reload PASS (0 console/page errors, canvas=${String(canvasStats.nodes)} nodes/${String(canvasStats.edges)} edges/${String(canvasStats.badges)} badge, publishOp=${publishOpId})`,
 		);
 		return [s1, s2, s3];
 	} finally {
@@ -1300,8 +1313,24 @@ function exportScreenshotsIfRequested(captured: readonly string[], destDir: stri
 	}
 }
 
-async function runAllEntryPoints(tmpRoot: string, opts: CliOptions, rt: SidecarRuntime): Promise<void> {
-	verifyEp1FormalCli(rt.baseEnv);
+async function verifyColdPlayback(tmpRoot: string, opts: CliOptions, baseEnv: NodeJS.ProcessEnv): Promise<void> {
+	const recording = await coldRecording(tmpRoot, baseEnv);
+	const dir = opts.screenshotDir ?? join(tmpRoot, "screenshots");
+	mkdirSync(dir, { recursive: true });
+	const browser = createBrowserSession(`petrus-cold-${String(process.pid)}`, buildSanitizedBrowserEnv());
+	try {
+		await verifyColdViewer(browser, tmpRoot, recording, join(dir, "04-cold-dispatch.png"));
+		assertCleanBrowser(browser);
+		logStep(
+			"Cold frame",
+			"Chromium PASS: 2 inputs, 2 historical tests, 3 outputs; detected hidden or clipped text, hidden path or dot and overlapping audit routes",
+		);
+	} finally {
+		browser.close();
+	}
+}
+
+async function runServiceEntryPoints(tmpRoot: string, opts: CliOptions, rt: SidecarRuntime): Promise<void> {
 	await verifyEp2PetrusCliDaemon(tmpRoot, rt.baseEnv);
 
 	assertOkExec("EP3 build:ui", "pnpm", ["--filter", "@petrus/antigravity", "build:ui"], rt.baseEnv);
@@ -1315,7 +1344,7 @@ async function runAllEntryPoints(tmpRoot: string, opts: CliOptions, rt: SidecarR
 	const instanceId = await verifyMcpAllToolsAndDeploy(rt);
 	const { sha2, review2OpId } = await runGitCiCrashRecoveryToReview2(rt, instanceId);
 	const shotDir = opts.screenshotDir ?? join(tmpRoot, "screenshots");
-	const shots = await verifyEp6ChromiumUiAndLiveSse(rt, instanceId, sha2, review2OpId, shotDir);
+	const shots = await verifyEp6ChromiumUi(rt, instanceId, sha2, review2OpId, shotDir);
 	exportScreenshotsIfRequested(shots, opts.screenshotDir);
 	await verifyEp5StopHook(rt);
 	const { pluginDir, configPath } = verifyEp6PluginInstallAndDoctor(tmpRoot, rt);
@@ -1331,25 +1360,40 @@ async function stopSidecarStrict(rt: SidecarRuntime | undefined): Promise<void> 
 	assert.equal(stopped.exitCode, 0, `sidecar exited non-zero: ${String(stopped.exitCode)}`);
 }
 
+async function verifyServices(
+	tmpRoot: string,
+	opts: CliOptions,
+	fakeHome: string,
+	baseEnv: NodeJS.ProcessEnv,
+): Promise<void> {
+	const rt = prepareSidecarRuntime(tmpRoot, fakeHome, baseEnv);
+	try {
+		await runServiceEntryPoints(tmpRoot, opts, rt);
+		await stopSidecarStrict(rt);
+		rt.process = undefined;
+	} finally {
+		await rt.process?.stopGraceful().catch(() => undefined);
+	}
+}
+
 async function main(): Promise<void> {
 	const opts = parseOptions(process.argv.slice(2));
 	const tmpRoot = mkdtempSync(join(tmpdir(), "petrus-e2e-"));
-	let rt: SidecarRuntime | undefined;
+	if (opts.keepTemp) logStep("E2E", `Keeping temporary directory: ${tmpRoot}`);
 	try {
 		const fakeHome = join(tmpRoot, "home");
 		mkdirSync(fakeHome, { recursive: true });
 		const baseEnv = buildSanitizedEnv(fakeHome);
-		rt = prepareSidecarRuntime(tmpRoot, fakeHome, baseEnv);
-		await runAllEntryPoints(tmpRoot, opts, rt);
-		await stopSidecarStrict(rt);
-		rt.process = undefined;
+		verifyEp1FormalCli(baseEnv);
+		await verifyColdPlayback(tmpRoot, opts, baseEnv);
+		if (!opts.coldFrameOnly) await verifyServices(tmpRoot, opts, fakeHome, baseEnv);
 	} finally {
-		await rt?.process?.stopGraceful().catch(() => undefined);
-		if (!opts.keepTemp) {
-			rmSync(tmpRoot, { recursive: true, force: true });
-		}
+		if (!opts.keepTemp) rmSync(tmpRoot, { recursive: true, force: true });
 	}
-	logStep("E2E", "ALL 6 ENTRY POINTS VERIFIED CLEANLY");
+	logStep(
+		"E2E",
+		opts.coldFrameOnly ? "PASS: formal CLI and cold playback only" : "ALL 6 ENTRY POINTS VERIFIED CLEANLY",
+	);
 }
 
 await main();

@@ -2,7 +2,7 @@
 
 Delivery, reservation and completion commit separately. Batch events to prevent selection between them.
 
-One payment starts a route that produces a shipping token and two identical audit tokens. A sink consumes the shipping token.
+One payment produces a shipping token and two audit tokens. A sink takes the shipping token.
 
 | Commit | Event | Marking after commit | Active firings | Starts used |
 | --- | --- | --- | --- | --- |
@@ -19,7 +19,7 @@ Test: `test/scheduling.test.ts`
 
 `createRuntime` validates the net and requires a nonnegative safe integer `startLimit`.
 `runtime.instance(host, conversationId)` opens a handle, not a new marking. One conversation holds one instance.
-The net name, graph version and execution model must match. Change `graphVersion` (default: `name`) when the graph changes. There is no migration.
+Match the net name, graph version and execution model. Change `graphVersion` (default: `name`) with the graph.
 
 Tests: `test/runtime.test.ts` "validates startLimit ceiling and netProblems at runtime creation".
 `test/net-instance-commit.test.ts` "rejects mismatched net name, graphVersion, and execution model".
@@ -43,9 +43,9 @@ Tests: `test/runtime.test.ts` "initialize sets initial marking once, is idempote
 ## Admission and redelivery
 
 `deliver(events, context)` returns `{ at, firings }`. An empty list does nothing. Each `SourceEvent` names a
-transition with no consuming inputs. The defaults are `binding: {}` and `result: { variant: "done", value: null }`.
-After checking envelopes, the runtime fires each source against the preceding marking in order. Sources need
-no worker or start credit. The first firing error rejects the batch.
+transition with no incoming arcs. The defaults are `binding: {}` and `result: { variant: "done", value: null }`.
+Validate the batch and evaluate outputs in order before opening the draft. The first failure rejects the batch.
+Sources use no worker or credit.
 
 `deliverInTx(tx, events, at?)` joins a host transaction. Call it before other table writes.
 Await each call before the next for the same instance.
@@ -57,10 +57,9 @@ Tests: `test/runtime.test.ts` "empty delivery returns cleanly and non-source tra
 "rolls back an entire atomic source batch and host cursor when a later event fails",
 "detaches object tokens from Durable draft proxies across warm-cache route to sink and combines multi-deliverInTx calls".
 
-The runtime does not deduplicate deliveries. For retries after a lost acknowledgment, the host checks a receipt
-by instance, integration and delivery key **before** calling `deliverInTx`. Identical ordered content returns
-the original acceptance. Different content or order under that key is an error. Commit a new receipt and any
-cursor change with the delivery and its selection request.
+The host checks receipts by instance, integration and delivery key **before** `deliverInTx`.
+Return the original acceptance for identical ordered content. Reject other uses of that key.
+Commit new receipts, cursor changes, delivery and selection requests together.
 
 Tests: `packages/host/test/delivery-and-revisions.test.ts`
 "deduplicates by (integration, deliveryKey) before enablement, rejects payload/order conflicts, and rolls back failed batches atomically".
@@ -109,7 +108,7 @@ Tests: `test/scheduling.test.ts`
 `budget(context)` returns `{ ceiling, used, paused }`. The stored ceiling and cumulative usage survive reopen.
 Completion never refunds credit. A pause does not stop [active firings](handlers.md) from settling.
 A new arrival or completion can change which step fits. `raiseStartLimit(ceiling, context)` sets an absolute ceiling.
-A decrease fails. An equal value grants no credit. An increase clears the pause and can restart selection without a live worker.
+A decrease fails. The same ceiling adds nothing. An increase clears the pause and can restart selection.
 
 Tests: `test/scheduling.test.ts`
 "pauses on over-budget whole step and resumes when raiseStartLimit grants credit with no live workers",
@@ -134,11 +133,13 @@ New IDs use consecutive numbers ending at this counter.
 
 - `init` sets the initial marking. `budget` leaves the marking unchanged. Neither starts nor completes a firing.
 - `external` lists ordered IDs in `started` and the same firings in `completed`.
-- `reserve` lists ordered IDs in `started`. Look up their input movements in that revision's `activeFirings`.
+- `reserve` lists ordered IDs in `started`. Read inputs and tested tokens from `activeFirings`. Tests never consume tokens.
 - `complete` copies one firing's start evidence into `completed` and adds its completion time, result and actual
   outputs. Preserve arc IDs, token order, duplicates and empty outputs. Do not animate those inputs a second time.
 
-`parseNetInstanceRecord` needs neither net code nor earlier revisions.
+`parseNetInstanceRecord` checks [test IDs and order](handlers.md) without net code or earlier revisions.
+Tests: `test/net-instance-record.test.ts` "live and historical revisions reject test evidence on a source completion"
+and "live state checks %s test evidence against the net without repeating expressions".
 Tests: `test/net-instance-record.test.ts` "configures rewindable history with periodic checkpoints",
 "no firings precede initialization", "counts visible firings against the correct totals",
 "requires lastChange on initialized stored revisions even after a sink empties the marking",

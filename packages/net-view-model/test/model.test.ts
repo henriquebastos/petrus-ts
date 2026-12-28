@@ -123,3 +123,85 @@ test("projects sources, outputless variants, grouped multi-variant edges, and di
 		},
 	]);
 });
+
+test("copies read variables by index rather than using their iterator or parsing the label", () => {
+	const place = { id: placeId("permit"), colourSet: { name: "JSON", contains: () => true } };
+	class Names<T> extends Array<T> {
+		override [Symbol.iterator](): ArrayIterator<T> {
+			return [].values();
+		}
+	}
+	const variables = ["status, code"];
+	Object.defineProperty(variables, Symbol.iterator, { value: () => ["status", "code"].values() });
+	Object.defineProperty(variables, "slice", { value: () => ["different"] });
+	const graph = projectNet({
+		places: [place],
+		transitions: [
+			{
+				id: transitionId("dispatch"),
+				guard: () => true,
+				variables: { "status, code": place.colourSet },
+				inputs: [{ place, expression: () => [1] }],
+				reads: new Names({ place, variables }),
+				outputs: [],
+			},
+		],
+	});
+	variables[0] = "changed";
+	expect(graph.arcs[1]).toMatchObject({ label: "status, code", readVariables: ["status, code"] });
+});
+
+test("projects and reads parallel arcs with and without a kind", () => {
+	const place = { id: placeId("p"), colourSet: { name: "JSON", contains: () => true } };
+	const incoming = {
+		variables: { x: place.colourSet, y: place.colourSet },
+		guard: () => true,
+		inputs: [{ place, variables: ["x"] }],
+		reads: [
+			{ place, variables: ["y", "y"] },
+			{ place, expression: () => [1] },
+		],
+		inhibitors: [{ place, expression: () => [0] }],
+	};
+	const net: Net = {
+		places: [place],
+		transitions: [
+			{ ...incoming, id: transitionId("t:%"), outputs: [] },
+			{ ...incoming, id: transitionId("t%3A%"), variants: { done: { value: place.colourSet, outputs: [] } } },
+		],
+	};
+	const graph = projectNet(net);
+	const ends = { source: "place:p", target: "transition:t:%" };
+	expect(graph.arcs.slice(0, 4)).toStrictEqual([
+		{ ...ends, id: "input:t%3A%25:0", arcIds: ["input:t%3A%25:0"], label: "x" },
+		{
+			...ends,
+			id: "read:t%3A%25:0",
+			arcIds: ["read:t%3A%25:0"],
+			kind: "read",
+			label: "y, y",
+			readVariables: ["y", "y"],
+		},
+		{ ...ends, id: "read:t%3A%25:1", arcIds: ["read:t%3A%25:1"], kind: "read", label: "expression" },
+		{ ...ends, id: "inhibitor:t%3A%25:0", arcIds: ["inhibitor:t%3A%25:0"], kind: "inhibitor", label: "expression" },
+	]);
+	expect(graph.arcs.slice(4)).toMatchObject([
+		{ target: "handler:t%3A%", id: "input:t%253A%25:0" },
+		{ target: "handler:t%3A%", id: "read:t%253A%25:0", kind: "read" },
+		{ target: "handler:t%3A%", id: "read:t%253A%25:1", kind: "read" },
+		{ target: "handler:t%3A%", id: "inhibitor:t%253A%25:0", kind: "inhibitor" },
+	]);
+	const recording = {
+		format: "petrus-recording-2",
+		title: "Tests",
+		source: "test",
+		...graph,
+		frames: [initialFrame(net, {})],
+		committedMarking: {},
+		committedInFlight: [],
+	};
+	expect(readRecording(recording)).toStrictEqual(recording);
+	expect(() => readRecording({ ...recording, arcs: [{ ...ends, id: "a", kind: "reset", label: "" }] })).toThrow(
+		"invalid format",
+	);
+});

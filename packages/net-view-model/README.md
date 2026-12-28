@@ -10,8 +10,14 @@ None of these types requires React or stores executable expressions.
 Node IDs start with `place:`, `transition:`, or `handler:`. A place and a transition can share a name.
 Use IDs to select nodes. Use names to look up markings and bindings.
 
-A transition without consuming inputs has `source: true`. The host fires sources, not the scheduler.
+A transition without incoming arcs has `source: true`. The host fires sources, not the scheduler.
 A handler node lists all its declared `variants`, even those without outputs.
+
+`ViewArc.kind` is `read` or `inhibitor` for each arc that tests tokens. Consuming inputs and outputs omit `kind`.
+Each test has its own edge. Its label lists the variables or says `expression`.
+Variable reads also carry `readVariables` in declaration order, including repeated names. Never split the label to recover them.
+Tests: `test/model.test.ts` "projects and reads parallel arcs with and without a kind" and
+"copies read variables by index rather than using their iterator or parsing the label".
 
 Each input arc and each plain output arc has its own edge. For handler outputs, the first arc to a place in
 each variant shares one edge. The second arcs to that place share a second edge, and so on.
@@ -50,6 +56,11 @@ A frame contains `marking`, `enabled`, and `inFlight`. The optional `seq` identi
 `started` lists firing IDs in order. Match them to `inFlight` by `opId` or to `completed` by `id` in that same frame.
 A completed firing includes the original binding and inputs, both timestamps, the result variant and value,
 and actual outputs. Each movement records the arc ID, place, and ordered tokens.
+
+Both active and completed firings keep the `tests` from reservation. Each test records its kind, arc ID, place and ordered tokens.
+Read tests come first, then inhibitors, in declaration order within each kind. Keep tests with empty token lists.
+A test never moves a token. A firing with tests must consume at least one token on an input arc.
+Source completions have empty `inputs` and `tests` lists.
 See [runtime-replay](../runtime-replay/README.md) for conversion from runtime snapshots.
 
 `readRecording` and `readLiveMessage` validate parsed JSON with pi-schema and throw `TypeError` for invalid shapes.
@@ -59,8 +70,26 @@ Both check the same frame kinds:
 - `initial` and `budget` require an empty binding. `external`, `reserve`, and `complete` allow any binding.
 - `reserve` and `complete` require `opId`. A `complete` frame also requires `variant` and `value`.
 
-The readers do not verify execution history or check token colour sets. The host must supply a valid graph
-and JSON-compatible values.
+`hasValidTestEvidence(frames, graph?, committedInFlight?)` checks test IDs and order without running the net.
+Without a graph, it collects test IDs from all supplied frames and committed firings. No movement can use those IDs.
+With a graph, it also checks the number, kind and place of every test, including those in `committedInFlight`.
+For each tested firing, input movements must match its consuming arcs in order. Empty expressions can leave gaps.
+When `readVariables` is present, the tested tokens must match the original binding in that order.
+A tested completion's `opId` and displayed binding must match the completed firing.
+For a reservation with tests, they identify the first start, not the first entry in `inFlight`.
+The readers reject invalid evidence. They do not verify execution history or check token colour sets.
+The host must supply a valid graph and JSON-compatible values.
+
+Tests: `test/test-evidence.test.ts`
+"a projected graph accepts the reservation tests exactly once each, even for an empty token list",
+"a tested firing must consume a token even when the test checks an empty token list",
+"tested firings can skip an empty input expression but cannot invent, repeat or reorder movements",
+"a variable read checks the original binding, not a label or the current marking",
+"a live update shares test IDs across its frames and committed firings",
+"a cold completion must display the tested firing's own binding and operation ID",
+"a tested reservation displays the first start's binding even when another firing comes first in flight",
+"rejects evidence as movement and tests on source completions" and
+"a source completion has neither input movements nor tests".
 
 Tests: `test/recording.test.ts`
 "a frame whose time and binding are those of its kind is read, in a recording and in a live message" and
@@ -75,6 +104,8 @@ Keep the returned `LiveView`. If the result is `"resync"`, reopen the feed and a
   The host supplies an `instance` name that stays the same across restarts of that instance.
 - `frames` appends frames and replaces both committed fields. `from` must equal the number of frames held,
   not a revision sequence. A mismatch or an update before a recording returns `"resync"`.
+  A `frames` message has no graph. `applyLive` checks its evidence against the held graph and returns `"resync"` on a mismatch.
+  Test: `test/test-evidence.test.ts` "checks IDs before a live update and checks the held graph before appending".
 - `starting` and `failed` keep the recording and notes but change the status. A failure includes a message.
   The view cannot accept more `frames` until it receives a `recording`.
 - `note` adds a host log line. `ViewNote.position` counts frames in a window. When supplied, `revisionSeq` identifies the exact revision even after the window slides. The message's `seq` counts notes from zero

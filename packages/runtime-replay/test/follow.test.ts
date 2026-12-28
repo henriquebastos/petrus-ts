@@ -57,9 +57,30 @@ describe("followInstance", () => {
 			...makeSnapshot(17, "third"),
 			lastChange: { kind: "complete", at: 170, started: [], completed: [] },
 		}));
+	const tested: NetInstanceSnapshot = {
+		...makeSnapshot(17, "third"),
+		activeFirings: {
+			"work/17": {
+				id: "work/17",
+				transition: work.id,
+				binding: { i: "third" },
+				startedAt: 170,
+				inputs: [{ arcId: "input:work:0", place: todo.id, tokens: ["third"] }],
+				tests: [{ arcId: "read:work:0", kind: "read", place: done.id, tokens: [] }],
+				coordinatorTaskId: 1,
+			},
+		},
+		lastChange: { kind: "reserve", at: 170, started: ["work/17"], completed: [] },
+	};
+	test("a reservation with an extra test arc does not advance the page", () => checkPageRetry(tested));
+	test("a reservation missing a bound read token does not advance the page", () =>
+		checkPageRetry(tested, {
+			...net,
+			transitions: [{ ...work, reads: [{ place: done, variables: ["i"] }] }],
+		}));
 	test("a frame that cannot be cloned for a subscriber does not advance the page", () =>
 		checkPageRetry({ ...makeSnapshot(17, "third"), marking: { [done.id]: [new Proxy({ order: "third" }, {})] } }));
-	async function checkPageRetry(bad: NetInstanceSnapshot): Promise<void> {
+	async function checkPageRetry(bad: NetInstanceSnapshot, authored: Net = net): Promise<void> {
 		const cursors: (number | undefined)[] = [];
 		const first = { seq: 4, snapshot: makeSnapshot(4, "first") };
 		const second = { seq: 9, snapshot: makeSnapshot(9, "second") };
@@ -67,7 +88,7 @@ describe("followInstance", () => {
 		let latest = bad;
 		const emitted: LiveMessage[] = [];
 		const follower = followInstance({
-			net,
+			net: authored,
 			instance: "orders",
 			title: "Orders",
 			source: "test",

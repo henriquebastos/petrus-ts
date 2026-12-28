@@ -17,6 +17,8 @@ export type Expression = { readonly source: string; readonly span: Span };
  */
 export type Term = {
 	readonly count: number;
+	/** An explicit count, including `1 *`, which an inhibitor term must not have. */
+	readonly countSpan?: Span;
 	readonly value:
 		| { readonly kind: "variable"; readonly name: string }
 		| { readonly kind: "token"; readonly token: Token }
@@ -27,8 +29,12 @@ export type Term = {
 /** A place `(name)` or a transition `[name]` in a chain of arcs. */
 export type ChainNode = { readonly kind: "place" | "transition"; readonly name: Name };
 
-/** An arc of a chain, from one node to the next. An empty inscription, `->`, carries one `()`. */
-export type ChainArc = { readonly inscription: readonly Term[]; readonly span: Span };
+/** An arc of a chain. An empty inscription denotes one `()` in every mode. */
+export type ChainArc = {
+	readonly mode: "ordinary" | "read" | "inhibit";
+	readonly inscription: readonly Term[];
+	readonly span: Span;
+};
 
 /** A place `(p)` or handler `[h]` and a weight in a sum: `2 (p)`, `[work]`, or `- (p)` for weight -1. */
 export type WeightedTerm = { readonly kind: "place" | "handler"; readonly weight: number; readonly name: Name };

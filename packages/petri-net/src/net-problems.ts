@@ -1,3 +1,4 @@
+import { bindingArcs } from "./binding.ts";
 import { isSourceTransition } from "./fire.ts";
 import type { Marking } from "./marking.ts";
 import type { ColourSet, HandlerTransition, Net, Place, Transition } from "./net.ts";
@@ -5,19 +6,20 @@ import { tokenKey } from "./token.ts";
 
 /**
  * Lists what makes a net unusable: an id used twice, an arc to a place that is not in the net, a transition with
- * neither consuming inputs nor outputs, a variable that is not declared or is on no variable input arc, a variable
+ * neither consuming inputs nor outputs, tests without a consuming input, a variable that is not declared or is on no variable input or read arc, a variable
  * whose colour set is not the colour set of a place it takes from, or a variant domain entry outside its colour set.
  * An empty list means the net is well formed. A runtime refuses a net with problems.
  */
 export function netProblems(net: Net): readonly string[] {
+	const transitions = [...net.transitions.values()];
 	return [
 		...duplicateIds(net.places.map((place) => place.id)),
-		...duplicateIds(net.transitions.map((transition) => transition.id)),
-		...net.transitions.flatMap((transition) => arcProblems(net, transition)),
-		...net.transitions.flatMap(isolationProblems),
-		...net.transitions.flatMap(variantProblems),
-		...net.transitions.flatMap(variableProblems),
-		...net.transitions.flatMap(joinKeyProblems),
+		...duplicateIds(transitions.map((transition) => transition.id)),
+		...transitions.flatMap((transition) => arcProblems(net, transition)),
+		...transitions.flatMap(isolationProblems),
+		...transitions.flatMap(variantProblems),
+		...transitions.flatMap(variableProblems),
+		...transitions.flatMap(joinKeyProblems),
 	];
 }
 
@@ -61,16 +63,18 @@ function outputArcsOf(transition: Transition): readonly { readonly place: Place 
 }
 
 function arcProblems(net: Net, transition: Transition): readonly string[] {
-	return [...transition.inputs, ...outputArcsOf(transition)]
+	return [bindingArcs(transition), outputArcsOf(transition), transition.inhibitors ?? []]
+		.flat()
 		.filter((arc) => !net.places.includes(arc.place))
 		.map((arc) => `${transition.id}: place ${arc.place.id} is not in the net`);
 }
 
 function isolationProblems(transition: Transition): readonly string[] {
-	if (isSourceTransition(transition) && outputArcsOf(transition).length === 0) {
+	if (transition.inputs.length > 0) return [];
+	if (outputArcsOf(transition).length === 0) {
 		return [`${transition.id}: transition has neither consuming inputs nor outputs`];
 	}
-	return [];
+	return isSourceTransition(transition) ? [] : [transition.id + ": read and inhibitor arcs require a consuming input"];
 }
 
 function variantProblems(transition: Transition): readonly string[] {
@@ -100,14 +104,18 @@ type VariableUse = { readonly place: Place; readonly variable: string; readonly 
 
 function variableProblems(transition: Transition): readonly string[] {
 	const declared = new Map(Object.entries(transition.variables));
-	const uses = transition.inputs.flatMap((arc) =>
+	const uses = bindingArcs(transition).flatMap((arc) =>
 		arc.variables !== undefined
-			? arc.variables.map((variable) => ({ place: arc.place, variable, colourSet: declared.get(variable) }))
+			? Array.from(arc.variables.values(), (variable) => ({
+					place: arc.place,
+					variable,
+					colourSet: declared.get(variable),
+				}))
 			: [],
 	);
 	const unused = [...declared.keys()]
 		.filter((variable) => !uses.some((use) => use.variable === variable))
-		.map((variable) => `${transition.id}: variable ${variable} is on no variable input arc`);
+		.map((variable) => `${transition.id}: variable ${variable} is on no variable input or read arc`);
 	return [...unused, ...uses.flatMap((use) => useProblems(transition, use))];
 }
 

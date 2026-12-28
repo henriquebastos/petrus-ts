@@ -177,7 +177,7 @@ const slotColour: ColourSet = {
 
 /**
  * Compiles every consuming transition (both ordinary routes/sinks and explicit variant transitions) into a private
- * slot place, a reservation transition, and completion transitions. Excludes source transitions (no consuming inputs)
+ * slot place, a reservation transition, and completion transitions. Excludes source transitions (no incoming arcs)
  * from automatic state-space exploration and internal quiescence checks.
  */
 export function compileBoundary(net: Net): CompiledBoundary {

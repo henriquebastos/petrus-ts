@@ -1,5 +1,16 @@
 import fc from "fast-check";
-import type { Binding, Marking, PlaceId, PlainTransition, Token, Transition } from "../src/index.ts";
+import type {
+	Binding,
+	BindingElement,
+	InputArc,
+	Marking,
+	Net,
+	PlaceId,
+	PlainTransition,
+	SelectionPolicy,
+	Token,
+	Transition,
+} from "../src/index.ts";
 import type { fire } from "../src/index.ts";
 import type { Choice } from "./arbitraries.ts";
 import {
@@ -8,7 +19,7 @@ import {
 	chooseBinding,
 	markingArbitrary,
 	places,
-	transitionArbitrary,
+	ordinaryTransition,
 } from "./arbitraries.ts";
 
 /** Any function with the shape of `fire`. Gate fixtures pass broken versions here. */
@@ -29,14 +40,14 @@ function count(tokens: readonly Token[], token: Token): number {
 }
 
 /** The tokens each input place must give, in arc order: a variable arc's values, or an expression arc's result. */
-function modelDemand(transition: Transition, binding: Binding): ReadonlyMap<PlaceId, readonly Token[]> {
+function modelDemand(arcs: readonly InputArc[], binding: Binding): ReadonlyMap<PlaceId, readonly Token[]> {
 	const demand = new Map<PlaceId, Token[]>();
-	for (const arc of transition.inputs) {
+	for (const arc of arcs.values()) {
 		const taken = demand.get(arc.place.id) ?? [];
 		if (arc.variables !== undefined) {
-			taken.push(...arc.variables.map((variable) => binding[variable] ?? null));
+			taken.push(...Array.from(arc.variables.values(), (variable) => binding[variable] ?? null));
 		} else {
-			taken.push(...arc.expression(binding));
+			taken.push(...arc.expression(binding).values());
 		}
 		demand.set(arc.place.id, taken);
 	}
@@ -55,22 +66,124 @@ function modelIsBinding(transition: Transition, binding: Binding): boolean {
 	);
 }
 
-export function modelEnables(
-	tokens: ReadonlyMap<PlaceId, readonly Token[]>,
-	transition: Transition,
-	binding: Binding,
-): boolean {
-	if (!modelIsBinding(transition, binding)) {
-		return false;
-	}
-	const demand = modelDemand(transition, binding);
-	const total = [...demand.values()].reduce((sum, taken) => sum + taken.length, 0);
-	if (transition.inputs.length > 0 && total === 0) {
-		return false;
-	}
+type Tokens = ReadonlyMap<PlaceId, readonly Token[]>;
+
+function supplies(tokens: Tokens, demand: Tokens): boolean {
 	return [...demand].every(([place, taken]) =>
 		taken.every((token) => count(tokens.get(place) ?? [], token) >= count(taken, token)),
 	);
+}
+
+function combinedDemand(inputs: Tokens, transition: Transition, binding: Binding): Tokens {
+	const required = new Map(inputs);
+	for (const [place, read] of modelDemand(transition.reads ?? [], binding)) {
+		required.set(place, [...(required.get(place) ?? []), ...read]);
+	}
+	return required;
+}
+
+function unblocked(tokens: Tokens, transition: Transition, binding: Binding): boolean {
+	return (transition.inhibitors ?? []).every((arc) =>
+		arc.expression(binding).every((token) => count(tokens.get(arc.place.id) ?? [], token) === 0),
+	);
+}
+
+/** Only inputs count toward the minimum demand of an automatic firing. */
+export function modelEnables(tokens: Tokens, transition: Transition, binding: Binding): boolean {
+	if (!modelIsBinding(transition, binding)) return false;
+	const consumed = modelDemand(transition.inputs, binding);
+	if (transition.inputs.length > 0 && [...consumed.values()].every((taken) => taken.length === 0)) return false;
+	return supplies(tokens, combinedDemand(consumed, transition, binding)) && unblocked(tokens, transition, binding);
+}
+
+function distinct(tokens: readonly Token[]): readonly Token[] {
+	const values = new Map<string, Token>();
+	for (const token of tokens) {
+		const key = canonical(token);
+		if (!values.has(key)) values.set(key, token);
+	}
+	return [...values.values()];
+}
+
+/** Keep the first representative of each value in input order, then read order. */
+export function modelBindings(tokens: Tokens, transition: Transition): readonly Binding[] {
+	const arcs = [...transition.inputs.values(), ...(transition.reads ?? []).values()];
+	let partials: Binding[] = [{}];
+	for (const name of Object.keys(transition.variables)) {
+		const sources = arcs.filter((arc) => arc.variables?.includes(name) === true);
+		const values = distinct(sources.flatMap((arc) => tokens.get(arc.place.id) ?? []));
+		partials = partials.flatMap((partial) => values.map((token) => ({ ...partial, [name]: token })));
+	}
+	return partials.filter((binding) => modelEnables(tokens, transition, binding));
+}
+
+type Mode = "reserve" | "fire";
+type Occurrence = { readonly candidate: BindingElement; readonly transition: Transition };
+
+function shares(
+	left: Occurrence,
+	tests: readonly InputArc[] | undefined,
+	right: Occurrence,
+	effects: readonly InputArc[],
+): boolean {
+	if (tests === undefined) return false;
+	const wanted = modelDemand(tests, left.candidate.binding);
+	const changed = modelDemand(effects, right.candidate.binding);
+	return [...wanted].some(([place, tokens]) => tokens.some((token) => count(changed.get(place) ?? [], token) > 0));
+}
+
+function before(left: Occurrence, right: Occurrence, mode: Mode): boolean {
+	if (left === right) return false;
+	if (shares(left, left.transition.reads, right, right.transition.inputs)) return true;
+	return (
+		mode === "fire" &&
+		right.transition.variants === undefined &&
+		shares(left, left.transition.inhibitors, right, right.transition.outputs)
+	);
+}
+
+/** Try the whole order again after each choice, comparing pairs directly. */
+function replayOrder(choices: readonly Occurrence[], mode: Mode): Occurrence[] | undefined {
+	const left = [...choices];
+	const order: Occurrence[] = [];
+	while (left.length > 0) {
+		const ready = left.findIndex((choice) => !left.some((other) => before(other, choice, mode)));
+		if (ready === -1) return undefined;
+		order.push(...left.splice(ready, 1));
+	}
+	return order;
+}
+
+function automaticTransition(net: Net, candidate: BindingElement): Transition {
+	const transition = net.transitions.find((each) => each.id === candidate.transition);
+	if (transition === undefined || transition.inputs.length === 0) {
+		throw new Error(`invalid candidate ${candidate.transition}`);
+	}
+	return transition;
+}
+
+/** Test the original marking, then allocate only inputs. A reservation never evaluates outputs. */
+export function modelAllocation(tokens: Tokens, net: Net, policy: SelectionPolicy, mode: Mode): readonly Occurrence[] {
+	const eligible = [...net.transitions.values()]
+		.filter((transition) => transition.inputs.length > 0)
+		.flatMap((transition) =>
+			modelBindings(tokens, transition).map((binding) => ({ transition: transition.id, binding })),
+		);
+	const remaining: Model = { tokens: new Map([...tokens].map(([place, list]) => [place, [...list]])) };
+	const taken: Occurrence[] = [];
+	let order: Occurrence[] = [];
+	for (const candidate of policy(eligible).values()) {
+		const transition = automaticTransition(net, candidate);
+		if (!modelEnables(tokens, transition, candidate.binding)) continue;
+		if (!supplies(remaining.tokens, modelDemand(transition.inputs, candidate.binding))) continue;
+		const choice = { candidate, transition };
+		const trial = replayOrder([...taken, choice], mode);
+		if (trial === undefined) continue;
+		order = trial;
+		taken.push(choice);
+		modelTake(remaining, transition, candidate.binding);
+	}
+	return order;
 }
 
 function modelFire(model: Model, transition: PlainTransition, binding: Binding): void {
@@ -79,13 +192,13 @@ function modelFire(model: Model, transition: PlainTransition, binding: Binding):
 }
 
 export function modelGive(model: Model, transition: PlainTransition, binding: Binding): void {
-	for (const arc of transition.outputs) {
-		model.tokens.set(arc.place.id, [...(model.tokens.get(arc.place.id) ?? []), ...arc.expression(binding)]);
+	for (const arc of transition.outputs.values()) {
+		model.tokens.set(arc.place.id, [...(model.tokens.get(arc.place.id) ?? []), ...arc.expression(binding).values()]);
 	}
 }
 
 export function modelTake(model: Model, transition: Transition, binding: Binding): void {
-	for (const [place, taken] of modelDemand(transition, binding)) {
+	for (const [place, taken] of modelDemand(transition.inputs, binding)) {
 		const left = [...(model.tokens.get(place) ?? [])];
 		for (const token of taken) {
 			left.splice(
@@ -147,10 +260,13 @@ class FireCommand implements fc.Command<Model, Real> {
 	}
 }
 
-/** Any sequence of firings gives the same tokens, in the same order, as the reference model. */
-export function modelProperty(fireUnderTest: Fire): fc.IProperty<[Marking, Iterable<fc.Command<Model, Real>>]> {
+/** The gate fixtures model ordinary arcs only. Test the real engine with all arc kinds. */
+export function modelProperty(
+	fireUnderTest: Fire,
+	transitions: fc.Arbitrary<PlainTransition> = ordinaryTransition,
+): fc.IProperty<[Marking, Iterable<fc.Command<Model, Real>>]> {
 	const command = fc
-		.tuple(transitionArbitrary, choiceArbitrary)
+		.tuple(transitions, choiceArbitrary)
 		.map(([transition, choice]) => new FireCommand(fireUnderTest, transition, choice));
 	return fc.property(markingArbitrary, fc.commands([command], { maxCommands: 30 }), (initial, commands) => {
 		const setup = (): { model: Model; real: Real } => ({

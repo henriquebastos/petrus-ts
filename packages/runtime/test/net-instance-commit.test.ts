@@ -11,6 +11,7 @@ import {
 import { describe, expect, test } from "vitest";
 import type { CompletedFiring, NetInstance, NetInstanceRecord } from "../src/index.ts";
 import { BrokenNetInstance, createRuntime, netInstanceRecord } from "../src/index.ts";
+import { authoredTestIds } from "../src/runtime.ts";
 import { createNetInstanceCache } from "../src/net-instance-cache.ts";
 import type { NetInstanceParts, ReserveOutcome, StartCoordinator } from "../src/net-instance-commit.ts";
 import {
@@ -194,6 +195,7 @@ function partsFor(net: Net = contested): NetInstanceParts {
 		graphVersion: "v1",
 		net,
 		transitionsById: new Map(net.transitions.map((t) => [t.id, t])),
+		testIds: authoredTestIds(net),
 		policy: definitionOrder,
 		startLimit: 1,
 		cache: createNetInstanceCache("commit-test"),

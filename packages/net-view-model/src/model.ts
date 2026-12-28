@@ -3,7 +3,7 @@
  * - `id` is unique in the graph (`place:<name>`, `transition:<name>`, `handler:<name>`).
  * - `name` is the net id of the place or transition.
  * - `detail` is the place colour set name, or the transition's variable names.
- * - `source` is true when the transition has no consuming input arcs (environment transition).
+ * - `source` is true when the transition has no incoming arcs.
  * - `variants` lists declared variant names in `.pnet` order when the transition has explicit variants (including
  *   outputless variants).
  */
@@ -26,7 +26,10 @@ export type ViewArc = {
 	readonly source: string;
 	readonly target: string;
 	readonly label: string;
+	/** Only arcs that test tokens have a kind. Input and output arcs omit it. */
 	readonly kind?: "read" | "inhibitor";
+	/** Variable reads preserve each name in order. Expression reads omit this field. */
+	readonly readVariables?: readonly string[];
 	readonly variants?: readonly string[];
 	readonly arcIds?: readonly string[];
 };

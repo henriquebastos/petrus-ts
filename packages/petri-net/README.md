@@ -1,7 +1,7 @@
 # @petrus/petri-net
 
 A `Net` lists places and transitions. Each transition has either direct `outputs` or typed result `variants`.
-Either form can be a source: it has no input arcs and fires only on request.
+Either form can be a source: it has no incoming arcs and fires only on request.
 The package is pure: it has no clock, no disk and no npm dependency.
 
 Use `fire` to simulate a plain transition in one operation:

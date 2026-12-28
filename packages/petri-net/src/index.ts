@@ -1,6 +1,6 @@
 export { bindingProblems } from "./binding.ts";
 export type { NotABinding, NotEnabled, Shortfall } from "./fire.ts";
-export { enabledBindings, fire, inputArcId, inputMovements, isSourceTransition } from "./fire.ts";
+export { enabledBindings, fire, inputArcId, inputMovements, isSourceTransition, testArcId } from "./fire.ts";
 export type { CompletedTransition, NotAResult, ReservedTransition } from "./handlers.ts";
 export {
 	asInputTransition,
@@ -39,11 +39,13 @@ export type {
 	HandlerResultArc,
 	HandlerTransition,
 	HandlerVariant,
+	InhibitorArc,
 	InputArc,
 	Net,
 	OutputArc,
 	Place,
 	PlainTransition,
+	TestEvidence,
 	Transition,
 	VariableInputArc,
 } from "./net.ts";
@@ -53,4 +55,4 @@ export { err, ok } from "./result.ts";
 export type { BindingElement, FiredStep, ReservedElement, ReservedStep, SelectionPolicy } from "./step.ts";
 export { definitionOrder, enabledAutomaticElements, enabledElements, fireStep, reserveStep } from "./step.ts";
 export type { Token } from "./token.ts";
-export { tokenKey } from "./token.ts";
+export { matchesReadBinding, tokenKey } from "./token.ts";

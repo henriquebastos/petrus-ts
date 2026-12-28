@@ -10,7 +10,7 @@ import type {
 	PlainTransition,
 } from "../../packages/petri-net/src/index.ts";
 import { err, ok, removeTokens, tokensAt } from "../../packages/petri-net/src/index.ts";
-import { checkEnablement, produce } from "../../packages/petri-net/src/fire.ts";
+import { checkEnablement, applyOutputs, plainOutputs } from "../../packages/petri-net/src/fire.ts";
 import { keyedMarking } from "../../packages/petri-net/src/marking.ts";
 import { takeTokens } from "../../packages/petri-net/src/token.ts";
 
@@ -37,5 +37,5 @@ export function fireWithoutExpressionArcs(
 		return err({ kind: "not-enabled", transition: transition.id, shortfalls });
 	}
 	const consumed = [...demand].reduce((next, [place, wanted]) => removeTokens(next, place, wanted), marking);
-	return ok(produce(transition, binding, consumed));
+	return ok(applyOutputs(consumed, plainOutputs(transition, binding)));
 }

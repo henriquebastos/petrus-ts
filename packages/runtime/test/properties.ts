@@ -12,7 +12,7 @@ import type {
 	SelectionPolicy,
 } from "@petrus/petri-net";
 import { addTokens, definitionOrder, fireStep, placeId, reserveStep, tokensAt, transitionId } from "@petrus/petri-net";
-import type { NetInstanceSnapshot, Runtime, RuntimeOptions, SourceEvent } from "../src/index.ts";
+import type { ActiveFiring, NetInstanceSnapshot, Runtime, RuntimeOptions, SourceEvent } from "../src/index.ts";
 import type { Faults, TestClock } from "./disk.ts";
 import { context, createClock, createDisk, deliverAndSettle, inProcess } from "./disk.ts";
 import { sameMarking, verifyRevisionHistory } from "./replay.ts";
@@ -114,7 +114,11 @@ function expectedDestinations(batches: readonly (readonly string[])[], policy: S
 	return marking;
 }
 
-function checkStarts(actual: readonly ReservedElement[], expected: readonly ReservedElement[], restarts: number): void {
+function checkStarts(
+	actual: readonly Pick<ActiveFiring, keyof ReservedElement>[],
+	expected: readonly ReservedElement[],
+	restarts: number,
+): void {
 	const issue = "reservation differs from the selected step";
 	if (actual.length !== expected.length) {
 		const count = `expected ${String(expected.length)}, got ${String(actual.length)}`;
@@ -136,7 +140,8 @@ function checkSteps(history: readonly NetInstanceSnapshot[], policy: SelectionPo
 			const actual = change.started.map((id) => {
 				const firing = snapshot.activeFirings[id];
 				if (firing === undefined) throw new Error(`missing reservation ${id}`);
-				return { transition: firing.transition, binding: firing.binding, inputs: firing.inputs };
+				const { transition, binding, inputs, tests } = firing;
+				return { transition, binding, inputs, tests };
 			});
 			checkStarts(actual, expected.reserved, restarts);
 			if (!isDeepStrictEqual(snapshot.marking, expected.marking)) throw new Error("wrong marking after reservation");

@@ -2,7 +2,7 @@ import type { Net } from "@petrus/petri-net";
 import type { LiveMessage, Recording, ViewFrame } from "@petrus/net-view-model";
 import { projectNet } from "@petrus/net-view-model";
 import type { SnapshotRevision } from "./replay.ts";
-import { checkSnapshotGraphVersion, frameFromSnapshot } from "./replay.ts";
+import { checkSnapshotGraphVersion, framesForGraph } from "./replay.ts";
 
 /** Default bounded live frame window kept in memory by a follower. */
 export const DEFAULT_MAX_LIVE_FRAMES = 500;
@@ -185,10 +185,9 @@ export function followInstance(options: FollowOptions): Follower {
 			recoverWithoutNewFrame(newest.seq);
 			return;
 		}
-		const added = batch.map(({ snapshot: snap, seq }, index) => {
-			const frame = frameFromSnapshot(snap, seq);
-			return requireSeq ? frame : { ...frame, livePosition: livePosition + index + 1 };
-		});
+		const added = framesForGraph(graph, batch).map((frame, index) =>
+			requireSeq ? frame : { ...frame, livePosition: livePosition + index + 1 },
+		);
 		const window = nextWindow(added);
 		// A subscriber copy can fail even for a valid frame. Publish the window and cursor together only after it succeeds.
 		const message = prepareMessage(window, added, nextVersion);

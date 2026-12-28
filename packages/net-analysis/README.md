@@ -24,23 +24,23 @@ adds one active firing. A completion removes one firing and produces the chosen 
 The analyzers apply both operations to **every consuming transition**, including plain routes and sinks.
 Plain transitions have one result, `done` with value `null`.
 
-A **source** has no input arcs. The search assumes no further host arrivals after `initial`.
+A **source** has no incoming arcs. The search excludes host arrivals.
 Sources cannot grow the state space, prevent a deadlock, or appear as dead transitions.
 To test a specific sequence of arrivals, use a [play](../net-play/README.md).
 
 The **state space** is the graph of reachable states and operations. Breadth-first search gives shortest paths to
 deadlocks and broken invariants. The search stops incomplete if another state would exceed `maxStates` (default 10,000).
-`createAnalysisContext` snapshots the inputs and shares one lazy search across analyzers.
+`createAnalysisContext` snapshots inputs and shares one lazy search.
+Arc methods keep their original `this`. Keep callbacks pure and their dependencies stable, including any
+receiver fields they read.
 
-`context.stateSpace()` returns the same `BoundaryStateSpace` on each call. Its `net` is the authored net.
-For state `i`, `markings[i]` holds the tokens on authored places. `inFlight[i]` lists each active firing with its binding,
-including repeated bindings. Each `BoundaryEdge` in `parents` and `successors` gives `from`, `to` and a `step`:
-`reserve` or `complete`. A completion includes the variant and value.
-If the search stops early, `parents` still records how it reached each state. Only fully expanded states have a `successors` entry.
+`context.stateSpace()` reuses one `BoundaryStateSpace` with the authored `net`. `markings[i]` holds tokens on authored places.
+`inFlight[i]` lists active firings with bindings, including repeats. Each `BoundaryEdge` in `parents` and `successors`
+gives `from`, `to` and a `step`: `reserve` or `complete` with variant and value.
+`parents` retains paths even at the limit. Only fully expanded states have a `successors` entry.
 
-Each consuming variant needs an exhaustive finite `domain` for exploration. The author must supply every possible value.
-If any domain is missing, checks that need exploration return `unknown`. Calling `context.stateSpace()` directly
-then throws `RangeError`. Structural proofs can still succeed without a search.
+Supply every possible value in a finite `domain` for each consuming variant.
+Without one, exploration checks return `unknown` and `context.stateSpace()` throws `RangeError`. Structural proofs can still succeed.
 
 ## 2 Verdicts
 
@@ -87,15 +87,23 @@ Its rows can grow exponentially. The context limits `maxSemiflowRows` to 1,000 b
 one atomic `fire` per edge. Use the context analyzers instead to include reservations and completions.
 Both searches ignore token order, place order and object key order. Guards and expressions must also ignore these orders.
 
-`boundedness` compares each marking with its ancestors. If a descendant contains every original token and more,
-the path between them can repeat and add the same tokens. A larger count alone does not suffice.
-A counter with ever-changing token values can exhaust the search limit without proving growth.
+Read and inhibitor arcs test the marking at reservation and change no counts.
+`boundedness` can repeat a path if it preserves all original tokens, adds tokens and tests none of those additions for absence.
+A counter with ever-changing values can exhaust the search limit without proving growth.
 
 ## 5 Invariants
 
-- The context shares its search and isolates it from caller changes. Tests: `test/pipeline.test.ts`
-  "explores the state space lazily and shares one exploration across multiple analyzers" and
-  "snapshots net structure so caller mutations cannot corrupt two-phase proofs".
+- A repeated path must not inhibit itself. Tests: `test/analysis.test.ts`
+  "takes no pump whose added tokens an inhibitor arc of the pump tests" and
+  "a pump may add another key on the tested place, even if the prefix tests the added key".
+- Test results hold through completion. Test: `test/pipeline.test.ts`
+  "a reservation can complete after another firing invalidates both tests".
+- The context shares a snapshot. Tests: `test/pipeline.test.ts`
+  "explores the state space lazily and shares one exploration across multiple analyzers",
+  "snapshots net structure so caller mutations cannot corrupt two-phase proofs",
+  "a custom iterator cannot increase the number of permits a read requires",
+  "a $kind proof keeps the $mode output receiver", "input methods retain private fields" and
+  "a %s proof keeps the test receivers before and after exploration".
 - The public graph hides private slots and keeps active firings and result choices. Tests: `test/pipeline.test.ts`
   "custom analyzers share a cached graph of authored markings, reservations and completions" and
   "the graph keeps every active binding and each result that can complete it", and `test/boundary.test.ts`

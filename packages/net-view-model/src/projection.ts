@@ -1,4 +1,4 @@
-import type { HandlerTransition, Marking, Net, PlainTransition, Transition } from "@petrus/petri-net";
+import type { HandlerTransition, InputArc, Marking, Net, PlainTransition, Transition } from "@petrus/petri-net";
 import {
 	DEFAULT_VARIANT,
 	enabledElements,
@@ -6,6 +6,7 @@ import {
 	isHandlerTransition,
 	isSourceTransition,
 	outputArcId,
+	testArcId,
 } from "@petrus/petri-net";
 import type { NetGraph, ViewArc, ViewFrame, ViewNode } from "./model.ts";
 
@@ -16,8 +17,8 @@ import type { NetGraph, ViewArc, ViewFrame, ViewNode } from "./model.ts";
  */
 export function projectNet(net: Net): NetGraph {
 	return {
-		nodes: [...net.places.map(placeNode), ...net.transitions.map(transitionNode)],
-		arcs: net.transitions.flatMap(transitionArcs),
+		nodes: [...Array.from(net.places.values(), placeNode), ...Array.from(net.transitions.values(), transitionNode)],
+		arcs: [...net.transitions.values()].flatMap(transitionArcs),
 	};
 }
 
@@ -58,21 +59,37 @@ function transitionArcs(transition: Transition): readonly ViewArc[] {
 		: [...inputArcsOf(transition, `transition:${transition.id}`), ...plainOutputArcs(transition)];
 }
 
+function inscription(arc: InputArc, kind: ViewArc["kind"]): Pick<ViewArc, "label" | "readVariables"> {
+	if (arc.variables === undefined) return { label: "expression" };
+	const variables: string[] = [];
+	Array.prototype.forEach.call(arc.variables, (name: string) => variables.push(name));
+	const label = variables.join(", ");
+	return kind === "read" ? { label, readVariables: variables } : { label };
+}
+
 function inputArcsOf(transition: Transition, target: string): readonly ViewArc[] {
-	return transition.inputs.map((arc, index) => {
-		const id = inputArcId(transition.id, index);
-		return {
-			id,
-			source: `place:${arc.place.id}`,
-			target,
-			label: arc.variables?.join(", ") ?? "expression",
-			arcIds: [id],
-		};
-	});
+	function incoming(arcs: readonly InputArc[], kind?: ViewArc["kind"]): ViewArc[] {
+		return Array.from(arcs.values(), (arc, index) => {
+			const id = kind === undefined ? inputArcId(transition.id, index) : testArcId(transition.id, kind, index);
+			return {
+				id,
+				source: `place:${arc.place.id}`,
+				target,
+				arcIds: [id],
+				...(kind === undefined ? {} : { kind }),
+				...inscription(arc, kind),
+			};
+		});
+	}
+	return [
+		...incoming(transition.inputs),
+		...incoming(transition.reads ?? [], "read"),
+		...incoming(transition.inhibitors ?? [], "inhibitor"),
+	];
 }
 
 function plainOutputArcs(transition: PlainTransition): readonly ViewArc[] {
-	return transition.outputs.map((arc, index) => {
+	return Array.from(transition.outputs.values(), (arc, index) => {
 		const id = outputArcId(transition.id, DEFAULT_VARIANT, index);
 		return {
 			id,

@@ -2,7 +2,7 @@ import type { Context } from "@earendil-works/chord/context";
 import type { ConversationId, Extension, Harness, TaskId, Tx } from "@earendil-works/pi-durable";
 import { defineExtension } from "@earendil-works/pi-durable";
 import type { Marking, Net, SelectionPolicy, Transition, TransitionId } from "@petrus/petri-net";
-import { isHandlerTransition, isSourceTransition, netProblems } from "@petrus/petri-net";
+import { isHandlerTransition, isSourceTransition, netProblems, testArcId } from "@petrus/petri-net";
 import { readStableInstance } from "./consistent-read.ts";
 import { createCoordination } from "./coordination.ts";
 import type { Execution } from "./execution.ts";
@@ -132,9 +132,9 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		throw new Error(`invalid net: ${problems.join("; ")}`);
 	}
 	const transitionsById = new Map<TransitionId, Transition>(
-		net.transitions.map((transition) => [transition.id, transition]),
+		Array.from(net.transitions.values(), (transition) => [transition.id, transition]),
 	);
-	const executions = resolveExecutions(name, net, options.executions ?? []);
+	const executions = resolveExecutions(name, transitionsById, options.executions ?? []);
 	const parts: NetInstanceParts = {
 		requireInitialization: options.requireInitialization === true,
 		name,
@@ -142,6 +142,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 		startLimit,
 		net,
 		transitionsById,
+		testIds: authoredTestIds(net),
 		policy,
 		cache: createNetInstanceCache(options.nonce),
 	};
@@ -272,14 +273,17 @@ function emptySnapshot(name: string, graphVersion: string, budget: StartBudget):
 	};
 }
 
-function resolveExecutions(runtimeName: string, net: Net, supplied: readonly Execution[]): readonly Execution[] {
-	const declared = new Map<TransitionId, Transition>(net.transitions.map((transition) => [transition.id, transition]));
+function resolveExecutions(
+	runtimeName: string,
+	declared: ReadonlyMap<TransitionId, Transition>,
+	supplied: readonly Execution[],
+): readonly Execution[] {
 	const byId = new Map<TransitionId, Execution>();
 	for (const registered of supplied) {
 		checkSuppliedExecution(registered, declared, byId);
 		byId.set(registered.transition.id, registered);
 	}
-	return net.transitions.flatMap((transition) => executionForTransition(runtimeName, transition, byId));
+	return [...declared.values()].flatMap((transition) => executionForTransition(runtimeName, transition, byId));
 }
 
 function checkSuppliedExecution(
@@ -325,6 +329,17 @@ function checkRuntimeIdentity(name: string, graphVersion: string): void {
 	if (name.length === 0 || graphVersion.length === 0) {
 		throw new RangeError("runtime name and graphVersion must be non-empty strings");
 	}
+}
+
+export function authoredTestIds(net: Net): ReadonlySet<string> {
+	return new Set([...net.transitions.values()].flatMap(testIds));
+}
+
+function testIds({ id, reads = [], inhibitors = [] }: Transition): readonly string[] {
+	return [
+		...Array.from(reads.values(), (_, i) => testArcId(id, "read", i)),
+		...Array.from(inhibitors.values(), (_, i) => testArcId(id, "inhibitor", i)),
+	];
 }
 
 function checkCeiling(ceiling: number): void {

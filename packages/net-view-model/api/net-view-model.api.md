@@ -14,6 +14,9 @@ export function applyLive(view: LiveView | null, update: LiveMessage): LiveView 
 export const emptyLiveView: LiveView;
 
 // @public
+export function hasValidTestEvidence(frames: readonly ViewFrame[], graph?: NetGraph, committedInFlight?: readonly ViewInFlight[]): boolean;
+
+// @public
 export function initialFrame(net: Net, marking: Marking): ViewFrame;
 
 // @public
@@ -111,6 +114,7 @@ export type ViewArc = {
     readonly target: string;
     readonly label: string;
     readonly kind?: "read" | "inhibitor";
+    readonly readVariables?: readonly string[];
     readonly variants?: readonly string[];
     readonly arcIds?: readonly string[];
 };

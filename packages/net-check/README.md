@@ -40,6 +40,7 @@ Custom rules can read the [authored state space](../net-analysis/README.md) with
 A file with text errors gives only those errors (see `packages/net-text/README.md`). Otherwise checks start from
 `marking initial` and assume **no host arrivals**. Sources never fire during the search. An enabled source cannot
 prevent a deadlock. A route that needs a future arrival can therefore appear dead.
+A source has no incoming arcs. If it adds a request, put reads and inhibitors on the transition that consumes it.
 Use a [play](../net-play/README.md) to check a specific sequence of external events.
 
 Each consuming transition reserves inputs and completes separately, including plain routes and sinks.
@@ -84,6 +85,8 @@ Paths are relative to this package.
   "PA303 proves a variant from one retained result at the three-state limit",
   "points dead handler, dead variant and unbounded handler findings at handler and variant spans" and
   "deadlock counterexample with in-flight activations omits expect quiescent so it remains replayable".
+- If a sequence adds tokens but cannot repeat because of an inhibitor, a PA301 warning names the arc.
+  Test: `test/check.test.ts` "PA301 names the inhibitor that stops a sequence from repeating".
 - An invariant's sums are exact for any weights the text accepts. Test: `test/check.test.ts`
   "an invariant with weights near 2^53 is refuted by its exact sum, and weights beyond them are an error".
 - An invariant that each transition keeps is proved structurally, even on an unbounded net, and the JSON says so.
@@ -106,7 +109,8 @@ Paths are relative to this package.
 - The play of a counterexample passes with net-play. Test: `test/check.test.ts`
   "the play of a counterexample names the net file and passes with net-play".
 - Findings point inside the source file. A file with text errors gets no analysis findings.
-  Tests: `test/check.test.ts` "a file with errors gives only the errors of its text and fails" and
+  Tests: `test/check.test.ts` "a self-inhibiting source fails at its test arc before analysis",
+  "a file with errors gives only the errors of its text and fails" and
   "a file that reads gets one finding for each check and each invariant, each at a span of the file".
 - The command's output and exit codes. Tests: `test/check.test.ts`
   "prints the findings of each file and a summary line, and exits 1 when one file fails" and

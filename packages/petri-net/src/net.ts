@@ -68,6 +68,9 @@ export type HandlerVariant<V extends string = string> = {
 	readonly outputs: readonly HandlerResultArc<V>[];
 };
 
+/** An inhibitor blocks a binding if any of its tokens are present. */
+export type InhibitorArc<V extends string = string> = OutputArc<V>;
+
 type TransitionBase<V extends string = string> = {
 	readonly id: TransitionId;
 	/** Each variable with its colour set. A variable's colour set is the colour set of each place it takes from. */
@@ -84,6 +87,9 @@ type TransitionBase<V extends string = string> = {
 	 */
 	readonly joinKeys?: Partial<Record<V, (value: Token) => string>>;
 	readonly inputs: readonly InputArc<V>[];
+	/** Read arcs bind like inputs but leave their tokens in place. */
+	readonly reads?: readonly InputArc<V>[];
+	readonly inhibitors?: readonly InhibitorArc<V>[];
 };
 
 /** A transition with concise default outputs (short for one unit-valued `done` variant). */
@@ -100,7 +106,7 @@ export type HandlerTransition<V extends string = string> = TransitionBase<V> & {
 
 /**
  * One transition of a coloured net: either concise default `outputs` or explicit typed `variants`.
- * A transition with no consuming input arcs is a source (environment transition).
+ * A transition with no incoming arcs is a source (environment transition).
  */
 export type Transition<V extends string = string> = PlainTransition<V> | HandlerTransition<V>;
 
@@ -110,6 +116,9 @@ export type ArcMovement = {
 	readonly place: PlaceId;
 	readonly tokens: readonly Token[];
 };
+
+/** The tokens tested for presence or absence when the binding started. */
+export type TestEvidence = ArcMovement & { readonly kind: "read" | "inhibitor" };
 
 /** A coloured net: its places and its transitions. Each arc names a place of the net. */
 export type Net = {

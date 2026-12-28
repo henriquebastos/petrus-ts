@@ -9,8 +9,10 @@ import type {
 	ColourSet,
 	Marking,
 	MarkingJournalOp,
+	PlainTransition,
 	Net,
 	Place,
+	ReservedElement,
 	SelectionPolicy,
 	Token,
 	Transition,
@@ -20,12 +22,15 @@ import {
 	addTokensIndexed,
 	clearJournalIndexed,
 	definitionOrder,
+	enabledAutomaticElementsIndexed,
 	enabledElements,
 	enabledElementsIndexed,
+	fire,
 	fireStep,
 	indexMarking,
 	markingOfIndexed,
 	placeId,
+	reserveStep,
 	reserveStepIndexed,
 	stepIndexed,
 	tokenKey,
@@ -46,6 +51,16 @@ const transfer: Transition<"x"> = {
 };
 const net: Net = { places: [a, b, c], transitions: [transfer] };
 
+test("an inherited or absent key function does not join a variable", () => {
+	const inherited = {};
+	Object.setPrototypeOf(inherited, { x: tokenKey });
+	const absent = {};
+	Object.defineProperty(absent, "x", { value: undefined });
+	for (const joinKeys of [inherited, absent]) {
+		expect(transitionIndex({ ...transfer, joinKeys }).domains[0]?.join).toBeUndefined();
+	}
+});
+
 test.prop([fc.integer({ min: 1, max: 12 })])(
 	"a firing limit refuses the whole allocated step and preserves its journal for a later attempt",
 	(count) => {
@@ -63,6 +78,67 @@ test.prop([fc.integer({ min: 1, max: 12 })])(
 		expect(markingOfIndexed(accepted.indexed)).toStrictEqual({ [b.id]: tokens });
 	},
 );
+
+test.each(["disabled", "filtered", "invented"])(
+	"a policy with a %s inhibitor cannot force output evaluation over the limit",
+	(condition) => {
+		const other: Transition = {
+			...transfer,
+			id: transitionId("other"),
+			guard: () => condition === "filtered",
+			inhibitors: [{ place: b, expression: () => [1] }],
+		};
+		const selected: Transition = {
+			...transfer,
+			outputs: [
+				{
+					place: b,
+					expression: () => {
+						throw new Error("output evaluated");
+					},
+				},
+			],
+		};
+		const policy: SelectionPolicy = (enabled) => {
+			const chosen = enabled.filter((item) => item.transition === selected.id);
+			return condition === "invented" ? [...chosen, { transition: other.id, binding: { x: 1 } }] : chosen;
+		};
+		const indexed = indexMarking({ ...net, transitions: [other, selected] }, { [a.id]: [1] });
+		const refused = stepIndexed(indexed, policy, 0);
+		expect(refused.limited).toBe(true);
+		expect(markingOfIndexed(refused.indexed)).toStrictEqual({ [a.id]: [1] });
+	},
+);
+
+test("less than one firing credit skips outputs even with an enabled inhibitor competitor", () => {
+	const competitor: Transition = {
+		...transfer,
+		id: transitionId("other"),
+		inhibitors: [{ place: b, expression: () => [1] }],
+	};
+	const first: Transition = {
+		...transfer,
+		outputs: [
+			{
+				place: b,
+				expression: () => {
+					throw new Error("output evaluated");
+				},
+			},
+		],
+	};
+	let indexed = indexMarking({ ...net, transitions: [first, competitor] }, { [a.id]: [1] });
+	for (const limit of [0, 0.5]) {
+		const refused = stepIndexed(indexed, definitionOrder, limit);
+		expect(refused.limited).toBe(true);
+		expect(refused.fired).toStrictEqual([]);
+		expect(markingOfIndexed(refused.indexed)).toStrictEqual({ [a.id]: [1] });
+		indexed = refused.indexed;
+	}
+	expect(() =>
+		stepIndexed(indexed, (enabled) => [...enabled, { transition: transitionId("missing"), binding: {} }], 0),
+	).toThrow("the policy chose missing");
+});
 
 test("a firing limit counts allocated elements rather than competing policy candidates", () => {
 	const stepped = stepIndexed(indexMarking(net, { [a.id]: [7] }), (enabled) => [...enabled, ...enabled], 1);
@@ -174,6 +250,177 @@ test("changed fronts rebuild bindings with the first surviving token object", ()
 	expect(enabledElementsIndexed(stepped.indexed).map(({ binding }) => binding.x)).toStrictEqual([7, second]);
 	expect(enabledElementsIndexed(stepped.indexed)[1]?.binding.x).toBe(second);
 	expect(Object.keys(enabledElementsIndexed(stepped.indexed)[1]?.binding.x ?? {})).toStrictEqual(["b", "a"]);
+});
+
+test("a read checks multiplicity and records empty tests without consuming the read place", () => {
+	const watch: Transition<"x"> = {
+		...transfer,
+		inputs: [{ place: c, expression: () => [1] }],
+		reads: [
+			{ place: a, variables: ["x", "x"] },
+			{ place: a, expression: () => [] },
+		],
+		inhibitors: [{ place: b, expression: ({ x }) => [x] }],
+	};
+	const indexed = indexMarking({ ...net, transitions: [watch] }, { [a.id]: [1], [c.id]: [1] });
+	expect(enabledElementsIndexed(indexed)).toStrictEqual([]);
+	const full = addTokensIndexed(indexed, a.id, [1]);
+	expect(enabledAutomaticElementsIndexed(full)).toStrictEqual([{ transition: watch.id, binding: { x: 1 } }]);
+	const step = reserveStepIndexed(full, definitionOrder);
+	expect(step.reserved[0]?.tests).toMatchObject([
+		{ kind: "read", place: a.id, tokens: [1, 1] },
+		{ kind: "read", place: a.id, tokens: [] },
+		{ kind: "inhibitor", place: b.id, tokens: [1] },
+	]);
+	expect(markingOfIndexed(step.indexed)).toStrictEqual({ [a.id]: [1, 1] });
+});
+
+test("read and inhibitor watchers track counts without repeating expressions", () => {
+	let reads = 0;
+	let checks = 0;
+	const watch: Transition<"x"> = {
+		...transfer,
+		reads: [
+			{ place: a, variables: ["x"] },
+			{
+				place: b,
+				expression: ({ x }) => {
+					reads++;
+					return [x];
+				},
+			},
+		],
+		inhibitors: [
+			{
+				place: c,
+				expression: ({ x }) => {
+					checks++;
+					return [x];
+				},
+			},
+		],
+		outputs: [],
+	};
+	const remove: Transition = {
+		...transfer,
+		id: transitionId("remove"),
+		inputs: [{ place: c, variables: ["x"] }],
+		outputs: [],
+	};
+	const testNet = { ...net, transitions: [watch, remove] };
+	const indexed = indexMarking(testNet, { [a.id]: [1], [b.id]: [1] });
+	expect(enabledElementsIndexed(indexed)).toStrictEqual([]);
+	const full = addTokensIndexed(indexed, a.id, [1]);
+	const listed = enabledElementsIndexed(full);
+	expect(listed).toStrictEqual([{ transition: watch.id, binding: { x: 1 } }]);
+	const blocked = addTokensIndexed(full, c.id, [1, 1, 2]);
+	expect(enabledElementsIndexed(blocked).map((e) => e.transition)).toStrictEqual([remove.id, remove.id]);
+	expect({ reads, checks }).toStrictEqual({ reads: 1, checks: 1 });
+	const stale = stepIndexed(blocked, () => [...listed, { transition: watch.id, binding: { x: 1 } }]);
+	expect(stale.fired).toStrictEqual([]);
+	const one = stepIndexed(stale.indexed, definitionOrder);
+	expect(enabledElementsIndexed(one.indexed)).toStrictEqual([{ transition: remove.id, binding: { x: 1 } }]);
+	const two = stepIndexed(one.indexed, definitionOrder);
+	expect(enabledElementsIndexed(two.indexed)).toStrictEqual(listed);
+	const fired = stepIndexed(two.indexed, definitionOrder);
+	expect(fired.fired).toStrictEqual(listed);
+	expect(markingOfIndexed(fired.indexed)).toStrictEqual({ [a.id]: [1], [b.id]: [1] });
+	expect(enabledElementsIndexed(fired.indexed)).toStrictEqual([]);
+	// The policy also invented one binding, which needs its own checks.
+	expect({ reads, checks }).toStrictEqual({ reads: 2, checks: 2 });
+});
+
+test("an expression read arc wakes its candidate on arrival and sleeps on removal", () => {
+	const watch: Transition<"x"> = {
+		...transfer,
+		inputs: [{ place: c, expression: () => [null] }],
+		reads: [...transfer.inputs, { place: b, expression: ({ x }) => [x] }],
+		outputs: [],
+	};
+	const remove = { ...transfer, id: transitionId("remove"), inputs: [{ place: b, variables: ["x"] }], outputs: [] };
+	const indexed = indexMarking({ ...net, transitions: [remove, watch] }, { [a.id]: [1], [c.id]: [null, null] });
+	expect(enabledElementsIndexed(indexed)).toStrictEqual([]);
+	const full = addTokensIndexed(indexed, b.id, [1]);
+	const result = stepIndexed(full, definitionOrder);
+	expect(result.fired.map((item) => item.transition)).toStrictEqual([watch.id, remove.id]);
+	expect(enabledElementsIndexed(result.indexed)).toStrictEqual([]);
+});
+
+test("reservation orders a reader before its consumer without an edge from inhibition to a future output", () => {
+	const consumer: Transition<"x"> = {
+		...transfer,
+		inhibitors: [{ place: b, expression: ({ x }) => [x] }],
+	};
+	const reader: Transition<"x"> = {
+		...transfer,
+		id: transitionId("reader"),
+		inputs: [{ place: c, expression: () => [null] }],
+		reads: transfer.inputs,
+		outputs: [
+			{
+				place: b,
+				expression: () => {
+					throw new Error("output evaluated");
+				},
+			},
+		],
+	};
+	const start = { [a.id]: [1], [c.id]: [null] };
+	const indexed = indexMarking({ ...net, transitions: [consumer, reader] }, start);
+	const result = reserveStepIndexed(indexed, definitionOrder);
+	expect(result.reserved).toMatchObject([
+		{
+			transition: reader.id,
+			inputs: [{ place: c.id, tokens: [null] }],
+			tests: [{ kind: "read", place: a.id, tokens: [1] }],
+		},
+		{
+			transition: consumer.id,
+			inputs: [{ place: a.id, tokens: [1] }],
+			tests: [{ kind: "inhibitor", place: b.id, tokens: [1] }],
+		},
+	]);
+	expect(markingOfIndexed(result.indexed)).toStrictEqual({});
+});
+
+test("a skipped read cycle leaves the input free for the next reservation", () => {
+	const first: Transition<"x"> = { ...transfer, reads: [{ place: b, variables: ["x"] }] };
+	const second: Transition<"x"> = {
+		...transfer,
+		id: transitionId("second"),
+		inputs: first.reads ?? [],
+		reads: first.inputs,
+	};
+	const alternative: Transition<"x"> = { ...transfer, id: transitionId("alternative"), inputs: second.inputs };
+	const start = { [a.id]: [1], [b.id]: [1] };
+	const indexed = indexMarking({ ...net, transitions: [first, second, alternative] }, start);
+	const refused = reserveStepIndexed(indexed, definitionOrder, 1);
+	expect(refused.limited).toBe(true);
+	expect(refused.indexed.journal).toStrictEqual([]);
+	const accepted = reserveStepIndexed(refused.indexed, definitionOrder, 2);
+	expect(accepted.reserved.map(({ transition }) => transition)).toStrictEqual([first.id, alternative.id]);
+	expect(markingOfIndexed(accepted.indexed)).toStrictEqual({});
+});
+
+test("the journal appends in replay order and a cycle costs only one start", () => {
+	const tester: Transition<"x"> = {
+		...transfer,
+		id: transitionId("test"),
+		inputs: [{ place: c, expression: () => [null] }],
+		reads: transfer.inputs,
+		inhibitors: [{ place: b, expression: ({ x }) => [x] }],
+		outputs: [{ place: c, expression: () => ["first"] }],
+	};
+	const producer = { ...transfer, outputs: [...transfer.outputs, { place: c, expression: () => ["last"] }] };
+	const start = { [a.id]: [1], [c.id]: [null] };
+	const result = stepIndexed(indexMarking({ ...net, transitions: [producer, tester] }, start), definitionOrder);
+	expect(result.fired.map((item) => item.transition)).toStrictEqual([tester.id, producer.id]);
+	expect(replay(start, result.indexed.journal)).toStrictEqual({ [c.id]: ["first", "last"], [b.id]: [1] });
+	const read = { ...tester, inhibitors: [], outputs: producer.outputs };
+	const blocked = { ...producer, inhibitors: tester.inhibitors ?? [] };
+	const step = stepIndexed(indexMarking({ ...net, transitions: [blocked, read] }, start), definitionOrder, 1);
+	expect(step.limited).toBe(false);
+	expect(step.fired.map((item) => item.transition)).toStrictEqual([blocked.id]);
 });
 
 test("expression demand watchers enable cached candidates without rerunning guards or expressions", () => {
@@ -502,7 +749,7 @@ test("a fixed arrival enumerates only its combinations, before guard evaluation"
 test("missing variable inputs and missing indexed tokens report the offending name", () => {
 	const broken: Transition = { ...transfer, inputs: [] };
 	expect(() => indexMarking({ ...net, transitions: [broken] }, {})).toThrow(
-		"transfer: variable x is on no variable input arc",
+		"transfer: variable x is on no variable input or read arc",
 	);
 	expect(() => removeIndexed(emptyPlaceIndex(), "missing")).toThrow("the indexed place holds no token missing");
 });
@@ -539,6 +786,100 @@ test("draining and refilling a net retains no obsolete token or candidate entrie
 	indexed = addTokensIndexed(indexed, b.id, [null]);
 	indexed = stepIndexed(indexed, definitionOrder).indexed;
 	expectDrained(indexed);
+});
+
+test.each([1, 2])("retained zero bindings agree after rebuilding with blocker %i", (blocker) => {
+	const subject: Net = {
+		...net,
+		transitions: [{ ...transfer, inhibitors: [{ place: b, expression: ({ x }) => [Object.is(x, -0) ? 1 : 2] }] }],
+	};
+	const reserved = checkRetained(subject, -0, blocker);
+	expect(reserved).toHaveLength(blocker === 2 ? 0 : 1);
+	if (blocker === 1) expect(reserved).toMatchObject([{ inputs: [{ tokens: [-0] }] }]);
+});
+
+test("retained bindings normalize nested null prototypes without changing the token taken", () => {
+	const amount = { count: 0 };
+	Object.setPrototypeOf(amount, null);
+	const value = { amount: Object.freeze(amount) };
+	const subject: Net = {
+		...net,
+		transitions: [
+			{
+				...transfer,
+				inhibitors: [
+					{
+						place: b,
+						expression: ({ x }) => {
+							expect(x).toStrictEqual({ amount: { count: 0 } });
+							return [1];
+						},
+					},
+				],
+			},
+		],
+	};
+	expect(checkRetained(subject, value, 2)[0]?.inputs[0]?.tokens[0]).toBe(value);
+});
+
+function checkRetained(subject: Net, value: Token, blocker: number): readonly ReservedElement[] {
+	const first = indexMarking(subject, { [a.id]: [value] });
+	const retained = enabledAutomaticElementsIndexed(first);
+	const policy: SelectionPolicy = () => retained;
+	const current = addTokensIndexed(first, b.id, [blocker]);
+	const marking = markingOfIndexed(current);
+	const pure = reserveStep(subject, marking, policy);
+	const rebuilt = reserveStepIndexed(indexMarking(subject, marking), policy);
+	const live = reserveStepIndexed(current, policy);
+	expect(live.reserved).toStrictEqual(rebuilt.reserved);
+	expect(live.reserved).toStrictEqual(pure.reserved);
+	return live.reserved;
+}
+
+test("replay and rebuilt reservations preserve a representative shared by two variables", () => {
+	const same = ({ left, right }: Record<string, Token>): readonly Token[] => [left === right ? "same" : "different"];
+	const pair: PlainTransition = {
+		id: transitionId("pair"),
+		variables: { left: any, right: any },
+		guard: () => true,
+		inputs: [{ place: a, variables: ["left", "right"] }],
+		inhibitors: [{ place: b, expression: same }],
+		outputs: [{ place: b, expression: same }],
+	};
+	const subject = { ...net, transitions: [pair] };
+	const initial = { [a.id]: [{ n: -0 }, { n: 0 }] };
+	const step = fireStep(subject, initial, definitionOrder);
+	expect(step.marking).toStrictEqual({ [b.id]: ["same"] });
+	const first = indexMarking(subject, initial);
+	const retained = enabledAutomaticElementsIndexed(first);
+	const binding = retained[0]?.binding ?? {};
+	expect(fire(pair, binding, initial)).toStrictEqual({ ok: true, value: step.marking });
+	const current = addTokensIndexed(first, b.id, ["same"]);
+	const blocked = markingOfIndexed(current);
+	const policy: SelectionPolicy = () => retained;
+	expect(fire(pair, binding, blocked).ok).toBe(false);
+	expect(reserveStep(subject, blocked, policy).reserved).toStrictEqual([]);
+	expect(reserveStepIndexed(indexMarking(subject, blocked), policy).reserved).toStrictEqual([]);
+	expect(reserveStepIndexed(current, policy).reserved).toStrictEqual([]);
+});
+
+test("automatic guards and join keys see normalized nested zeros but evidence keeps the original token", () => {
+	const value = { items: [-0], z: 0 };
+	const normalized = { items: [0], z: 0 };
+	const join = (token: Token): string => {
+		expect(token).toStrictEqual(normalized);
+		return "key";
+	};
+	const subject: Net = {
+		...net,
+		transitions: [{ ...transfer, guard: ({ x }) => join(x ?? null) === "key", joinKeys: { x: join } }],
+	};
+	const marking = { [a.id]: [value] };
+	const pure = reserveStep(subject, marking, definitionOrder);
+	const indexed = reserveStepIndexed(indexMarking(subject, marking), definitionOrder);
+	expect(indexed.reserved).toStrictEqual(pure.reserved);
+	expect(indexed.reserved[0]?.inputs[0]?.tokens[0]).toBe(value);
+	expect(indexed.reserved[0]?.binding.x).toStrictEqual(normalized);
 });
 
 test("a policy can reuse a retired binding after equal tokens return with a different representation", () => {

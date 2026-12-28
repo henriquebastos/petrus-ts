@@ -44,6 +44,62 @@ const ana = { author: "ana", pr: "pr-1" };
 const bob = { author: "bob", pr: "pr-2" };
 
 describe("fire, examples", () => {
+	test("a read arc binds a variable and firing leaves its tokens", () => {
+		const read = { ...answer, inputs: answer.inputs.slice(0, 1), reads: answer.inputs.slice(1), outputs: [] };
+		const marking = { [comments.id]: [ana, bob], [resource.id]: ["pr-1"] };
+		expect(enabledBindings(read, marking)).toStrictEqual([{ c: ana, r: "pr-1" }]);
+		expect(fire(read, { c: ana, r: "pr-1" }, marking)).toStrictEqual({
+			ok: true,
+			value: { [comments.id]: [bob], [resource.id]: ["pr-1"] },
+		});
+	});
+
+	test("an inhibitor arc disables a binding while its place holds a token that the arc gives", () => {
+		const once: Transition<"c"> = {
+			...answerOwnPr,
+			inhibitors: [{ place: replies, expression: ({ c }) => [c, { author: "other", pr: "pr-3" }] }],
+		};
+		const marking = {
+			[comments.id]: [ana, bob],
+			[resource.id]: ["pr-1", "pr-2"],
+			[replies.id]: [{ pr: "pr-1", author: "ana" }],
+		};
+		expect(enabledBindings(once, marking)).toStrictEqual([{ c: bob }]);
+		expect(fire(once, { c: ana }, marking)).toStrictEqual({
+			ok: false,
+			error: {
+				kind: "not-enabled",
+				transition: once.id,
+				shortfalls: [],
+				inhibited: [{ place: replies.id, token: ana }],
+			},
+		});
+		expect(fire(once, { c: ana }, { ...marking, [resource.id]: [] })).toMatchObject({
+			error: {
+				shortfalls: [{ place: resource.id, missing: ["pr-1"] }],
+				inhibited: [{ place: replies.id, token: ana }],
+			},
+		});
+		expect(fire(once, { c: ana }, { ...marking, [replies.id]: [bob] }).ok).toBe(true);
+	});
+
+	test("read and input arcs from one place add up", () => {
+		const twice: Transition<"c"> = { ...answerOwnPr, reads: [{ place: comments, expression: ({ c }) => [c] }] };
+		const marking = { [comments.id]: [ana, bob, ana], [resource.id]: ["pr-1", "pr-2"] };
+		expect(enabledBindings(twice, marking)).toStrictEqual([{ c: ana }]);
+		expect(fire(twice, { c: bob }, marking).ok).toBe(false);
+		expect(fire(twice, { c: ana }, marking)).toStrictEqual({
+			ok: true,
+			value: { [comments.id]: [bob, ana], [resource.id]: ["pr-2"], [replies.id]: [ana] },
+		});
+	});
+
+	test("an inhibitor expression must give tokens of its place", () => {
+		const broken = { ...answer, inhibitors: [{ place: resource, expression: () => [7] }] };
+		expect(() => fire(broken, { c: ana, r: "pr-1" }, {})).toThrow(
+			new TypeError("answer: inhibitor 7 on resource is not in Pr"),
+		);
+	});
 	test("takes the input tokens of the binding and gives the output tokens", () => {
 		const marking = { [comments.id]: [ana, bob], [resource.id]: ["pr-2", "pr-1"] };
 		expect(fire(answer, { c: ana, r: "pr-1" }, marking)).toStrictEqual({

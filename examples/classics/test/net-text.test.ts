@@ -73,6 +73,50 @@ describe("the classical nets as text", () => {
 		);
 	});
 
+	test("proves and plays the watchdog net", () => {
+		const nets = join(import.meta.dirname, "..", "nets");
+		const text = readFileSync(join(nets, "watchdog.pnet"), "utf8");
+		const read = readNet(text);
+		expect(read.ok ? read.value.initial : undefined).toStrictEqual({
+			clock: [0],
+			running: [
+				{ id: "a", deadline: 1 },
+				{ id: "b", deadline: 2 },
+			],
+		});
+		const report = checkNet(text, { maxStates: 10_000 });
+		expect(report.passed).toBe(true);
+		expect(report.diagnostics.map(({ code, proof }) => [code, proof])).toStrictEqual([
+			["PA301", "state-space"],
+			["PA302", "state-space"],
+			["PA303", "state-space"],
+			["PA304", "structural"],
+			["PA304", "structural"],
+		]);
+		expect(report.diagnostics[0]?.details).toContain("(answered) holds at most 2");
+		const play = join(nets, "watchdog.play");
+		expect(netPlayCommand([play], (file) => readFileSync(file, "utf8")).stdout).toBe(
+			`${play}: passed (22 steps played)\n`,
+		);
+	});
+
+	test("without the answer inhibitor, the watchdog can accumulate answers forever", () => {
+		const text = readFileSync(join(import.meta.dirname, "..", "nets", "watchdog.pnet"), "utf8");
+		const repeated = text.replace("(answered) -`j.id`->0 [answer]", "");
+		const report = checkNet(repeated, { maxStates: 200 });
+		expect(report.passed).toBe(false);
+		expect(report.diagnostics[0]?.message).toContain("place answered is unbounded");
+		expect(report.diagnostics[0]).toMatchObject({
+			code: "PA301",
+			severity: "error",
+			details: [
+				"path: nothing; the initial marking",
+				'repeat: reserve [answer] j = {"id": "a", "deadline": 1}',
+				'repeat: complete [answer] received j = {"id": "a", "deadline": 1}',
+			],
+		});
+	});
+
 	test("plays the scenario of nets/order.play, which fires and expects record tokens", () => {
 		const nets = join(import.meta.dirname, "..", "nets");
 		const output = netPlayCommand([join(nets, "order.play")], (file) => readFileSync(file, "utf8"));

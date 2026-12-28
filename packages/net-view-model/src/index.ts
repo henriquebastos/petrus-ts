@@ -21,3 +21,4 @@ export type { MarkingChange } from "./marking-change.ts";
 export { markingChange } from "./marking-change.ts";
 export { initialFrame, inspectMarking, projectNet } from "./projection.ts";
 export { readLiveMessage, readRecording } from "./recording.ts";
+export { hasValidTestEvidence } from "./test-evidence.ts";

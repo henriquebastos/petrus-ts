@@ -133,7 +133,7 @@ type Search = {
  */
 export function exploreStateSpace(net: Net, initial: Marking, limits: StateSpaceLimits): StateSpace {
 	validateExplorationInput(net, limits);
-	const transitions = new Map(net.transitions.map((transition) => [transition.id, transition]));
+	const transitions = new Map(Array.from(net.transitions.values(), (transition) => [transition.id, transition]));
 	const root = cloneMarking(initial);
 	const search: Search = { markings: [root], parents: [undefined], successors: [], index: new Map() };
 	search.index.set(markingKey(root), 0);

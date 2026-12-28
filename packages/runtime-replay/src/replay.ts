@@ -1,5 +1,6 @@
 import type { Net } from "@petrus/petri-net";
 import type {
+	NetGraph,
 	Recording,
 	ViewArcMovement,
 	ViewCompletedFiring,
@@ -8,7 +9,7 @@ import type {
 	ViewMarking,
 	ViewTestEvidence,
 } from "@petrus/net-view-model";
-import { projectNet } from "@petrus/net-view-model";
+import { hasValidTestEvidence, projectNet } from "@petrus/net-view-model";
 import type { ActiveFiring, CompletedFiring, LastChange, NetInstanceSnapshot } from "@petrus/runtime";
 
 /**
@@ -16,6 +17,24 @@ import type { ActiveFiring, CompletedFiring, LastChange, NetInstanceSnapshot } f
  * Never invokes guards, arc expressions, or selection policies, and never requires an earlier revision.
  */
 export function frameFromSnapshot(snapshot: NetInstanceSnapshot, seq?: number): ViewFrame {
+	const frame = materialize({ snapshot, seq });
+	checkEvidence([frame]);
+	return frame;
+}
+
+export function framesForGraph(graph: NetGraph, revisions: readonly SnapshotRevision[]): ViewFrame[] {
+	const frames = revisions.map(materialize);
+	checkEvidence(frames, graph);
+	return frames;
+}
+
+function checkEvidence(frames: readonly ViewFrame[], graph?: NetGraph): void {
+	if (!hasValidTestEvidence(frames, graph)) {
+		throw new TypeError("Invalid test evidence in a net revision. Check the input arcs, tests and read bindings.");
+	}
+}
+
+function materialize({ snapshot, seq }: SnapshotRevision): ViewFrame {
 	checkSnapshotGraphVersion(snapshot, undefined);
 	const common = commonFields(snapshot, seq);
 	const change = snapshot.lastChange;
@@ -216,17 +235,15 @@ export function recordingFromSnapshots(options: {
 	readonly snapshots: readonly SnapshotRevision[];
 }): Recording {
 	checkSnapshotBatchVersions(options.snapshots, options.graphVersion);
-	const frames =
-		options.snapshots.length === 0
-			? [makeEmptyInitial()]
-			: options.snapshots.map(({ snapshot, seq }) => frameFromSnapshot(snapshot, seq));
+	const graph = projectNet(options.net);
+	const frames = options.snapshots.length === 0 ? [makeEmptyInitial()] : framesForGraph(graph, options.snapshots);
 	const last = frames.at(-1) ?? makeEmptyInitial();
 	return {
 		format: "petrus-recording-2",
 		title: options.title,
 		source: options.source,
 		...(options.graphVersion !== undefined ? { graphVersion: options.graphVersion } : {}),
-		...projectNet(options.net),
+		...graph,
 		frames,
 		committedMarking: last.marking,
 		committedInFlight: last.inFlight,

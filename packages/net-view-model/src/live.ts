@@ -1,4 +1,5 @@
 import type { Recording, ViewFrame, ViewInFlight, ViewMarking, ViewNote } from "./model.ts";
+import { hasValidTestEvidence } from "./test-evidence.ts";
 
 /**
  * What a host sends to a display that follows a running net instance.
@@ -66,6 +67,7 @@ function sameLine(first: ViewNote, second: ViewNote): boolean {
 function withFrames(view: LiveView, update: Extract<LiveMessage, { type: "frames" }>): LiveView | "resync" {
 	const held = view.recording;
 	if (held === null || view.status.type !== "following" || update.from !== held.frames.length) return "resync";
+	if (!hasValidTestEvidence(update.frames, held, update.committedInFlight)) return "resync";
 	return {
 		...view,
 		recording: {
@@ -97,7 +99,11 @@ function withNote(view: LiveView, { seq, note: line }: Extract<LiveMessage, { ty
  * `withNote`), and the notes that came before any recording: a feed can send lines of its host before the host
  * has its net instance.
  */
-function withRecording(view: LiveView, { instance, recording }: Extract<LiveMessage, { type: "recording" }>): LiveView {
+function withRecording(
+	view: LiveView,
+	{ instance, recording }: Extract<LiveMessage, { type: "recording" }>,
+): LiveView | "resync" {
+	if (!hasValidTestEvidence(recording.frames, recording, recording.committedInFlight)) return "resync";
 	const own = view.instance === null || view.instance === instance;
 	return { instance, recording, notes: own ? view.notes : [], status: { type: "following" } };
 }

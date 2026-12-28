@@ -2,6 +2,7 @@ import type { Transition, TransitionId } from "../../packages/petri-net/src/inde
 import { isHandlerTransition, isSourceTransition } from "../../packages/petri-net/src/index.ts";
 import type { Execution, ExecutionInput, HandlerResult, Runtime, RuntimeOptions } from "../../packages/runtime/src/index.ts";
 import { createRuntime } from "../../packages/runtime/src/index.ts";
+import { authoredTestIds } from "../../packages/runtime/src/runtime.ts";
 import type { Coordination } from "../../packages/runtime/src/coordination.ts";
 import { createCoordination } from "../../packages/runtime/src/coordination.ts";
 import { defaultExecution } from "../../packages/runtime/src/execution.ts";
@@ -33,6 +34,7 @@ export function nativeFixture(options: RuntimeOptions): {
 		startLimit: options.startLimit,
 		net: runtime.net,
 		transitionsById,
+		testIds: authoredTestIds(runtime.net),
 		policy: options.policy,
 		cache: createNetInstanceCache(`${options.nonce}:fixture`),
 	};

@@ -36,6 +36,9 @@ expect (waiting) == "p1", "p2", "p3"
   `(p) empty` and `(p) count N` check place counts. `[t] empty` and `[t] count N` check active firings, never sources.
   `enabled [a] [b]` and `not enabled [a] [b]` check each named transition, including sources.
 
+A source has no incoming arcs. For conditional processing, let a source add a request to the net.
+A second transition checks the condition and consumes the request at reservation. Completion does not repeat the test.
+
 Binding assignments can be partial. For `fire` and `reserve`, they must identify one enabled binding.
 For a consuming `complete`, they must identify one distinct active binding. If several firings have that same binding,
 completion removes the first one.
@@ -117,11 +120,17 @@ Paths are relative to this package.
   "finds every name and token of the play in the net before it plays a step".
   A record token is found with any order of keys, and a wrong one names its field. Test: `test/play.test.ts`
   "plays a net of records, and a token with a wrong field names the field".
+- A `fire` can name a variable from a read arc. The token stays on its place. An inhibitor excludes only
+  the bindings for which its place holds a matching token. Test: `test/play.test.ts`
+  "a fire can name a read variable and an inhibitor blocks only the matching binding".
+- Completion does not retest a reservation. Test: `test/play.test.ts`
+  "completion keeps the original read binding after the read leaves and a blocker arrives".
 - A failing step gives one error with what the net can do instead. Tests: `test/play.test.ts`
   "stops at a transition that is not enabled and lists what is",
   "refuses to guess between two bindings, and names a binding that is not enabled" and
   "reports each condition that does not hold with what the marking has".
 - Sources fire directly and do not block quiescence. Active counts include plain routes. Tests: `test/play.test.ts`
+  "a play rejects a source with a read arc before running any step",
   "supports two-phase reserve/complete on plain consuming transitions, typed sources, and source-aware quiescence" and
   "plays reserve, complete, and in-flight handler expectations with clear diagnostics".
 - Plays support composed nets, fused place aliases and large counterexamples. Tests: `test/play.test.ts`

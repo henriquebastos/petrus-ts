@@ -1,4 +1,4 @@
-import type { NetLayout, Recording, ViewFrame } from "@petrus/net-view-model";
+import type { NetLayout, Recording, ViewArc, ViewFrame } from "@petrus/net-view-model";
 import type { PlayTimer } from "../src/index.ts";
 
 const produce = { transition: "produce", binding: { order: "o1", slot: "slot" } };
@@ -111,6 +111,27 @@ export function recordingOf(count: number): Recording {
 		committedInFlight: [],
 	};
 }
+
+export const testedArcs: readonly ViewArc[] = (
+	[
+		{ id: "input:produce:0", source: "place:orders", target: "transition:produce", label: "order" },
+		{ id: "read:produce:0", kind: "read", source: "place:free", target: "transition:produce", label: "slot, slot" },
+		{
+			id: "inhibitor:produce:0",
+			kind: "inhibitor",
+			source: "place:busy",
+			target: "transition:produce",
+			label: "expression",
+		},
+		{
+			id: "inhibitor:produce:1",
+			kind: "inhibitor",
+			source: "place:busy",
+			target: "transition:produce",
+			label: "expression",
+		},
+	] as const
+).map((arc) => ({ ...arc, arcIds: [arc.id] }));
 
 export const layout: NetLayout = {
 	positions: {

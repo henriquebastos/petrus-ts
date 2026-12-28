@@ -1,10 +1,12 @@
-import { bindingProblems } from "./binding.ts";
-import { inputMovements, isSourceTransition } from "./fire.ts";
+import { bindingArcs, normalizedBindingProblems } from "./binding.ts";
+import { normalizedInputMovements, isSourceTransition, testEvidence } from "./fire.ts";
 import type { PlaceId } from "./ids.ts";
-import type { Binding, Transition } from "./net.ts";
+import type { Binding, TestEvidence, Transition } from "./net.ts";
 import type { PlaceIndex } from "./place-index.ts";
 import { frontAt } from "./place-index.ts";
 import type { BindingElement } from "./step.ts";
+import type { Needs } from "./step-order.ts";
+import { testsOf } from "./step-order.ts";
 import type { Token } from "./token.ts";
 import { keyedTokens } from "./token.ts";
 
@@ -23,24 +25,23 @@ export type EvaluatedArc = {
 	readonly keys: readonly string[];
 };
 
-export type EvaluatedDemand = {
+export type EvaluatedDemand = Needs & {
 	readonly arcs: readonly EvaluatedArc[];
-	readonly counts: ReadonlyMap<PlaceId, ReadonlyMap<string, number>>;
+	readonly tests: readonly TestEvidence[];
 };
 
 export type Candidate = {
 	readonly owner: TransitionIndex;
 	readonly keys: readonly string[];
 	readonly binding: Binding;
-	readonly arcs: readonly EvaluatedArc[] | undefined;
-	readonly demand: ReadonlyMap<PlaceId, ReadonlyMap<string, number>> | undefined;
+	readonly needs: EvaluatedDemand | undefined;
 };
 
 export type TransitionIndex = {
 	readonly transition: Transition;
 	readonly domains: readonly Domain[];
 	readonly candidates: Map<string, Candidate>;
-	readonly enabled: Set<Candidate>;
+	readonly enabled: Map<Candidate, EvaluatedDemand>;
 	listed: readonly BindingElement[] | undefined;
 };
 
@@ -49,15 +50,21 @@ export function transitionIndex(transition: Transition): TransitionIndex {
 		transition,
 		domains: Object.keys(transition.variables).map((variable) => domainOf(transition, variable)),
 		candidates: new Map(),
-		enabled: new Set(),
+		enabled: new Map(),
 		listed: undefined,
 	};
 }
 
+function joinFor(keys: Transition["joinKeys"], variable: string): Domain["join"] {
+	if (keys === undefined || !Object.hasOwn(keys, variable)) return undefined;
+	const method = keys[variable];
+	return method === undefined ? undefined : (token) => Reflect.apply(method, keys, [token]);
+}
+
 function domainOf(transition: Transition, variable: string): Domain {
-	const arc = transition.inputs.find((input) => input.variables?.includes(variable) === true);
+	const arc = bindingArcs(transition).find((input) => input.variables?.includes(variable) === true);
 	if (arc === undefined) {
-		throw new Error(`${transition.id}: variable ${variable} is on no variable input arc`);
+		throw new Error(`${transition.id}: variable ${variable} is on no variable input or read arc`);
 	}
 	return {
 		variable,
@@ -65,7 +72,7 @@ function domainOf(transition: Transition, variable: string): Domain {
 		values: new Map(),
 		buckets: new Map(),
 		joins: new Map(),
-		join: Object.hasOwn(transition.joinKeys ?? {}, variable) ? transition.joinKeys?.[variable] : undefined,
+		join: joinFor(transition.joinKeys, variable),
 	};
 }
 
@@ -76,7 +83,6 @@ export function updateDomain(domain: Domain, key: string, front: readonly [numbe
 		return false;
 	}
 	const [, token] = front;
-	domain.values.set(key, token);
 	if (domain.join !== undefined) {
 		const join = domain.join(token);
 		domain.joins.set(key, join);
@@ -84,6 +90,7 @@ export function updateDomain(domain: Domain, key: string, front: readonly [numbe
 		bucket.add(key);
 		domain.buckets.set(join, bucket);
 	}
+	domain.values.set(key, token);
 	return !Object.is(previous, token);
 }
 
@@ -145,15 +152,14 @@ export function bindingFor(owner: TransitionIndex, keys: readonly string[]): Bin
 
 export function candidateFor(owner: TransitionIndex, keys: readonly string[]): Candidate {
 	const binding = bindingFor(owner, keys);
-	const evaluated = validDemand(owner.transition, binding);
-	return { owner, keys, binding, arcs: evaluated?.arcs, demand: evaluated?.counts };
+	return { owner, keys, binding, needs: validDemand(owner.transition, binding) };
 }
 
 export function validDemand(transition: Transition, binding: Binding): EvaluatedDemand | undefined {
-	if (bindingProblems(transition, binding).length > 0) {
+	if (normalizedBindingProblems(transition, binding).length > 0) {
 		return undefined;
 	}
-	const movements = inputMovements(transition, binding);
+	const movements = normalizedInputMovements(transition, binding);
 	if (!isSourceTransition(transition) && movements.length === 0) {
 		return undefined;
 	}
@@ -164,7 +170,8 @@ export function validDemand(transition: Transition, binding: Binding): Evaluated
 		arcs.push({ arcId: movement.arcId, place: movement.place, keys });
 		addCounts(counts, movement.place, keys);
 	}
-	return { arcs, counts };
+	const tests = testEvidence(transition, binding);
+	return { arcs, tests, inputs: counts, ...testsOf(tests) };
 }
 
 function addCounts(counts: Map<PlaceId, Map<string, number>>, place: PlaceId, keys: readonly string[]): void {

@@ -4,7 +4,7 @@ import type { ReactElement } from "react";
 import { afterAll, afterEach, beforeAll, expect, test } from "vitest";
 import type { NetLayout, Recording, ViewCompletedFiring, ViewFrame, ViewNote } from "@petrus/net-view-model";
 import { Viewer } from "../src/index.ts";
-import { installLayoutFakes, layout, manualTimer, recordingOf } from "./fixture.ts";
+import { installLayoutFakes, layout, manualTimer, recordingOf, testedArcs } from "./fixture.ts";
 
 let scrolled: Element[] = [];
 let restoreLayout: (() => void) | undefined;
@@ -762,6 +762,87 @@ test("the inspector shows only new reservations in start order with their bindin
 		["produce/2", "transition:produce", '{"order":"tea"}', '"green"'],
 		["idle/3", "transition:idle", '{"slot":"oven"}', '"hot"'],
 	]);
+});
+
+test("live and standalone completions show the original reservation tests", () => {
+	const firing = {
+		transition: "produce",
+		binding: { order: "tea", slot: "oven" },
+		startedAt: 1,
+		inputs: [{ arcId: "input:produce:0", place: "orders", tokens: ["tea"] }],
+		tests: [
+			{ arcId: "read:produce:0", kind: "read", place: "free", tokens: ["oven", "oven"] },
+			{ arcId: "inhibitor:produce:0", kind: "inhibitor", place: "busy", tokens: ["tea"] },
+			{ arcId: "inhibitor:produce:1", kind: "inhibitor", place: "busy", tokens: [] },
+		],
+	} as const;
+	const opId = "produce/1";
+	const reserve: ViewFrame = {
+		kind: "reserve",
+		label: "produce",
+		opId,
+		seq: 3,
+		at: 1,
+		binding: firing.binding,
+		started: [opId],
+		inFlight: [{ ...firing, opId }],
+		marking: { free: ["oven", "oven"] },
+		enabled: [],
+	};
+	const result = { variant: "done", value: null };
+	const complete: ViewFrame = {
+		kind: "complete",
+		label: "produce",
+		opId,
+		seq: 9,
+		at: 4,
+		binding: firing.binding,
+		...result,
+		inFlight: [],
+		marking: { busy: ["tea"] },
+		enabled: [],
+		completed: [{ ...firing, id: opId, ...result, completedAt: 4, outputs: [] }],
+	};
+	const page = (frames: readonly ViewFrame[], feed?: "live"): ReactElement => (
+		<Viewer
+			recording={{ ...recordingOf(0), arcs: testedArcs, frames }}
+			layout={layout}
+			timer={idle}
+			feed={feed}
+			clock={undefined}
+		/>
+	);
+	const checkTests = (): void => {
+		const tests = screen.getByRole("region", { name: "Tested conditions" });
+		const rows = [...tests.querySelectorAll("[data-arc-id]")];
+		expect(
+			rows.map((row) => [
+				row.getAttribute("data-arc-id"),
+				row.getAttribute("data-test-kind"),
+				row.querySelector("button")?.textContent,
+				[...row.querySelectorAll("pre")].map((entry) => entry.textContent),
+			]),
+		).toEqual([
+			["read:produce:0", "read", "free", ['"oven"', '"oven"']],
+			["inhibitor:produce:0", "inhibitor", "busy", ['"tea"']],
+			["inhibitor:produce:1", "inhibitor", "busy", []],
+		]);
+		expect(rows[2]?.textContent).toContain("No tokens tested.");
+		expect(screen.getByRole("region", { name: "Consumed inputs" }).querySelectorAll("[data-arc-id]")).toHaveLength(1);
+	};
+	const live = render(page([reserve], "live"));
+	checkTests();
+	live.rerender(page([reserve, complete], "live"));
+	checkTests();
+	live.unmount();
+	render(page([complete]));
+	checkTests();
+	expect(screen.queryByRole("region", { name: "Marking change" })).toBeNull();
+	fireEvent.click(
+		within(screen.getByRole("region", { name: "Tested conditions" })).getByRole("button", { name: "free" }),
+	);
+	expect(screen.getByRole("combobox").querySelector("option:checked")?.getAttribute("value")).toBe("place:free");
+	expect(screen.getByText("This place has no tokens.")).toBeDefined();
 });
 
 test("a reservation without started uses its operation ID and keeps the frame binding without evidence", () => {

@@ -1,12 +1,19 @@
-import { bindingProblems, valueOf } from "./binding.ts";
+import { bindingArcs, normalizedBindingProblems, valueOf } from "./binding.ts";
 import type { PlaceId, TransitionId } from "./ids.ts";
 import type { KeyedMarking, Marking } from "./marking.ts";
 import { addTokens, keyedMarking, takeExactTokens } from "./marking.ts";
-import type { ArcMovement, Binding, Place, InputArc, OutputArc, PlainTransition, Transition } from "./net.ts";
+import type { ArcMovement, TestEvidence, Binding, Place, InputArc, PlainTransition, Transition } from "./net.ts";
 import type { Result } from "./result.ts";
 import { err, ok } from "./result.ts";
 import type { Token, TokenCounts } from "./token.ts";
-import { difference, distinctTokens, keyedTokens, materializeTokenList, tokenKey } from "./token.ts";
+import {
+	difference,
+	distinctTokens,
+	keyedTokens,
+	materializeBinding,
+	materializeTokenList,
+	tokenKey,
+} from "./token.ts";
 
 /** One input place that lacks tokens the binding takes. */
 export type Shortfall = { readonly place: PlaceId; readonly missing: readonly Token[] };
@@ -18,16 +25,19 @@ export type NotABinding = {
 	readonly problems: readonly string[];
 };
 
-/** The binding is right, but input places lack the tokens it takes. */
+/** The marking lacks required tokens or holds tokens that block the binding. */
 export type NotEnabled = {
 	readonly kind: "not-enabled";
 	readonly transition: TransitionId;
 	readonly shortfalls: readonly Shortfall[];
+	/** Present only when at least one token blocks the binding. */
+	readonly inhibited?: readonly { readonly place: PlaceId; readonly token: Token }[];
 };
 
-/** True when `transition` has no consuming input arcs and can fire only from outside the net. */
+/** True when `transition` has no incoming arcs and can fire only from outside the net. */
 export function isSourceTransition(transition: Transition): boolean {
-	return transition.inputs.length === 0;
+	const { inputs, reads = [], inhibitors = [] } = transition;
+	return inputs.length === 0 && reads.length === 0 && inhibitors.length === 0;
 }
 
 /** Escapes `:` and `%` so colon-joined identifiers are total and injective for every JS string. */
@@ -42,7 +52,7 @@ export function inputArcId(transition: TransitionId, index: number): string {
 
 /**
  * Every enabled binding of `transition` in `marking`, each once. A variable takes its candidate values from the
- * places of the variable input arcs that list it. The order is fixed: variables in declaration order, then values in
+ * places of the variable input and read arcs that list it. The order is fixed: variables in declaration order, then values in
  * the order of those arcs and, within a place, in arrival order. An expression input arc's token outside its place's
  * colour set is a bug in the net, so it throws a TypeError. The transition must come from a net with no problems
  * (see `netProblems`).
@@ -56,11 +66,13 @@ export function enabledBindingsIn(transition: Transition, marking: KeyedMarking)
 	return enabledBindingsWithArcs(transition, marking).map(({ binding }) => binding);
 }
 
+export type EvaluatedInputs = { readonly arcs: readonly ArcMovement[]; readonly tests: readonly TestEvidence[] };
+
 /** Enabled bindings together with their already-evaluated per-arc demands, avoiding duplicate input evaluation. */
 export function enabledBindingsWithArcs(
 	transition: Transition,
 	marking: KeyedMarking,
-): readonly { readonly binding: Binding; readonly arcs: readonly ArcMovement[] }[] {
+): readonly (EvaluatedInputs & { readonly binding: Binding })[] {
 	const partials = Object.keys(transition.variables).reduce<readonly Binding[]>(
 		(acc, variable) => {
 			const values = candidates(transition, marking, variable);
@@ -68,11 +80,11 @@ export function enabledBindingsWithArcs(
 		},
 		[{}],
 	);
-	const enabled: { readonly binding: Binding; readonly arcs: readonly ArcMovement[] }[] = [];
+	const enabled: (EvaluatedInputs & { readonly binding: Binding })[] = [];
 	for (const binding of partials) {
 		const checked = checkEnablement(transition, binding, marking.counts);
 		if (checked.ok) {
-			enabled.push({ binding, arcs: checked.value });
+			enabled.push({ binding, ...checked.value });
 		}
 	}
 	return enabled;
@@ -89,24 +101,27 @@ export function fire(
 	binding: Binding,
 	marking: Marking,
 ): Result<Marking, NotABinding | NotEnabled> {
-	const checked = checkEnablement(transition, binding, keyedMarking(marking).counts);
+	const normalized = materializeBinding(binding, transition.id);
+	const checked = checkEnablement(transition, normalized, keyedMarking(marking).counts);
 	if (!checked.ok) {
 		return checked;
 	}
-	return ok(produce(transition, binding, consumeArcs(checked.value, marking).marking));
+	const consumed = consumeArcs(checked.value.arcs, marking);
+	return ok(applyOutputs(consumed.marking, plainOutputs(transition, normalized)));
 }
 
-/** Evaluate each plain output arc once in both engines. */
-export function outputArcTokens(transition: Transition, arc: OutputArc, binding: Binding): readonly Token[] {
-	return expressionTokens(arc.place, arc.expression(binding), `${transition.id}: output`);
+export type Output = Pick<ArcMovement, "place" | "tokens">;
+
+/** In a synchronous step only plain transitions can produce tokens. */
+export function plainOutputs(transition: Transition, binding: Binding): readonly Output[] {
+	return Array.from((transition.outputs ?? []).values(), (arc) => ({
+		place: arc.place.id,
+		tokens: expressionTokens(arc.place, arc.expression(binding), transition.id + ": output"),
+	}));
 }
 
-/** Append the output tokens after the tokens already on each place. */
-export function produce(transition: PlainTransition, binding: Binding, marking: Marking): Marking {
-	return transition.outputs.reduce(
-		(next, arc) => addTokens(next, arc.place.id, outputArcTokens(transition, arc, binding)),
-		marking,
-	);
+export function applyOutputs(marking: Marking, outputs: readonly Output[]): Marking {
+	return outputs.reduce((next, { place, tokens }) => addTokens(next, place, tokens), marking);
 }
 
 /**
@@ -117,12 +132,12 @@ export function checkEnablement(
 	transition: Transition,
 	binding: Binding,
 	counts: (place: PlaceId) => TokenCounts,
-): Result<readonly ArcMovement[], NotABinding | NotEnabled> {
-	const problems = bindingProblems(transition, binding);
+): Result<EvaluatedInputs, NotABinding | NotEnabled> {
+	const problems = normalizedBindingProblems(transition, binding);
 	if (problems.length > 0) {
 		return err({ kind: "not-a-binding", transition: transition.id, problems });
 	}
-	const arcs = inputMovements(transition, binding);
+	const arcs = normalizedInputMovements(transition, binding);
 	if (!isSourceTransition(transition) && arcs.length === 0) {
 		return err({
 			kind: "not-a-binding",
@@ -130,8 +145,9 @@ export function checkEnablement(
 			problems: [`${transition.id}: consuming transition binding takes no tokens`],
 		});
 	}
-	const failure = shortfallError(transition, demandFromArcs(arcs), counts);
-	return failure === undefined ? ok(arcs) : err(failure);
+	const tests = testEvidence(transition, binding);
+	const failure = shortfallError(transition, { arcs, tests }, counts);
+	return failure === undefined ? ok({ arcs, tests }) : err(failure);
 }
 
 /** Consumes `arcs` in order from `marking`, recording the actual FIFO-removed tokens for each arc. */
@@ -160,18 +176,27 @@ export function demandFromArcs(arcs: readonly ArcMovement[]): ReadonlyMap<PlaceI
 
 function shortfallError(
 	transition: Transition,
-	demand: ReadonlyMap<PlaceId, readonly Token[]>,
+	{ arcs, tests }: EvaluatedInputs,
 	counts: (place: PlaceId) => TokenCounts,
 ): NotEnabled | undefined {
-	const shortfalls = [...demand]
+	const reads = tests.filter((test) => test.kind === "read");
+	const shortfalls = [...demandFromArcs([...arcs, ...reads])]
 		.map(([place, wanted]) => ({ place, missing: difference(keyedTokens(wanted), counts(place)) }))
 		.filter((shortfall) => shortfall.missing.length > 0);
+	const inhibited = tests
+		.filter((test) => test.kind === "inhibitor")
+		.flatMap(({ place, tokens }) =>
+			tokens.filter((token) => counts(place).has(tokenKey(token))).map((token) => ({ place, token })),
+		);
+	if (inhibited.length > 0) {
+		return { kind: "not-enabled", transition: transition.id, shortfalls, inhibited };
+	}
 	return shortfalls.length > 0 ? { kind: "not-enabled", transition: transition.id, shortfalls } : undefined;
 }
 
 function candidates(transition: Transition, marking: KeyedMarking, variable: string): readonly Token[] {
 	return distinctTokens(
-		transition.inputs
+		bindingArcs(transition)
 			.filter((arc) => arc.variables?.includes(variable) === true)
 			.flatMap((arc) => marking.tokens(arc.place.id)),
 	);
@@ -179,9 +204,13 @@ function candidates(transition: Transition, marking: KeyedMarking, variable: str
 
 /** Per-arc consumed token movements in arc order, omitting arcs that take no tokens. */
 export function inputMovements(transition: Transition, binding: Binding): readonly ArcMovement[] {
+	return normalizedInputMovements(transition, materializeBinding(binding, transition.id));
+}
+
+export function normalizedInputMovements(transition: Transition, binding: Binding): readonly ArcMovement[] {
 	const movements: ArcMovement[] = [];
 	for (const [index, arc] of transition.inputs.entries()) {
-		const tokens = taken(transition, arc, binding);
+		const tokens = taken(transition, arc, binding, "input");
 		if (tokens.length > 0) {
 			movements.push({ arcId: inputArcId(transition.id, index), place: arc.place.id, tokens });
 		}
@@ -189,10 +218,31 @@ export function inputMovements(transition: Transition, binding: Binding): readon
 	return movements;
 }
 
-function taken(transition: Transition, arc: InputArc, binding: Binding): readonly Token[] {
+/** The stable identifier of a read or inhibitor arc in declaration order. */
+export function testArcId(transition: TransitionId, kind: TestEvidence["kind"], index: number): string {
+	return kind + ":" + escapeArcPart(transition) + ":" + String(index);
+}
+
+export function testEvidence(transition: Transition, binding: Binding): readonly TestEvidence[] {
+	function evaluate(kind: TestEvidence["kind"], arcs: readonly InputArc[]): TestEvidence[] {
+		return Array.from(arcs.values(), (arc, index) => ({
+			arcId: testArcId(transition.id, kind, index),
+			kind,
+			place: arc.place.id,
+			tokens: taken(transition, arc, binding, kind),
+		}));
+	}
+	return [...evaluate("read", transition.reads ?? []), ...evaluate("inhibitor", transition.inhibitors ?? [])];
+}
+function taken(
+	transition: Transition,
+	arc: InputArc,
+	binding: Binding,
+	side: "input" | "read" | "inhibitor",
+): readonly Token[] {
 	return arc.variables !== undefined
-		? arc.variables.map((variable) => valueOf(binding, variable))
-		: expressionTokens(arc.place, arc.expression(binding), `${transition.id}: input`);
+		? Array.from(arc.variables.values(), (variable) => valueOf(binding, variable))
+		: expressionTokens(arc.place, arc.expression(binding), `${transition.id}: ${side}`);
 }
 
 /** The tokens of an input or output arc expression. A token outside the place's colour set is a bug in the net. */

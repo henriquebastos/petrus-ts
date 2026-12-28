@@ -73,7 +73,7 @@ export function readTerms(cursor: LineReader, maxDepth: number = maxTokenDepth):
 
 function term(cursor: LineReader, maxDepth: number): Term {
 	const start = hereSpan(cursor);
-	const count = peek(cursor, 1)?.text === "*" ? countOf(cursor) : 1;
+	const weight = peek(cursor, 1)?.text === "*" ? { count: countOf(cursor), countSpan: start } : { count: 1 };
 	const value = termValue(cursor, maxDepth);
 	const next = peek(cursor);
 	if (isNumber(value) && startsTerm(next)) {
@@ -82,7 +82,7 @@ function term(cursor: LineReader, maxDepth: number): Term {
 			`\`*\` between a count and its token, as in \`2 * ()\`, or \`,\` between two terms${arcEnd(next)}`,
 		);
 	}
-	return { count, value, span: spanSince(cursor, start) };
+	return { ...weight, value, span: spanSince(cursor, start) };
 }
 
 function isNumber(value: Term["value"]): boolean {

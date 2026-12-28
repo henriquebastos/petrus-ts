@@ -1,9 +1,16 @@
-import { bindingProblems } from "./binding.ts";
+import { normalizedBindingProblems } from "./binding.ts";
 import type { NotABinding, NotEnabled } from "./fire.ts";
-import { checkEnablement, consumeArcs, escapeArcPart, expressionTokens, isSourceTransition } from "./fire.ts";
+import {
+	applyOutputs,
+	checkEnablement,
+	consumeArcs,
+	escapeArcPart,
+	expressionTokens,
+	isSourceTransition,
+} from "./fire.ts";
 import type { TransitionId } from "./ids.ts";
 import type { Marking } from "./marking.ts";
-import { addTokens, keyedMarking } from "./marking.ts";
+import { keyedMarking } from "./marking.ts";
 import type {
 	ArcMovement,
 	Binding,
@@ -12,13 +19,14 @@ import type {
 	HandlerResultArc,
 	HandlerTransition,
 	HandlerVariant,
+	TestEvidence,
 	PlainTransition,
 	Transition,
 } from "./net.ts";
 import type { Result } from "./result.ts";
 import { err, ok } from "./result.ts";
 import type { Token } from "./token.ts";
-import { tokenKey } from "./token.ts";
+import { materializeBinding, tokenKey } from "./token.ts";
 
 /** Default variant name for transitions written with concise `outputs`. */
 export const DEFAULT_VARIANT = "done";
@@ -40,6 +48,7 @@ export type NotAResult = {
 export type ReservedTransition = {
 	readonly marking: Marking;
 	readonly inputs: readonly ArcMovement[];
+	readonly tests: readonly TestEvidence[];
 };
 
 /** Marking and per-arc produced tokens returned by completing a transition or firing a source. */
@@ -71,7 +80,7 @@ export function variantsOf<V extends string = string>(
 		[DEFAULT_VARIANT]: {
 			value: unitColour,
 			domain: [null],
-			outputs: transition.outputs.map((arc) => ({
+			outputs: Array.from(transition.outputs.values(), (arc) => ({
 				place: arc.place,
 				expression: (binding) => arc.expression(binding),
 			})),
@@ -86,6 +95,8 @@ export function asInputTransition<V extends string = string>(transition: Transit
 		variables: transition.variables,
 		guard: (binding: Binding<V>) => transition.guard(binding),
 		inputs: transition.inputs,
+		...(transition.reads === undefined ? {} : { reads: transition.reads }),
+		...(transition.inhibitors === undefined ? {} : { inhibitors: transition.inhibitors }),
 		outputs: [] as const,
 	};
 	return transition.joinKeys === undefined ? base : { ...base, joinKeys: transition.joinKeys };
@@ -103,11 +114,15 @@ export function reserveTransition(
 	if (isSourceTransition(transition)) {
 		throw new Error(`${transition.id}: source transition cannot be reserved`);
 	}
-	const checked = checkEnablement(transition, binding, keyedMarking(marking).counts);
+	const checked = checkEnablement(
+		transition,
+		materializeBinding(binding, transition.id),
+		keyedMarking(marking).counts,
+	);
 	if (!checked.ok) {
 		return checked;
 	}
-	return ok(consumeArcs(checked.value, marking));
+	return ok({ ...consumeArcs(checked.value.arcs, marking), tests: checked.value.tests });
 }
 
 /** Lists why `result` cannot complete `transition`. An empty list means the variant and value are valid. */
@@ -132,20 +147,14 @@ export function completeTransition(
 	return complete(transition, binding, result, marking);
 }
 
-/**
- * Fires a source (environment) transition atomically: verifies enablement against `marking`, validates `result`,
- * evaluates the chosen variant's output arcs, and adds their tokens to `marking`.
- */
+/** A source validates its binding and result without inspecting any place. */
 export function fireSource(
 	transition: Transition,
 	binding: Binding,
 	result: HandlerResult,
 	marking: Marking,
-): Result<CompletedTransition, NotABinding | NotEnabled | NotAResult> {
-	if (!isSourceTransition(transition)) {
-		throw new Error(`${transition.id}: not a source transition`);
-	}
-	// A source has no inputs. Completion checks the binding, including the guard.
+): Result<CompletedTransition, NotABinding | NotAResult> {
+	if (!isSourceTransition(transition)) throw new Error(transition.id + ": not a source transition");
 	return complete(transition, binding, result, marking);
 }
 
@@ -166,7 +175,8 @@ export function evaluateCompletion(
 	binding: Binding,
 	result: HandlerResult,
 ): Result<readonly ArcMovement[], NotABinding | NotAResult> {
-	const bindingIssues = bindingProblems(transition, binding);
+	const normalized = materializeBinding(binding, transition.id);
+	const bindingIssues = normalizedBindingProblems(transition, normalized);
 	if (bindingIssues.length > 0) {
 		return err({ kind: "not-a-binding", transition: transition.id, problems: bindingIssues });
 	}
@@ -174,7 +184,7 @@ export function evaluateCompletion(
 	if (!resolved.ok) {
 		return err({ kind: "not-a-result", transition: transition.id, problems: resolved.error });
 	}
-	return ok(outputMovements(transition, result.variant, resolved.value.outputs, binding, result.value));
+	return ok(outputMovements(transition, result.variant, resolved.value.outputs, normalized, result.value));
 }
 
 function outputMovements(
@@ -196,10 +206,6 @@ function outputMovements(
 		}
 	}
 	return movements;
-}
-
-function applyOutputs(marking: Marking, outputs: readonly ArcMovement[]): Marking {
-	return outputs.reduce((next, movement) => addTokens(next, movement.place, movement.tokens), marking);
 }
 
 function lookupDeclaredVariant(transition: Transition, name: unknown): HandlerVariant | undefined {

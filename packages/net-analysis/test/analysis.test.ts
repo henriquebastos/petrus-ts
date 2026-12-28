@@ -1,6 +1,17 @@
 import { fc, test } from "@fast-check/vitest";
 import { describe, expect } from "vitest";
-import type { BindingElement, ColourSet, Marking, Net, Place, PlaceId, Token, Transition } from "@petrus/petri-net";
+import type {
+	Binding,
+	BindingElement,
+	ColourSet,
+	Marking,
+	Net,
+	Place,
+	PlaceId,
+	Token,
+	Transition,
+	PlainTransition,
+} from "@petrus/petri-net";
 import {
 	enabledElements,
 	fire,
@@ -55,7 +66,7 @@ const enter: Transition<"p" | "l"> = {
 	outputs: [{ place: inside, expression: ({ p }) => [p] }],
 };
 
-function leave(givesLockBack: boolean): Transition<"p"> {
+function leave(givesLockBack: boolean): PlainTransition<"p"> {
 	return {
 		id: transitionId("leave"),
 		variables: { p: processColour },
@@ -186,6 +197,91 @@ describe("examples", () => {
 		expect(space.parents[1]?.element).toStrictEqual(element("enter", { p: "p1", l: "lock" }));
 		expect(noDeadTransitions(space)).toStrictEqual({ status: "proved" });
 		expect(noDeadTransitions(exploreStateSpace(net, initial, { maxStates: 1 })).status).toBe("unknown");
+	});
+
+	test("a read and an unchanged input loop back to the initial state", () => {
+		const see: Transition = {
+			id: transitionId("see"),
+			variables: {},
+			guard: () => true,
+			inputs: [{ place: waiting, expression: () => ["p1"] }],
+			reads: [{ place: mutex, expression: () => ["lock"] }],
+			outputs: [{ place: waiting, expression: () => ["p1"] }],
+		};
+		const space = exploreStateSpace(
+			{ places: [mutex, waiting], transitions: [see] },
+			{ [mutex.id]: ["lock"], [waiting.id]: ["p1"] },
+			{ maxStates: 1 },
+		);
+		expect(space.complete).toBe(true);
+		expect(space.markings).toHaveLength(1);
+		expect(space.successors).toStrictEqual([[{ from: 0, to: 0, element: element("see", {}) }]]);
+	});
+
+	test("takes no pump whose added tokens an inhibitor arc of the pump tests", () => {
+		const count = unitPlace("count");
+		const inhibitors = [{ place: finished, expression: ({ p }: Binding<"p">) => [p] }];
+		Object.defineProperty(inhibitors, Symbol.iterator, { value: () => [][Symbol.iterator]() });
+		const reserve: Transition<"p"> = {
+			id: transitionId("reserve"),
+			variables: { p: processColour },
+			guard: () => true,
+			inputs: [{ place: waiting, variables: ["p"] }],
+			inhibitors,
+			outputs: [{ place: inside, expression: ({ p }) => [p] }],
+		};
+		const record: Transition<"p"> = {
+			...leave(false),
+			id: transitionId("record"),
+			outputs: [
+				{ place: waiting, expression: ({ p }) => [p] },
+				{ place: finished, expression: ({ p }) => [p] },
+				{ place: count, expression: () => [null] },
+			],
+		};
+		const drain = plainTransition("drain", [[count, 1]], []);
+		const net: Net = { places: [count, waiting, inside, finished], transitions: [reserve, record, drain] };
+		const start = { [waiting.id]: ["p2"] };
+		expect(boundedness(exploreStateSpace(net, start, { maxStates: 3 }))).toStrictEqual({
+			status: "unknown",
+			reason:
+				"the search stopped at its limit of 3 states before it found every reachable marking. The inhibitor arc from (finished) to [reserve] prevents a sequence that adds tokens from repeating",
+		});
+		expect(boundedness(exploreStateSpace(net, start, limits)).status).toBe("proved");
+	});
+
+	test("a pump may add another key on the tested place, even if the prefix tests the added key", () => {
+		const once: Transition = {
+			id: transitionId("once"),
+			variables: {},
+			guard: () => true,
+			inputs: [{ place: mutex, expression: () => ["lock"] }],
+			inhibitors: [
+				{
+					place: finished,
+					expression() {
+						return this.place === finished ? ["p1"] : [];
+					},
+				},
+			],
+			outputs: [
+				{ place: mutex, expression: () => ["lock"] },
+				{ place: finished, expression: () => ["p1"] },
+			],
+		};
+		const again: Transition = {
+			...once,
+			id: transitionId("again"),
+			reads: [{ place: finished, expression: () => ["p1"] }],
+			inhibitors: [{ place: finished, expression: () => ["p2"] }],
+		};
+		const net: Net = { places: [mutex, finished], transitions: [once, again] };
+		expect(boundedness(exploreStateSpace(net, { [mutex.id]: ["lock"] }, { maxStates: 3 }))).toStrictEqual({
+			status: "refuted",
+			place: finished.id,
+			prefix: [element("once", {})],
+			pump: [element("again", {})],
+		});
 	});
 
 	test("cannot decide a counter whose markings never cover each other, nor checks that need every marking", () => {
@@ -517,14 +613,14 @@ describe("properties on place/transition nets, against an independent model", ()
 			const space = exploreStateSpace(net, start, { maxStates: 400 });
 			const deadlock = deadlockFreedom(space, () => false);
 			const stops = (vector: readonly number[]): boolean =>
-				model.transitions.every(({ pre }) => !enables(vector, pre));
+				model.transitions.every((transition) => !enables(vector, transition));
 			expect(deadlock.status).toBe(vectors.some(stops) ? "refuted" : "proved");
 			if (deadlock.status === "refuted") {
 				expect(enabledElements(net, replay(net, start, deadlock.path))).toStrictEqual([]);
 				expect(deadlock.path).toHaveLength(leastDistance(reachable, stops) ?? -1);
 			}
-			const dead = model.transitions.flatMap(({ pre }, index) =>
-				vectors.some((vector) => enables(vector, pre)) ? [] : [transitionId(`t${String(index)}`)],
+			const dead = model.transitions.flatMap((transition, index) =>
+				vectors.some((vector) => enables(vector, transition)) ? [] : [transitionId(`t${String(index)}`)],
 			);
 			expect(noDeadTransitions(space)).toStrictEqual(
 				dead.length === 0 ? { status: "proved" } : { status: "refuted", transitions: dead },

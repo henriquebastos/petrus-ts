@@ -1,5 +1,15 @@
 import fc from "fast-check";
-import type { ColourSet, Marking, Net, Place, PlaceId, PlainTransition, Token, TransitionId } from "@petrus/petri-net";
+import type {
+	ColourSet,
+	ExpressionInputArc,
+	Marking,
+	Net,
+	Place,
+	PlaceId,
+	PlainTransition,
+	Token,
+	TransitionId,
+} from "@petrus/petri-net";
 import { DEFAULT_VARIANT, placeId, tokensAt, transitionId } from "@petrus/petri-net";
 import type { BoundaryIncidence, HandlerIncidence } from "../src/index.ts";
 
@@ -37,9 +47,16 @@ export function unitMarking(counts: readonly (readonly [Place, number])[]): Mark
 /** The places of generated nets. Two names are properties of every plain object. */
 export const ptPlaces: readonly Place[] = ["a", "b", "constructor", "__proto__"].map(unitPlace);
 
+type PtTransition = {
+	readonly pre: readonly number[];
+	readonly post: readonly number[];
+	readonly read: number | null;
+	readonly inhibit: number | null;
+};
+
 /** A place/transition net as plain numbers: the independent model of the tests. */
 export type PtNet = {
-	readonly transitions: readonly { readonly pre: readonly number[]; readonly post: readonly number[] }[];
+	readonly transitions: readonly PtTransition[];
 	readonly initial: readonly number[];
 };
 
@@ -47,9 +64,14 @@ const counts = fc.array(fc.integer({ min: 0, max: 2 }), { minLength: ptPlaces.le
 
 const nonZeroCounts = counts.filter((row) => row.some((value) => value > 0));
 
-/** Small place/transition nets whose transitions consume at least one token, bounded or not. */
+const testedPlace = fc.option(fc.integer({ min: 0, max: ptPlaces.length - 1 }), { freq: 2 });
+
+/** Small place/transition nets, bounded or not, with optional read and inhibitor arcs. */
 export const ptNetArbitrary: fc.Arbitrary<PtNet> = fc.record({
-	transitions: fc.array(fc.record({ pre: nonZeroCounts, post: counts }), { minLength: 1, maxLength: 4 }),
+	transitions: fc.array(fc.record({ pre: nonZeroCounts, post: counts, read: testedPlace, inhibit: testedPlace }), {
+		minLength: 1,
+		maxLength: 4,
+	}),
 	initial: counts,
 });
 
@@ -57,12 +79,16 @@ export const ptNetArbitrary: fc.Arbitrary<PtNet> = fc.record({
 export function toNet(model: PtNet): { readonly net: Net; readonly initial: Marking } {
 	const pairs = (row: readonly number[]): readonly (readonly [Place, number])[] =>
 		ptPlaces.map((place, index) => [place, row[index] ?? 0] as const).filter(([, count]) => count > 0);
+	const testAt = (at: number | null): readonly ExpressionInputArc[] =>
+		ptPlaces.flatMap((place, index) => (index === at ? [{ place, expression: () => [null] }] : []));
 	return {
 		net: {
 			places: ptPlaces,
-			transitions: model.transitions.map(({ pre, post }, index) =>
-				plainTransition(`t${String(index)}`, pairs(pre), pairs(post)),
-			),
+			transitions: model.transitions.map(({ pre, post, read, inhibit }, index) => ({
+				...plainTransition(`t${String(index)}`, pairs(pre), pairs(post)),
+				reads: testAt(read),
+				inhibitors: testAt(inhibit),
+			})),
 		},
 		initial: unitMarking(pairs(model.initial)),
 	};
@@ -99,14 +125,16 @@ export function leastDistance(
 	return states.find(({ vector }) => matches(vector))?.distance;
 }
 
-/** Whether a transition with `pre` is enabled at `vector`. */
-export function modelEnables(vector: readonly number[], pre: readonly number[]): boolean {
-	return vector.every((count, place) => count >= (pre[place] ?? 0));
+/** The read adds one to the demand. An inhibitor needs an empty place. */
+export function modelEnables(vector: readonly number[], { pre, read, inhibit }: PtTransition): boolean {
+	return vector.every(
+		(count, place) => count >= (pre[place] ?? 0) + Number(place === read) && (place !== inhibit || count === 0),
+	);
 }
 
 function modelSuccessors(model: PtNet, vector: readonly number[]): readonly (readonly number[])[] {
 	return model.transitions
-		.filter(({ pre }) => modelEnables(vector, pre))
+		.filter((transition) => modelEnables(vector, transition))
 		.map(({ pre, post }) => vector.map((count, place) => count - (pre[place] ?? 0) + (post[place] ?? 0)));
 }
 

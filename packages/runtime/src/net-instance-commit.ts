@@ -5,6 +5,7 @@ import type {
 	IndexedMarking,
 	Marking,
 	Net,
+	InputArc,
 	SelectionPolicy,
 	Token,
 	Transition,
@@ -20,10 +21,13 @@ import {
 	enabledElementsIndexed,
 	fireSource,
 	indexMarking,
+	inputArcId,
 	isSourceTransition,
 	markingProblems,
 	placeId,
 	reserveStepIndexed,
+	testArcId,
+	matchesReadBinding,
 	resultProblems,
 	transitionId,
 } from "@petrus/petri-net";
@@ -38,12 +42,14 @@ import {
 	jsonDenseArray,
 	jsonObject,
 	markingOf,
+	parseTokens,
 	netInstanceRecord,
 	readNetInstanceSnapshot,
 	replayMarkingJournal,
 	storeCompleted,
 	storeEnabled,
 	storeMovements,
+	storeTests,
 } from "./net-instance-record.ts";
 import type {
 	CompletedFiring,
@@ -71,6 +77,7 @@ export type NetInstanceParts = {
 	readonly startLimit: number;
 	readonly net: Net;
 	readonly transitionsById: ReadonlyMap<TransitionId, Transition>;
+	readonly testIds: ReadonlySet<string>;
 	readonly policy: SelectionPolicy;
 	readonly cache: NetInstanceCache;
 };
@@ -130,14 +137,87 @@ export function assertInitialization(parts: NetInstanceParts, stored: Readonly<N
 }
 
 function checkStoredHeader(parts: NetInstanceParts, stored: Readonly<NetInstanceRecord>): void {
-	assertStoredInstance(stored);
+	assertStoredInstance(stored, parts.testIds);
 	if (stored.model !== EXECUTION_MODEL) {
 		throw new BrokenNetInstance(
 			`the instance uses execution model ${stored.model}; create a fresh ${EXECUTION_MODEL} instance`,
 		);
 	}
 	checkIdentity(parts, stored);
+	checkFiringEvidence(parts, stored);
 	checkedStoredBudget(stored.initialized, stored.budget, initialBudget(parts));
+}
+
+/** Validate reservation evidence against the authored arcs, never against the current marking. */
+function checkFiringEvidence(parts: NetInstanceParts, stored: Readonly<NetInstanceRecord>): void {
+	for (const firing of Object.values(stored.activeFirings)) checkFiringTests(parts, firing);
+	const change = stored.lastChange;
+	if (change === null) return;
+	for (const firing of change.completed) {
+		if (change.kind === "external") checkStoredSource(parts, firing.transition);
+		else checkFiringTests(parts, firing);
+	}
+}
+
+function checkStoredSource(parts: NetInstanceParts, name: string): void {
+	const transition = parts.transitionsById.get(transitionId(name));
+	if (transition === undefined || !isSourceTransition(transition))
+		throw new BrokenNetInstance("no source transition " + name + " in net");
+}
+
+type TestedFiring = Pick<StoredActiveFiring, "id" | "transition" | "tests" | "binding" | "inputs">;
+
+function checkConsumingArcs(transition: Transition, firing: TestedFiring): void {
+	// An empty input expression leaves no movement, but later arcs keep their declaration indices.
+	let matched = 0;
+	Array.prototype.forEach.call(transition.inputs, (arc: InputArc, index: number) => {
+		const input = firing.inputs[matched];
+		if (input?.arcId === inputArcId(transition.id, index) && input.place === arc.place.id) matched += 1;
+	});
+	if (matched !== firing.inputs.length) throw new BrokenNetInstance("invalid consuming arcs for " + firing.id);
+}
+
+function checkFiringTests(parts: NetInstanceParts, firing: TestedFiring): void {
+	const transition = requireConsuming(parts, firing.transition);
+	const { reads = [], inhibitors = [] } = transition;
+	if (firing.tests.length !== reads.length + inhibitors.length) {
+		throw new BrokenNetInstance("wrong test count for " + firing.id);
+	}
+	checkConsumingArcs(transition, firing);
+	Array.prototype.forEach.call(reads, (arc: InputArc, index: number) => {
+		checkTest(firing, arc, "read", index, 0);
+	});
+	Array.prototype.forEach.call(inhibitors, (arc: InputArc, index: number) => {
+		checkTest(firing, arc, "inhibitor", index, reads.length);
+	});
+}
+
+function checkTest(
+	firing: TestedFiring,
+	arc: InputArc,
+	kind: TestEvidence["kind"],
+	index: number,
+	offset: number,
+): void {
+	const test = firing.tests[offset + index];
+	const id = testArcId(transitionId(firing.transition), kind, index);
+	if (test?.arcId !== id || test.kind !== kind || test.place !== arc.place.id) {
+		throw new BrokenNetInstance("test does not match " + id);
+	}
+	checkTestTokens(firing, arc, test);
+}
+
+function checkTestTokens(firing: TestedFiring, arc: InputArc, test: TestEvidence): void {
+	const tokens = parseTokens(test.tokens);
+	if (!tokens.every((token) => arc.place.colourSet.contains(token))) {
+		throw new BrokenNetInstance("invalid token on " + test.arcId);
+	}
+	const variables = arc.variables;
+	if (variables === undefined) return;
+
+	if (!matchesReadBinding(variables, firing.binding, tokens)) {
+		throw new BrokenNetInstance("wrong read binding on " + test.arcId);
+	}
 }
 
 function checkIdentity(parts: NetInstanceParts, stored: Readonly<NetInstanceRecord>): void {
@@ -219,7 +299,7 @@ function writeInitializedDraft(
 }
 
 /**
- * Applies an ordered atomic batch of host-supplied source events against intermediate markings.
+ * Validates an ordered source batch before opening the draft, then appends all its outputs atomically.
  * Multiple `deliverInTx` calls in one transaction accumulate into one combined `external` change.
  * Downstream inspection errors are persisted in `enabled` rather than rejecting valid arrivals.
  */
@@ -286,7 +366,7 @@ function evaluateSource(parts: NetInstanceParts, event: SourceEvent, at: number)
 	const binding = jsonObject(event.binding ?? {});
 	const result = event.result ?? DEFAULT_RESULT;
 	const fired = fireSource(transition, binding, result, emptyMarking);
-	if (!fired.ok) throw new Error(`cannot fire source ${transition.id}: ${sourceErrorText(fired.error)}`);
+	if (!fired.ok) throw new Error(`cannot fire source ${transition.id}: ${fired.error.problems.join("; ")}`);
 	return {
 		transition: transition.id,
 		binding,
@@ -372,10 +452,6 @@ function requireSource(parts: NetInstanceParts, id: TransitionId): Transition {
 		throw new Error(`transition ${id} has consuming inputs and cannot be fired as a host source`);
 	}
 	return transition;
-}
-
-function sourceErrorText(error: { readonly kind: string; readonly problems?: readonly string[] }): string {
-	return error.problems !== undefined ? error.problems.join("; ") : error.kind;
 }
 
 function commitPreparedDelivery(
@@ -508,7 +584,7 @@ async function recordReservations(
 			binding,
 			startedAt: at,
 			inputs: storeMovements(item.inputs),
-			tests: [],
+			tests: storeTests(item.tests),
 			coordinatorTaskId,
 		};
 		startedIds.push(id);

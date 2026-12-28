@@ -24,13 +24,18 @@ test.concurrent("an `export *` of a node:sqlite module in the petri-net root bre
 	);
 	const run = await runScript(script, [], root);
 	expect(run.exitCode).toBe(1);
-	expect(run.stderr).toContain("packages/petri-net/src/index.ts reaches 17 files, budget 16");
-	expect(run.stderr).toContain("packages/net-analysis/src/index.ts reaches 27 files, budget 26");
-	expect(run.stderr).toContain("packages/net-text/src/index.ts reaches 31 files, budget 30");
-	expect(run.stderr).toContain("packages/net-play/src/index.ts reaches 37 files, budget 36");
-	expect(run.stderr).toContain("packages/net-check/src/index.ts reaches 52 files, budget 51");
-	expect(run.stderr).toContain("packages/runtime/src/index.ts reaches 27 files, budget 26");
-	expect(run.stderr).toContain("packages/drivers/src/index.ts reaches 39 files, budget 38");
+	expect(run.stderr).toContain("packages/petri-net/src/index.ts reaches 18 files, budget 17");
+	expect(run.stderr).toContain("packages/net-analysis/src/index.ts reaches 28 files, budget 27");
+	expect(run.stderr).toContain("packages/net-text/src/index.ts reaches 32 files, budget 31");
+	expect(run.stderr).toContain("packages/net-play/src/index.ts reaches 38 files, budget 37");
+	expect(run.stderr).toContain("packages/net-check/src/index.ts reaches 53 files, budget 52");
+	expect(run.stderr).toContain("packages/runtime/src/index.ts reaches 28 files, budget 27");
+	expect(run.stderr).toContain("packages/drivers/src/index.ts reaches 40 files, budget 39");
+	expect(run.stderr).toContain("packages/net-view-model/src/index.ts reaches 25 files, budget 24");
+	expect(run.stderr).toContain("packages/runtime-replay/src/index.ts reaches 28 files, budget 27");
+	expect(run.stderr).toContain("packages/net-viewer-react/src/index.ts reaches 39 files, budget 38");
+	expect(run.stderr).toContain("packages/host/src/index.ts reaches 110 files, budget 109");
+	expect(run.stderr).toContain("packages/antigravity/src/index.ts reaches 133 files, budget 132");
 	expect(run.stderr).toContain("packages/petri-net/src/index.ts must not reach /^node:/:\n    node:sqlite");
 	expect(run.stderr).toContain("packages/net-analysis/src/index.ts must not reach /^node:/:\n    node:sqlite");
 	expect(run.stderr).toContain("packages/net-text/src/index.ts must not reach /^node:/:\n    node:sqlite");
@@ -52,7 +57,7 @@ test.concurrent("an `export *` of a view package from the drivers root fails the
 	);
 	const run = await runScript(script, [], root);
 	expect(run.exitCode).toBe(1);
-	expect(run.stderr).toContain("packages/drivers/src/index.ts reaches 44 files, budget 38:");
+	expect(run.stderr).toContain("packages/drivers/src/index.ts reaches 46 files, budget 39:");
 	expect(run.stderr).toContain(
 		[
 			"packages/drivers/src/index.ts must not reach /^packages\\/(net-view-model|net-layout|runtime-replay|net-viewer-react)\\//:",
@@ -62,6 +67,7 @@ test.concurrent("an `export *` of a view package from the drivers root fails the
 			"    packages/net-view-model/src/model.ts",
 			"    packages/net-view-model/src/projection.ts",
 			"    packages/net-view-model/src/recording.ts",
+			"    packages/net-view-model/src/test-evidence.ts",
 		].join("\n"),
 	);
 });
@@ -78,7 +84,7 @@ test.concurrent("an `export *` of @petrus/net-text from the drivers root fails t
 	);
 	const run = await runScript(script, [], root);
 	expect(run.exitCode).toBe(1);
-	expect(run.stderr).toContain("packages/drivers/src/index.ts reaches 52 files, budget 38:");
+	expect(run.stderr).toContain("packages/drivers/src/index.ts reaches 53 files, budget 39:");
 	expect(run.stderr).toContain(
 		[
 			"packages/drivers/src/index.ts must not reach /^packages\\/net-text\\//:",

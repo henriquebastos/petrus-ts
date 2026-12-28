@@ -17,7 +17,7 @@ versions, tasks and driver validators before `harness.resume()`.
 
 ## 2 Deliver source events
 
-A source is a transition with no consuming inputs. After initialization, send events to sources rather than
+A source is a transition with no incoming arcs. After initialization, send events to sources rather than
 adding tokens to places. In this example, `arrive` puts each order on `ready` for `finish` to consume.
 This `deliver` RPC request fires `arrive` twice without an intervening selection:
 
@@ -35,7 +35,7 @@ This `deliver` RPC request fires `arrive` twice without an intervening selection
 
 Send at least one event. An omitted `binding` means `{}`. An omitted `result` means
 `{ variant: "done", value: null }`. The runtime checks each source, binding, guard and result in order
-against the marking left by the preceding events. Each source starts and completes with its own firing ID,
+without reading the marking. It appends outputs in event order. Each source starts and completes with its own firing ID,
 without a worker or start credit. One bad event rejects the whole batch.
 
 The commit includes the source effects, receipt and selection request. `applied` acknowledges that commit,

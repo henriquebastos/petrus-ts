@@ -2,7 +2,10 @@ import fc from "fast-check";
 import { describe, expect, test, vi } from "vitest";
 import type {
 	ArcMovement,
+	TestEvidence,
+	InputArc,
 	Binding,
+	BindingElement,
 	ColourSet,
 	HandlerTransition,
 	Marking,
@@ -15,7 +18,10 @@ import type {
 	Transition,
 } from "../src/index.ts";
 import {
+	matchesReadBinding,
 	asInputTransition,
+	bindingProblems,
+	inputMovements,
 	completeTransition,
 	completeTransitionIndexed,
 	DEFAULT_RESULT,
@@ -31,6 +37,7 @@ import {
 	fireStep,
 	indexMarking,
 	inputArcId,
+	testArcId,
 	isHandlerTransition,
 	isSourceTransition,
 	markingOfIndexed,
@@ -48,7 +55,18 @@ import {
 } from "../src/index.ts";
 import { canonical, markingArbitrary, netArbitrary, places, policyArbitrary } from "./arbitraries.ts";
 import type { Model } from "./model-property.ts";
-import { modelEnables, ownTokens } from "./model-property.ts";
+import { modelAllocation, modelBindings, modelGive, ownTokens } from "./model-property.ts";
+
+class Hidden<T> extends Array<T> {
+	override [Symbol.iterator](): ArrayIterator<T> {
+		return [].values();
+	}
+}
+function hidden<T>(...items: T[]): readonly T[] {
+	const list = new Hidden<T>();
+	list.push(...items);
+	return Object.freeze(list);
+}
 
 const number: ColourSet = { name: "Number", contains: (token) => typeof token === "number" };
 const text: ColourSet = { name: "Text", contains: (token) => typeof token === "string" };
@@ -57,6 +75,47 @@ const unit: ColourSet = { name: "Unit", contains: (token) => token === null };
 const work: Place = { id: placeId("work"), colourSet: number };
 const done: Place = { id: placeId("done"), colourSet: text };
 const audit: Place = { id: placeId("audit"), colourSet: number };
+
+const signTest: PlainTransition<"x"> = {
+	id: transitionId("route"),
+	variables: { x: number },
+	guard: () => true,
+	inputs: [{ place: work, variables: ["x"] }],
+	inhibitors: [{ place: audit, expression: ({ x }) => [Object.is(x, -0) ? 1 : 2] }],
+	outputs: [{ place: done, expression: ({ x }) => [Object.is(x, -0) ? "wrong" : "zero"] }],
+};
+
+test.each([1, 2])("direct and enumerated bindings test the same zero with blocker %i", (blocker) => {
+	const marking = { work: [-0], audit: [blocker] };
+	const binding = { x: -0 };
+	const allowed = blocker === 1;
+	expect(enabledBindings(signTest, marking)).toStrictEqual(allowed ? [{ x: 0 }] : []);
+	expect(fire(signTest, binding, marking).ok).toBe(allowed);
+	expect(reserveTransition(signTest, binding, marking).ok).toBe(allowed);
+});
+
+test("explicit bindings normalize zero once before guards, tests and outputs", () => {
+	let reads = 0;
+	const binding = {
+		get x() {
+			reads++;
+			return -0;
+		},
+	};
+	const guarded: PlainTransition<"x"> = { ...signTest, guard: ({ x }) => Object.is(x, 0) };
+	expect(bindingProblems(guarded, binding)).toStrictEqual([]);
+	expect(inputMovements(guarded, binding)).toMatchObject([{ tokens: [0] }]);
+	expect(fire(guarded, binding, { [work.id]: [-0] })).toStrictEqual({ ok: true, value: { done: ["zero"] } });
+	expect(reserveTransition(guarded, binding, { [work.id]: [-0] })).toMatchObject({
+		ok: true,
+		value: { inputs: [{ tokens: [-0] }], tests: [{ tokens: [2] }] },
+	});
+	const outcome = { ok: true, value: { outputs: [{ tokens: ["zero"] }] } };
+	const net = { places: [work, audit, done], transitions: [guarded] };
+	expect(completeTransition(guarded, binding, DEFAULT_RESULT, {})).toMatchObject(outcome);
+	expect(completeTransitionIndexed(guarded, binding, DEFAULT_RESULT, indexMarking(net, {}))).toMatchObject(outcome);
+	expect(reads).toBe(6);
+});
 
 const review: HandlerTransition<"x"> = {
 	id: transitionId("review"),
@@ -120,7 +179,7 @@ const plainSource: PlainTransition<never> = {
 const net: Net = { places: [work, done, audit], transitions: [ingest, finish, review] };
 
 describe("unified transitions, sources, reservations, and completions in @petrus/petri-net", () => {
-	test("classifies sources by absence of consuming input arcs and distinguishes explicit variants", () => {
+	test("classifies sources by absence of incoming arcs and distinguishes explicit variants", () => {
 		expect(isSourceTransition(ingest)).toBe(true);
 		expect(isSourceTransition(plainSource)).toBe(true);
 		expect(isSourceTransition(finish)).toBe(false);
@@ -144,6 +203,8 @@ describe("unified transitions, sources, reservations, and completions in @petrus
 		expect(projected.variables).toBe(methodHandler.variables);
 		expect(projected.joinKeys).toBe(methodHandler.joinKeys);
 		expect(projected.inputs).toBe(methodHandler.inputs);
+		expect(Object.hasOwn(projected, "reads")).toBe(false);
+		expect(Object.hasOwn(projected, "inhibitors")).toBe(false);
 		expect(projected.outputs).toStrictEqual([]);
 		expect("variants" in projected).toBe(false);
 		expect(projected.guard({ x: 2 })).toBe(true);
@@ -157,6 +218,7 @@ describe("unified transitions, sources, reservations, and completions in @petrus
 			ok: true,
 			value: {
 				marking: { [work.id]: [5] },
+				tests: [],
 				inputs: [{ arcId: inputArcId(review.id, 0), place: work.id, tokens: [2] }],
 			},
 		});
@@ -287,6 +349,234 @@ describe("unified transitions, sources, reservations, and completions in @petrus
 		);
 	});
 
+	test("reads and inhibitors require a consuming input even when a transition has outputs", () => {
+		const checks = [{ place: work, expression: () => [2] }];
+		for (const transition of [plainSource, ingest]) {
+			expect(isSourceTransition({ ...transition, reads: [], inhibitors: [] })).toBe(true);
+			for (const tests of [{ reads: checks }, { inhibitors: checks }, { reads: checks, inhibitors: checks }]) {
+				const invalid = { ...transition, ...tests };
+				expect(netProblems({ ...net, transitions: [invalid] })).toStrictEqual([
+					invalid.id + ": read and inhibitor arcs require a consuming input",
+				]);
+				expect(isSourceTransition(invalid)).toBe(false);
+				expect(() => fireSource(invalid, {}, DEFAULT_RESULT, {})).toThrow("not a source transition");
+				const indexed = indexMarking(net, {});
+				expect(() => fireSourceIndexed(invalid, {}, DEFAULT_RESULT, indexed)).toThrow("not a source transition");
+				expect(markingOfIndexed(indexed)).toStrictEqual({});
+			}
+		}
+	});
+
+	test.each(["inputs", "reads"])(
+		"the indexed entries of %s supply bindings even with a different iterator",
+		(field) => {
+			const permit = { id: placeId("permit"), colourSet: number };
+			const variable = { place: field === "inputs" ? work : permit, variables: ["x"] };
+			const arcs = Object.freeze(
+				Object.defineProperty([variable], Symbol.iterator, {
+					value: () => [{ place: audit, variables: ["x"] }].values(),
+				}),
+			);
+			const issue: PlainTransition = {
+				id: transitionId("issue"),
+				guard: () => true,
+				variables: { x: number },
+				inputs: field === "inputs" ? arcs : [{ place: work, expression: () => [1] }],
+				reads: field === "reads" ? arcs : [],
+				outputs: [{ place: audit, expression: () => [1] }],
+			};
+			const net = { places: [work, permit, audit], transitions: [issue] };
+			const start = { work: [1], permit: [1] };
+			expect(netProblems(net)).toStrictEqual([]);
+			expect(reserveTransition(issue, { x: 1 }, start).ok).toBe(true);
+			expect(enabledBindings(issue, start)).toStrictEqual([{ x: 1 }]);
+			expect(
+				modelBindings(
+					new Map([
+						[work.id, [1]],
+						[permit.id, [1]],
+					]),
+					issue,
+				),
+			).toStrictEqual([{ x: 1 }]);
+			const pure = reserveStep(net, start, definitionOrder);
+			expect(pure.reserved).toHaveLength(1);
+			expect(reserveStepIndexed(indexMarking(net, start), definitionOrder).reserved).toStrictEqual(pure.reserved);
+		},
+	);
+
+	test.each(["variables", "reads", "inhibitors", "outputs", "transitions", "tokens"])(
+		"an array subclass cannot hide %s from a firing",
+		(field) => {
+			const items = <T>(name: string, item: T): readonly T[] => (field === name ? hidden(item) : [item]);
+			const issue: PlainTransition = {
+				id: transitionId("issue"),
+				variables: { x: number },
+				guard: () => true,
+				inputs: [
+					{ place: work, variables: items("variables", "x") },
+					{ place: work, expression: () => items("tokens", 2) },
+				],
+				reads: items("reads", { place: done, expression: () => items("tokens", "ok") }),
+				inhibitors: items("inhibitors", { place: audit, expression: () => [1] }),
+				outputs: items("outputs", { place: audit, expression: () => items("tokens", 1) }),
+			};
+			const net = { places: [work, done, audit], transitions: items("transitions", issue) };
+			const start = { work: [1, 2], done: ["ok"] };
+			const model: Model = { tokens: new Map([[work.id, [1, 2]]]) };
+			expect(modelBindings(model.tokens, issue)).toStrictEqual([]);
+			modelGive(model, issue, { x: 1 });
+			expect(model.tokens.get(audit.id)).toStrictEqual([1]);
+			expect(reserveTransition(issue, { x: 1 }, { [work.id]: [1, 2] }).ok).toBe(false);
+			expect(reserveTransition(issue, { x: 1 }, { ...start, [audit.id]: [1] }).ok).toBe(false);
+			const step = reserveStep(net, start, definitionOrder);
+			expect(step.reserved[0]?.tests).toHaveLength(2);
+			model.tokens.delete(audit.id);
+			model.tokens.set(done.id, ["ok"]);
+			expect(oracleReserve(model, net, definitionOrder)).toStrictEqual(step.reserved);
+			expect(model.tokens.get(work.id)).toStrictEqual([]);
+			expect(reserveStepIndexed(indexMarking(net, start), definitionOrder).reserved).toStrictEqual(step.reserved);
+			const synchronous = stepIndexed(indexMarking(net, start), definitionOrder);
+			expect(markingOfIndexed(synchronous.indexed)).toStrictEqual({ done: ["ok"], audit: [1] });
+		},
+	);
+
+	test("a variable list that freezes on construction supplies a read and matches its evidence", () => {
+		class Names extends Array<string> {
+			constructor(name: string) {
+				super(name);
+				Object.freeze(this);
+			}
+		}
+		const names = new Names("x");
+		const send = {
+			...finish,
+			variables: { x: number, msg: text },
+			guard: () => true,
+			reads: [{ place: work, variables: names }],
+			outputs: [],
+		};
+		expect(matchesReadBinding(names, { x: 1 }, [1])).toBe(true);
+		expect(netProblems({ places: [done, work, audit], transitions: [send] })).toStrictEqual([]);
+	});
+
+	test("all four step APIs accept a policy result that freezes itself during construction", () => {
+		class Selection extends Array<BindingElement> {
+			constructor(...items: BindingElement[]) {
+				super(...items);
+				Object.freeze(this);
+			}
+		}
+		const fixed: SelectionPolicy = (enabled) => new Selection(...enabled);
+		const jobs = { places: [done], transitions: [finish] };
+		const initial = { done: ["go"] };
+		const fired = fireStep(jobs, initial, definitionOrder);
+		expect(fired.fired).toHaveLength(1);
+		expect(fireStep(jobs, initial, fixed)).toStrictEqual(fired);
+		expect(stepIndexed(indexMarking(jobs, initial), fixed).fired).toStrictEqual(fired.fired);
+		const reserved = reserveStep(jobs, initial, fixed);
+		expect(reserved.marking).toStrictEqual({});
+		expect(reserveStepIndexed(indexMarking(jobs, initial), fixed).reserved).toStrictEqual(reserved.reserved);
+	});
+
+	test("a variable read keeps the join method receiver when updating the index", () => {
+		const joinKeys = Object.freeze({
+			order(token: Token) {
+				return tokenKey(token);
+			},
+			permit(token: Token) {
+				return this.order(token);
+			},
+		});
+		const issue: PlainTransition<"order" | "permit"> = {
+			id: transitionId("issue"),
+			variables: { order: number, permit: number },
+			guard: ({ order, permit }) => order === permit,
+			joinKeys,
+			inputs: [{ place: work, variables: ["order"] }],
+			reads: [{ place: audit, variables: ["permit"] }],
+			outputs: [],
+		};
+		const jobs = { places: [work, audit], transitions: [issue] };
+		const initial = { work: [7], audit: [7] };
+		const pure = reserveStep(jobs, initial, definitionOrder);
+		expect(pure.reserved).toHaveLength(1);
+		expect(reserveStepIndexed(indexMarking(jobs, initial), definitionOrder).reserved).toStrictEqual(pure.reserved);
+	});
+
+	test("variable reads match own binding values in order, including repetitions", () => {
+		const variables = ["order", "ready", "order"];
+		const order = { id: 1, version: 2 };
+		const binding = { order, ready: null };
+		const tokens = [{ version: 2, id: 1 }, null, order];
+		expect(matchesReadBinding(variables, binding, tokens)).toBe(true);
+		expect(matchesReadBinding(variables, binding, [order, null])).toBe(false);
+		expect(matchesReadBinding(variables, binding, [...tokens, null])).toBe(false);
+		expect(matchesReadBinding(variables, binding, [order, order, null])).toBe(false);
+		expect(matchesReadBinding(["order"], {}, [null])).toBe(false);
+		expect(matchesReadBinding(["__proto__"], {}, [{}])).toBe(false);
+		expect(matchesReadBinding(["ready"], binding, [false])).toBe(false);
+		expect(matchesReadBinding(["ready"], binding, [Infinity])).toBe(false);
+		expect(matchesReadBinding(["ready"], { ready: () => null }, [null])).toBe(false);
+		const sparse = [null];
+		Reflect.deleteProperty(sparse, 0);
+		expect(matchesReadBinding(["ready"], binding, sparse)).toBe(false);
+	});
+
+	test("a reservation binds a read and records the absent values without consuming them", () => {
+		const send: PlainTransition<"x"> = {
+			...plainSource,
+			id: transitionId("set:%"),
+			variables: review.variables,
+			inputs: [{ place: done, expression: () => ["go"] }],
+			reads: review.inputs,
+			inhibitors: [{ place: audit, expression: ({ x }) => [x, 9] }],
+			outputs: [{ place: audit, expression: ({ x }) => [x] }],
+		};
+		const before = { work: [2], done: ["go"] };
+		const binding = { x: 2 };
+		expect(reserveTransition(send, binding, before)).toMatchObject({
+			ok: true,
+			value: {
+				marking: { work: [2] },
+				tests: [
+					{ kind: "read", place: "work", arcId: "read:set%3A%25:0", tokens: [2] },
+					{ kind: "inhibitor", place: "audit", arcId: "inhibitor:set%3A%25:0", tokens: [2, 9] },
+				],
+			},
+		});
+		for (const marking of [{ done: ["go"] }, { ...before, audit: [9] }])
+			expect(reserveTransition(send, binding, marking)).toMatchObject({ ok: false, error: { kind: "not-enabled" } });
+	});
+
+	test("a reservation records each test once and completion never repeats it", () => {
+		const read = vi.fn(() => [3, 3]);
+		const handler = {
+			...review,
+			reads: [
+				{ place: audit, expression: () => [] },
+				{ place: audit, expression: read },
+			],
+			inhibitors: [{ place: done, expression: () => ["held"] }],
+		};
+		const marking = { work: [2], audit: [3, 3] };
+		const tests = [
+			{ kind: "read", arcId: "read:review:0", place: "audit", tokens: [] },
+			{ kind: "read", arcId: "read:review:1", place: "audit", tokens: [3, 3] },
+			{ kind: "inhibitor", arcId: "inhibitor:review:0", place: "done", tokens: ["held"] },
+		];
+		const net = { places: [work, audit, done], transitions: [handler] };
+		expect(reserveTransition(handler, { x: 2 }, marking)).toMatchObject({ ok: true, value: { tests } });
+		expect(reserveStep(net, marking, definitionOrder).reserved[0]?.tests).toStrictEqual(tests);
+		expect(reserveStepIndexed(indexMarking(net, marking), definitionOrder).reserved[0]?.tests).toStrictEqual(tests);
+		const later = { done: ["held"] };
+		expect(enabledBindings(asInputTransition(handler), { ...marking, ...later })).toStrictEqual([]);
+		expect(completeTransition(handler, { x: 2 }, { variant: "drop", value: null }, later)).toStrictEqual({
+			ok: true,
+			value: { marking: later, outputs: [] },
+		});
+		expect(read).toHaveBeenCalledTimes(4);
+	});
 	test("a source checks its guard once per delivery in both engines", () => {
 		let checks = 0;
 		const source: PlainTransition<never> = {
@@ -485,6 +775,7 @@ describe("unified transitions, sources, reservations, and completions in @petrus
 				{
 					transition: explodingPlain.id,
 					binding: { x: 4 },
+					tests: [],
 					inputs: [{ arcId: inputArcId(explodingPlain.id, 0), place: work.id, tokens: [4] }],
 				},
 			],
@@ -752,7 +1043,7 @@ describe("unified transitions, sources, reservations, and completions in @petrus
 			"bad: place elsewhere is not in the net",
 			"bad:v1: domain 7 is not in Text",
 			"empty: handler has no variants",
-			"bad: variable unused is on no variable input arc",
+			"bad: variable unused is on no variable input or read arc",
 			"bad: variable x has colour set Text, place work has Number",
 			"bad: variable missing on work is not declared",
 			"bad: joinKeys variable ghost is not declared",
@@ -760,10 +1051,13 @@ describe("unified transitions, sources, reservations, and completions in @petrus
 	});
 });
 
+function outputPlaces(transition: Transition): readonly Place[] {
+	return transition.outputs?.map((arc) => arc.place) ?? [];
+}
+
 function withThrowingOutputs(transition: Transition, makeHandler: boolean): Transition {
-	const outputs = transition.variants === undefined ? transition.outputs : [];
-	const throwingOutputs = outputs.map((arc) => ({
-		place: arc.place,
+	const throwingOutputs = outputPlaces(transition).map((place) => ({
+		place,
 		expression: (): readonly Token[] => {
 			throw new Error("output evaluated during reservation");
 		},
@@ -773,7 +1067,9 @@ function withThrowingOutputs(transition: Transition, makeHandler: boolean): Tran
 		variables: transition.variables,
 		guard: transition.guard,
 		inputs: transition.inputs,
-		...(transition.joinKeys === undefined ? {} : { joinKeys: transition.joinKeys }),
+		reads: transition.reads ?? [],
+		inhibitors: transition.inhibitors ?? [],
+		joinKeys: transition.joinKeys ?? {},
 	};
 	if (makeHandler) {
 		return { ...base, variants: { ok: { value: unit, domain: [null], outputs: throwingOutputs } } };
@@ -785,68 +1081,40 @@ type OracleReserved = {
 	readonly transition: Transition["id"];
 	readonly binding: Binding;
 	readonly inputs: readonly ArcMovement[];
+	readonly tests: readonly TestEvidence[];
 };
 
 function oracleReserve(model: Model, testNet: Net, policy: SelectionPolicy): readonly OracleReserved[] {
-	const eligible = testNet.transitions
-		.filter((transition) => transition.inputs.length > 0)
-		.flatMap((transition) =>
-			oracleEnabled(model.tokens, transition).map((binding) => ({ transition: transition.id, binding })),
-		);
-	const chosen: OracleReserved[] = [];
-	for (const candidate of policy(eligible)) {
-		const transition = testNet.transitions.find((each) => each.id === candidate.transition);
-		if (transition === undefined || transition.inputs.length === 0) {
-			throw new Error(`invalid candidate ${candidate.transition}`);
-		}
-		if (modelEnables(model.tokens, transition, candidate.binding)) {
-			const inputs = oracleTakePerArc(model, transition, candidate.binding);
-			chosen.push({ transition: candidate.transition, binding: candidate.binding, inputs });
-		}
-	}
-	return chosen;
+	return modelAllocation(model.tokens, testNet, policy, "reserve").map(({ candidate, transition }) => ({
+		transition: candidate.transition,
+		binding: candidate.binding,
+		inputs: oracleTakePerArc(model, transition, candidate.binding),
+		tests: oracleTests(transition, candidate.binding),
+	}));
 }
 
-function oracleEnabled(tokens: ReadonlyMap<PlaceId, readonly Token[]>, transition: Transition): readonly Binding[] {
-	const partials = Object.keys(transition.variables).reduce<readonly Binding[]>(
-		(acc, variable) => {
-			const values = oracleCandidates(tokens, transition, variable);
-			return acc.flatMap((partial) => values.map((token) => ({ ...partial, [variable]: token })));
-		},
-		[{}],
-	);
-	return partials.filter((binding) => modelEnables(tokens, transition, binding));
+function oracleTests(transition: Transition, binding: Binding): readonly TestEvidence[] {
+	function evidence(kind: TestEvidence["kind"], arcs: readonly InputArc[]): TestEvidence[] {
+		return Array.from(arcs.values(), (arc, index) => ({
+			arcId: testArcId(transition.id, kind, index),
+			kind,
+			place: arc.place.id,
+			tokens: expectedTokens(arc, binding),
+		}));
+	}
+	return [...evidence("read", transition.reads ?? []), ...evidence("inhibitor", transition.inhibitors ?? [])];
 }
 
-function oracleCandidates(
-	tokens: ReadonlyMap<PlaceId, readonly Token[]>,
-	transition: Transition,
-	variable: string,
-): readonly Token[] {
-	const seen = new Set<string>();
-	const values: Token[] = [];
-	const matchingArcs = transition.inputs.filter((arc) => arc.variables?.includes(variable) === true);
-	for (const arc of matchingArcs) {
-		collectUnique(tokens.get(arc.place.id) ?? [], seen, values);
-	}
-	return values;
-}
-
-function collectUnique(list: readonly Token[], seen: Set<string>, out: Token[]): void {
-	for (const token of list) {
-		const key = canonical(token);
-		if (!seen.has(key)) {
-			seen.add(key);
-			out.push(token);
-		}
-	}
+function expectedTokens(arc: InputArc, binding: Binding): readonly Token[] {
+	return arc.variables !== undefined
+		? Array.from(arc.variables.values(), (name) => binding[name] ?? null)
+		: [...arc.expression(binding).values()];
 }
 
 function oracleTakePerArc(model: Model, transition: Transition, binding: Binding): readonly ArcMovement[] {
 	const inputs: ArcMovement[] = [];
 	for (const [index, arc] of transition.inputs.entries()) {
-		const wanted =
-			arc.variables !== undefined ? arc.variables.map((name) => binding[name] ?? null) : arc.expression(binding);
+		const wanted = expectedTokens(arc, binding);
 		if (wanted.length === 0) continue;
 		const taken = takeFifo(model, arc.place.id, wanted);
 		inputs.push({ arcId: inputArcId(transition.id, index), place: arc.place.id, tokens: taken });

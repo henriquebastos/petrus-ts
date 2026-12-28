@@ -1,7 +1,9 @@
 # Petrus TS
 
 Petrus runs coloured Petri nets as durable programs. A host delivers outside events to source transitions.
-The events in a batch fire in order in one commit. A scheduler then reserves inputs in a separate commit.
+Sources have no incoming arcs. A batch fires in order in one commit.
+A scheduler then reserves consuming inputs in a separate commit. Read arcs require tokens without taking them.
+Inhibitor arcs require tokens to be absent. Both tests apply only at reservation.
 For each firing, a coordinator starts an owned task and waits for it to finish before committing the outputs.
 The viewer can show each revision without running the net again.
 It runs on Pi Durable (`@earendil-works/pi-durable`), the durable task and document
@@ -58,6 +60,7 @@ pnpm install
 pnpm check         # parallel static checks; Biome and ESLint scope to files changed against origin/main
 pnpm check:all     # parallel static checks across the whole repository
 pnpm verify        # static checks, tests with coverage, Fallow audit, and gate tests
+pnpm verify:e2e    # separate end-to-end checks with Chromium, SQLite and local Git
 pnpm test          # unit and property tests with coverage
 pnpm test:evicting # runtime, drivers, and host tests with documentRetentionMs: 0
 pnpm test:gates    # planted defects: each gate must still fail on its fixture
@@ -66,6 +69,8 @@ pnpm periodic      # full Stryker mutation testing, report in reports/mutation/
 pnpm scale         # time two classical nets at larger sizes (examples/classics/docs/scale.md); not in verify
 pnpm format        # format code with Biome and fix Markdown with markdownlint
 ```
+
+See [End-to-end verification](docs/verification.md) for browser setup, the cold replay check and failure diagnostics.
 
 `pnpm check` runs, in parallel (`scripts/check.ts`): Biome format check, browser portability smoke check
 (`esbuild`), incremental `tsc` 7 on each package and on the tests, ESLint, dependency-cruiser with the entry-graph

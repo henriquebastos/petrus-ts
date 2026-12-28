@@ -14,10 +14,7 @@ export const context: Context = BACKGROUND_CONTEXT;
 /** A clock that only the disks move, and only forward. */
 type TestClock = Clock & { readonly moveTo: (at: number) => void };
 
-/**
- * The clock of the Harnesses and the runtimes. Only the timer of the simple protocol sleeps, and its wait counts from
- * the start of its operation, so the tests can share one clock.
- */
+/** The protocol and watchdog timers count from each operation's start, so the tests can share one clock. */
 export const clock: TestClock = createClock();
 
 function createClock(): TestClock {

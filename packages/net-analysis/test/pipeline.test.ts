@@ -1,10 +1,12 @@
 import { fc, test } from "@fast-check/vitest";
-import { describe, expect } from "vitest";
+import { assert, describe, expect } from "vitest";
 import type { Binding, ColourSet, Marking, Net, Place, PlainTransition, Transition } from "@petrus/petri-net";
-import { DEFAULT_VARIANT, placeId, transitionId } from "@petrus/petri-net";
+import { DEFAULT_VARIANT, netProblems, placeId, transitionId, variantsOf } from "@petrus/petri-net";
 import type { BoundaryIncidence, BoundaryInvariant, BoundaryStateSpace, NetAnalyzer } from "../src/index.ts";
 import {
 	boundednessAnalyzer,
+	boundedness,
+	exploreStateSpace,
 	checkPlaceInvariant,
 	createAnalysisContext,
 	deadlockFreedomAnalyzer,
@@ -33,6 +35,28 @@ const inside: Place = { id: placeId("inside"), colourSet: processColour };
 const finished: Place = { id: placeId("finished"), colourSet: processColour };
 const enterId = transitionId("enter");
 const leaveId = transitionId("leave");
+
+function shadowBind({ expression }: { readonly expression: object }): void {
+	Object.defineProperty(expression, "bind", { value: () => expression });
+}
+
+function badgeOutput(badge: Place, mode: string): { place: Place; expression(): null[] } {
+	const table = new WeakMap<object, null[]>();
+	const lookup = (receiver: object): null[] => table.get(receiver) ?? [];
+	const output = {
+		place: badge,
+		expression(): null[] {
+			if (mode === "sealed") return Object.isSealed(this) ? [null] : [];
+			if (mode === "lookup") return lookup(this);
+			return this === output ? [null] : [];
+		},
+	};
+	table.set(output, [null]);
+	if (mode === "lookup") shadowBind(output);
+	if (mode === "sealed") Object.seal(output);
+	if (mode === "frozen") Object.freeze(output);
+	return output;
+}
 
 function makeLockNet(onGuard?: () => void): Net {
 	const enter: PlainTransition<"p" | "l"> = {
@@ -184,6 +208,321 @@ describe("composable analysis context and pipeline", () => {
 		weights[waiting.id] = 0;
 		expect(context.invariants).toStrictEqual([{ weights: { [waiting.id]: 1 }, constant: 2 }]);
 		expect(placeInvariantsAnalyzer.analyze(context)).toMatchObject([{ status: "refuted", sum: 1n, expected: 2n }]);
+	});
+
+	test("a two-phase path cannot repeat if its result blocks the next reservation", () => {
+		const job = unitPlace("job");
+		const badge = unitPlace("badge");
+		const issue = {
+			...plainTransition(
+				"issue",
+				[[job, 1]],
+				[
+					[job, 1],
+					[badge, 1],
+				],
+			),
+			inhibitors: [
+				{
+					place: badge,
+					expression: () => Object.defineProperty([null], Symbol.iterator, { value: () => [][Symbol.iterator]() }),
+				},
+			],
+		};
+		const clear = plainTransition("clear", [[badge, 1]], []);
+		const net = { places: [job, badge], transitions: [issue, clear] };
+		const context = createAnalysisContext({ net, initial: { [job.id]: [null] }, maxStates: 3 });
+		expect(boundednessAnalyzer.analyze(context)).toStrictEqual({
+			status: "unknown",
+			reason:
+				"the search stopped at its limit of 3 states before it found every reachable marking. The inhibitor arc from (badge) to [issue] prevents a sequence that adds tokens from repeating",
+		});
+	});
+
+	test.each(["plain", "handler"])("a %s snapshot tests reads and inhibitors only at reservation", (kind) => {
+		const names = ["p"];
+		const reads = [{ place: waiting, variables: names }];
+		const inhibitors = [{ place: finished, expression: ({ p }: Binding) => [p ?? null] }];
+		const base = {
+			id: enterId,
+			variables: { p: processColour },
+			guard: () => true,
+			inputs: [{ place: mutex, expression: () => ["lock"] }],
+			reads,
+			inhibitors,
+		};
+		const outputs = [{ place: finished, expression: ({ p }: Binding) => [p ?? null] }];
+		const transition: Transition =
+			kind === "plain"
+				? { ...base, outputs }
+				: { ...base, variants: { done: { value: lockColour, domain: ["lock"], outputs } } };
+		const net = { places: [mutex, waiting, finished], transitions: [transition] };
+		const initial = { waiting: ["p1", "p2"], finished: ["p1"], mutex: ["lock"] };
+		const ctx = createAnalysisContext({ net, initial });
+		names.pop();
+		reads.pop();
+		inhibitors.pop();
+		const space = ctx.stateSpace();
+		expectTestPlaces(space);
+		expect(space.inFlight).toStrictEqual([[], [{ transition: enterId, binding: { p: "p2" } }], []]);
+		expect(space.markings[2]).toStrictEqual({ waiting: ["p1", "p2"], finished: ["p1", "p2"] });
+	});
+
+	test.each(
+		["plain", "handler"].flatMap((kind) =>
+			["frozen", "sealed", "identity", "lookup"].map((mode) => ({ kind, mode })),
+		),
+	)("a $kind proof keeps the $mode output receiver", ({ kind, mode }) => {
+		const job = unitPlace("job");
+		const badge = unitPlace("badge");
+
+		const output = badgeOutput(badge, mode);
+		expect(output.expression()).toEqual([null]);
+
+		const base = {
+			id: transitionId("issue"),
+			variables: {},
+			guard: () => true,
+			inputs: [{ place: job, expression: () => [null] }],
+		};
+		const outputs = [...base.inputs, output];
+		const issue: Transition =
+			kind === "plain"
+				? { ...base, outputs }
+				: { ...base, variants: { done: { value: job.colourSet, domain: [null], outputs } } };
+		const net = { places: [job, badge], transitions: [issue] };
+		const ctx = createAnalysisContext({ net, initial: unitMarking([[job, 1]]), maxStates: 3 });
+		const [snapshot] = ctx.net.transitions;
+		assert.isDefined(snapshot);
+		expect(ctx.net.places[1]).not.toBe(badge);
+		expect(variantsOf(snapshot).done?.outputs[1]?.place).toBe(ctx.net.places[1]);
+		expect(checkPlaceInvariant(ctx, { weights: { [badge.id]: 1 }, constant: 0 }).status).toBe("refuted");
+		expect(boundednessAnalyzer.analyze(ctx)).toMatchObject({
+			status: "refuted",
+			target: { kind: "place", place: badge.id },
+		});
+	});
+
+	test("an iterator cannot invent a binding absent from the indexed read arcs", () => {
+		const permit = unitPlace("permit");
+		const job = unitPlace("job");
+		const reads = Object.freeze(
+			Object.defineProperty([{ place: permit, expression: () => [null] }], Symbol.iterator, {
+				value: () => [{ place: permit, variables: ["x"] }].values(),
+			}),
+		);
+		const issue: PlainTransition = {
+			id: transitionId("issue"),
+			variables: { x: permit.colourSet },
+			guard: () => true,
+			inputs: [{ place: job, expression: () => [null] }],
+			reads,
+			outputs: [],
+		};
+		const net = { places: [permit, job], transitions: [issue] };
+		const initial = unitMarking([
+			[job, 1],
+			[permit, 1],
+		]);
+		const ctx = createAnalysisContext({ net, initial });
+		expect(netProblems(net)).toStrictEqual(["issue: variable x is on no variable input or read arc"]);
+		expect(netProblems(ctx.net)).toStrictEqual(netProblems(net));
+	});
+
+	test("an array subclass cannot hide an unbounded transition from either search", () => {
+		class Hidden extends Array<PlainTransition> {
+			override [Symbol.iterator](): ArrayIterator<PlainTransition> {
+				return [].values();
+			}
+		}
+		const job = unitPlace("job");
+		const badge = unitPlace("badge");
+		const arc = { place: job, expression: () => [null] };
+		const issue: PlainTransition = {
+			id: transitionId("issue"),
+			variables: {},
+			guard: () => true,
+			inputs: [arc],
+			outputs: [arc, { ...arc, place: badge }],
+		};
+		const net = { places: [job, badge], transitions: Object.freeze(new Hidden(issue)) };
+		const initial = unitMarking([[job, 1]]);
+		expect(boundedness(exploreStateSpace(net, initial, { maxStates: 4 })).status).toBe("refuted");
+		expect(boundednessAnalyzer.analyze(createAnalysisContext({ net, initial, maxStates: 4 })).status).toBe("refuted");
+	});
+
+	test("copying read and inhibitor declarations does not invoke their array constructor", () => {
+		class FrozenList<T> extends Array<T> {
+			constructor(arc: T) {
+				super(arc);
+				Object.freeze(this);
+			}
+		}
+		const job = unitPlace("job");
+		const hold = unitPlace("hold");
+		const arc = { place: job, expression: () => [null] };
+		const issue = {
+			id: transitionId("issue"),
+			variables: {},
+			guard: () => true,
+			inputs: [arc],
+			reads: new FrozenList(arc),
+			inhibitors: new FrozenList({ ...arc, place: hold }),
+			outputs: [],
+		};
+		const net = { places: [job, hold], transitions: [issue] };
+		const context = createAnalysisContext({ net, initial: unitMarking([[job, 2]]) });
+		expect(noDeadTransitionsAnalyzer.analyze(context).status).toBe("proved");
+	});
+
+	test("a custom iterator cannot increase the number of permits a read requires", () => {
+		const permit = unitPlace("permit");
+		const job = unitPlace("job");
+		const badge = unitPlace("badge");
+		const names: "x"[] = ["x"];
+		Object.defineProperty(names, Symbol.iterator, { value: () => ["x", "x"][Symbol.iterator]() });
+		const issue: PlainTransition<"x"> = {
+			id: transitionId("issue"),
+			variables: { x: permit.colourSet },
+			guard: () => true,
+			inputs: [{ place: job, expression: () => [null] }],
+			reads: Object.freeze(
+				Object.defineProperty([{ place: permit, variables: Object.freeze(names) }], Symbol.iterator, {
+					value: () => [].values(),
+				}),
+			),
+			outputs: [
+				{ place: job, expression: () => [null] },
+				{ place: badge, expression: () => [null] },
+			],
+		};
+		const net = { places: [permit, job, badge], transitions: [issue] };
+		const initial = unitMarking([
+			[job, 1],
+			[permit, 1],
+		]);
+		const ctx = createAnalysisContext({ net, initial, maxStates: 4 });
+		expect(boundedness(exploreStateSpace(net, initial, { maxStates: 4 })).status).toBe("refuted");
+		expect(boundednessAnalyzer.analyze(ctx)).toMatchObject({
+			status: "refuted",
+			target: { kind: "place", place: badge.id },
+		});
+	});
+
+	test("input methods retain private fields", () => {
+		const job = unitPlace("job");
+		class Input {
+			readonly place = job;
+			readonly #token = null;
+			expression(): readonly null[] {
+				return [this.#token];
+			}
+		}
+		const input = new Input();
+		shadowBind(input);
+		const finish = { ...plainTransition("finish", [], []), inputs: [input] };
+		const net = { places: [job], transitions: [finish] };
+		const ctx = createAnalysisContext({ net, initial: unitMarking([[job, 1]]) });
+		expect(ctx.stateSpace().markings).toStrictEqual([{ job: [null] }, {}, {}]);
+	});
+
+	test.each([
+		["plain", false],
+		["handler", false],
+		["plain", true],
+		["handler", true],
+	] as const)("a %s proof keeps the test receivers before and after exploration", (kind, foreign) => {
+		const permit = { id: placeId("permit"), colourSet: processColour };
+		const read = {
+			place: waiting,
+			expected: "p1",
+			expression() {
+				return this === read && Object.getPrototypeOf(this) === null && this.place === waiting
+					? [this.expected]
+					: ["p2"];
+			},
+		};
+		const block = {
+			place: finished,
+			expected: "p2",
+			expression() {
+				return this === block && this.place === finished ? [this.expected] : ["p1"];
+			},
+		};
+		if (foreign) {
+			// A second Object prototype has the same shape but not the same identity.
+			const otherPrototype = {};
+			Object.setPrototypeOf(otherPrototype, null);
+			Object.defineProperties(otherPrototype, Object.getOwnPropertyDescriptors(Object.prototype));
+			Object.setPrototypeOf(block, otherPrototype);
+		}
+		Object.setPrototypeOf(read, null);
+		shadowBind(read);
+		shadowBind(block);
+		Object.defineProperty(block, "expected", { enumerable: false });
+		const base = {
+			id: enterId,
+			variables: {},
+			guard: () => true,
+			inputs: [{ place: permit, expression: () => ["p1"] }],
+			reads: [read],
+			inhibitors: [block],
+		};
+		const outputs = [
+			{ place: permit, expression: () => ["p1"] },
+			{ place: finished, expression: () => ["p2"] },
+		];
+		const issue: Transition =
+			kind === "plain"
+				? { ...base, outputs }
+				: { ...base, variants: { done: { value: lockColour, domain: ["lock"], outputs } } };
+		const clear: PlainTransition = { id: leaveId, variables: {}, guard: () => true, inputs: outputs, outputs: [] };
+		const net = { places: [permit, waiting, finished], transitions: [issue, clear] };
+		const initial = { permit: ["p1"], waiting: ["p1"] };
+		const ctx = createAnalysisContext({ net, initial, maxStates: 3 });
+		const full = createAnalysisContext({ net, initial });
+		base.reads.pop();
+		const verdict = boundednessAnalyzer.analyze(ctx);
+		assert(verdict.status === "unknown");
+		expect(verdict.reason).toContain("inhibitor arc from (finished)");
+		base.inhibitors.pop();
+		expect(boundednessAnalyzer.analyze(ctx)).toStrictEqual(verdict);
+		expect(full.net.transitions[0]?.inhibitors).toHaveLength(1);
+		expect(boundednessAnalyzer.analyze(full)).toMatchObject({
+			status: "proved",
+			bounds: { permit: 1, waiting: 1, finished: 1 },
+		});
+	});
+
+	test("a reservation can complete after another firing invalidates both tests", () => {
+		const release: PlainTransition<"p"> = {
+			id: leaveId,
+			variables: { p: processColour },
+			guard: () => true,
+			inputs: [{ place: waiting, variables: ["p"] }],
+			outputs: [{ place: finished, expression: ({ p }) => [p] }],
+		};
+		const send: Transition<"p"> = {
+			id: enterId,
+			variables: release.variables,
+			guard: () => true,
+			inputs: [{ place: mutex, expression: () => ["lock"] }],
+			reads: release.inputs,
+			inhibitors: release.outputs,
+			variants: {
+				sent: { value: lockColour, domain: ["lock"], outputs: [{ place: inside, expression: ({ p }) => [p] }] },
+			},
+		};
+		const space = createAnalysisContext({
+			net: { places: [mutex, waiting, finished, inside], transitions: [send, release] },
+			initial: { [waiting.id]: ["p1"], [mutex.id]: ["lock"] },
+		}).stateSpace();
+		const held = space.markings.findIndex((m, i) => m[finished.id]?.length === 1 && space.inFlight[i]?.length === 1);
+		expect(held).toBeGreaterThanOrEqual(0);
+		expect(space.markings[held]).toStrictEqual({ finished: ["p1"] });
+		expect(space.successors[held]).toMatchObject([
+			{ step: { kind: "complete", transition: enterId, binding: { p: "p1" }, variant: "sent" } },
+		]);
 	});
 
 	test("snapshots net structure so caller mutations cannot corrupt two-phase proofs", () => {
@@ -637,6 +976,13 @@ describe("composable analysis context and pipeline", () => {
 		},
 	);
 });
+
+function expectTestPlaces(space: BoundaryStateSpace): void {
+	const snapshot = space.net.transitions[0];
+	assert.isDefined(snapshot);
+	expect(snapshot.reads?.[0]?.place).toBe(space.net.places[1]);
+	expect(snapshot.inhibitors?.[0]?.place).toBe(space.net.places[2]);
+}
 
 function expectJoinKeysPreserved(transition: Transition | undefined): void {
 	const joinKeys = transition?.joinKeys;

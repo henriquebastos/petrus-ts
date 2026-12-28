@@ -1,8 +1,7 @@
 # 1 React viewer
 
-`Viewer` displays a [recording](../net-view-model/README.md) or follows a running net. It shows one authored
-graph throughout the run. A frame represents one net revision, not one firing or a fixed duration.
-A single frame can show several source events or several reservations.
+`Viewer` displays a [recording](../net-view-model/README.md) or follows a live net on one authored graph.
+Each frame shows one revision, which can include several source events or reservations.
 
 ## 1a Mounting the viewer
 
@@ -30,12 +29,12 @@ Tests: `test/viewer.test.tsx` "a new layout under the same key moves the nodes t
 
 ## 1b Inspecting a revision
 
-The inspector shows the frame kind, label and time. It lists new reservations and source firings in order,
-with IDs, bindings and links to transitions. Completions show the variant and value.
-Enabled bindings or an inspection error appear separately.
+The inspector lists new reservations and source firings in order, with IDs, bindings and links to transitions.
+Completions show the variant and value. Enabled bindings or an inspection error appear separately.
 
 **Consumed inputs** and **Produced outputs** show actual tokens per firing and arc, including duplicates.
-Even a standalone completion shows the original inputs. Completion does not consume them again. Sinks produce nothing.
+**Tested conditions** lists read and inhibitor tests in declaration order, including empty token lists.
+Even a standalone completion shows the original inputs and tests. Sinks produce nothing.
 
 **Marking change** compares adjacent markings. Equal tokens on one place cancel out.
 Only an `initial` frame compares against an empty marking when no prior frame exists.
@@ -53,6 +52,7 @@ The rail has three standard tabs:
 
 Tests: `test/viewer.test.tsx`
 "the inspector shows only new reservations in start order with their bindings and consumed inputs",
+"live and standalone completions show the original reservation tests",
 "each source firing selects its transition and shows its own binding and outputs in batch order",
 "a mounted inspector drops every repeated arc row when the revision changes",
 "renders handler nodes with in-flight badges, reserve/complete inspector details, and variant history labels",
@@ -106,15 +106,16 @@ If inspection fails, transition tooltips show “enablement unknown” and `data
 Variant labels stay visible. Selecting a node also shows its other arc labels.
 The viewer rounds bends in supplied routes and draws a Bezier curve if a route has fewer than two points.
 
-On a forward step, `reserve` animates input arcs for the new starts. `complete` and `external` animate output arcs
-from completed firings. Recorded arc IDs select the matching edges, including grouped variant edges and parallel arcs.
+Read arcs have no arrowhead. Inhibitor arcs end in circles. Neither carries dots.
+On a forward step, `reserve` animates consumption. `complete` and `external` animate production.
+Recorded arc IDs select the matching edges, including grouped variant edges and parallel arcs.
 An empty output list gives no output animation. Dots indicate arc activity, not multiplicity or elapsed runtime.
 The canvas always shows the selected marking. Reduced motion disables the animation.
 
 When several frames arrive together, a following viewer animates the last applicable frame.
 Backward moves and jumps over multiple recorded frames do not animate.
 
-Tests: `test/replay-edge.test.tsx`
+Tests: `test/replay-edge.test.tsx` "projects and draws read and inhibitor arcs",
 "draws rounded routes and Bezier fallbacks with collision-aware inscription points" and
 "reserve animates only active input arcs at 0ms; complete and external animate only matching output arcs including grouped and parallel arcs".
 Tests: `test/viewer.test.tsx` "a place shows one dot per token up to four and a count above that, and each node has a tooltip",

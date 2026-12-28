@@ -9,7 +9,7 @@ drivers share one copy of Pi Durable 1.11.0.
 `bindLoweredNet` takes the result of `readNet`, a map of bindings by transition ID, a driver registry and
 the services the drivers need. Choose bindings by the work each transition does:
 
-- A source has no consuming inputs. The host supplies its result in a source event. Even a source declared
+- A source has no incoming arcs. The host supplies its result in a source event. Even a source declared
   with `handler` must not have a driver or custom execution.
 - An ordinary consuming route or sink needs no binding. The runtime supplies a worker that returns
   `{ variant: "done", value: null }`.

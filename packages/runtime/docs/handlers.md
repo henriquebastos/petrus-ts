@@ -6,7 +6,7 @@ internal firing in `activeFirings`.
 
 ## Choose a worker
 
-- A **source** has no consuming inputs. The host supplies its result through `deliver`. Do not register a worker,
+- A **source** has no incoming arcs. The host supplies its result through `deliver`. Do not register a worker,
   even if the source declares typed variants.
 - A consuming transition with `outputs` has one result, `{ variant: "done", value: null }`. The runtime supplies
   a worker that returns this result unless you provide one. A sink uses `outputs: []`.
@@ -31,6 +31,32 @@ It returns a `HandlerResult` with exactly `variant` and `value` when it has a re
 Test: `test/execution.test.ts`
 "registers unrelated native tasks and preserves their input, ownership, checkpoints and results".
 
+Bindings cross a JSON storage boundary. Guards, workers and arc expressions must depend on token values,
+not shared JavaScript references. For records and arrays, compare `tokenKey(left) === tokenKey(right)`,
+not `left === right`. The two variables can refer to the same object at reservation and separate copies at completion.
+
+Test: `test/scheduling.test.ts` "two read variables keep equal JSON values across reservation and completion".
+
+A stored firing with tests must have consumed a token. An external firing has no inputs or tests.
+Tests: `test/net-instance-record.test.ts` "active and completed tests require a consumed token",
+"a historical source cannot claim a consumed input" and
+"live and historical revisions reject test evidence on a source completion".
+
+Each firing lists reads before inhibitors. The historical parser checks that each test ID names the firing's
+transition and kind. It checks consecutive indices from zero for each kind, not the number of declared tests.
+The live runtime checks the declaration counts too. Each recorded input must match a
+consuming arc by ID and place, in declaration order. An empty expression can leave a gap in the input indices.
+Neither check runs arc expressions.
+
+Tests: `test/net-instance-record.test.ts` "historical %s tests use consecutive IDs with reads first",
+"a firing without tests cannot use an output as its consuming arc" and
+"live %s firings with tests use consuming arcs in declaration order".
+
+A movement cannot use a test arc ID. A historical revision supplies its own test IDs.
+The live runtime also knows the tests of transitions that have not fired.
+Tests: `test/net-instance-record.test.ts` "a recorded test cannot move tokens on this firing or another one" and
+"source outputs cannot use an authored test ID even when the reader never fired".
+
 ## Why each firing has its own coordinator
 
 A worker can choose a result while its children still use a resource. Releasing the resource then would let
@@ -50,8 +76,17 @@ Test: `test/scheduling.test.ts`
 
 ## Commit boundaries
 
+Read and inhibitor arcs require a consuming input. Test the marking at the start of the step.
+A read binds variables but reserves nothing. Another firing in the same step can take the token.
+A matching inhibitor token blocks a reservation, not a later completion. To hold a token through the work,
+consume it and return it on completion.
+
+Tests: `test/handlers.test.ts`
+"a handler cannot start without the read token or while its inhibitor matches" and
+"a handler keeps its read binding and test evidence through restart after both tests stop passing".
+
 1. **Reserve.** The scheduler consumes the step's inputs without evaluating outputs. For each firing it records
-   the transition, binding, start time, actual inputs and coordinator task ID. It creates the conversation-owned
+   the transition, binding, start time, actual inputs, tested tokens and coordinator task ID. It creates the conversation-owned
    coordinator and initializes an empty launch receipt in the same commit.
 2. **Launch.** The coordinator checks the graph version, active firing and receipt. It creates one worker that
    it owns, stores the worker ID in the receipt and commits an `allSettled` wait on that worker.

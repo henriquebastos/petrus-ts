@@ -1,7 +1,7 @@
 # @petrus/runtime
 
 Petrus runs one coloured Petri net per Pi Durable conversation. The host delivers events to **sources**,
-transitions with no consuming inputs. A delivery commits the source outputs and requests selection.
+transitions with no incoming arcs. A delivery commits the source outputs and requests selection.
 It does not reserve downstream work.
 
 The scheduler reserves a step in a later commit. Each reservation consumes inputs and creates an **active firing**.

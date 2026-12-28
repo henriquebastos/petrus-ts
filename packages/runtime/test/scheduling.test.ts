@@ -12,7 +12,7 @@ import { StoreStorage } from "@earendil-works/pi-durable/storage/store";
 import { compile, int, obj, str } from "@earendil-works/pi-schema";
 import { describe, expect, test } from "vitest";
 import type { ColourSet, HandlerTransition, Net, Place, PlainTransition, SelectionPolicy } from "@petrus/petri-net";
-import { definitionOrder, inputArcId, outputArcId, placeId, tokensAt, transitionId } from "@petrus/petri-net";
+import { definitionOrder, inputArcId, outputArcId, placeId, tokenKey, tokensAt, transitionId } from "@petrus/petri-net";
 import type { ExecutionInput, HandlerResult } from "../src/index.ts";
 import {
 	BrokenNetInstance,
@@ -691,6 +691,47 @@ describe("scheduled runtime: separate commits, default workers, scheduler recove
 			if (sched.status === "faulted") {
 				expect(sched.reason).toContain("guard crashed");
 			}
+		});
+	});
+
+	test("two read variables keep equal JSON values across reservation and completion", async () => {
+		const records: ColourSet = { name: "Record", contains: (value) => typeof value === "object" && value !== null };
+		const approved: Place = { id: placeId("approved"), colourSet: records };
+		const route: PlainTransition<"left" | "right"> = {
+			id: transitionId("route"),
+			variables: { left: records, right: records },
+			inputs: [{ place: paid, expression: () => ["go"] }],
+			reads: [{ place: approved, variables: ["left", "right"] }],
+			guard: ({ left, right }) => tokenKey(left) === tokenKey(right),
+			inhibitors: [{ place: audit, expression: ({ left }) => [tokenKey(left)] }],
+			outputs: [{ place: audit, expression: ({ right }) => [tokenKey(right)] }],
+		};
+		const clock = createClock();
+		const runtime = createRuntime({
+			name: "read-pair",
+			nonce: randomUUID(),
+			net: { places: [paid, approved, audit], transitions: [route] },
+			policy: definitionOrder,
+			clock,
+			startLimit: 1,
+		});
+		const values = [
+			{ a: 1, b: 2 },
+			{ b: 2, a: 1 },
+		];
+		await inProcess(createDisk([runtime.extension], clock), {}, async ({ harness, settle }) => {
+			const instance = runtime.instance(harness, (await harness.root(context)).id);
+			await instance.initialize({ [paid.id]: ["go"], [approved.id]: values }, context);
+			await settle();
+			const state = await instance.state(context);
+			expect(state.marking).toStrictEqual({ approved: values, audit: ['{"a":1,"b":2}'] });
+			expect(state.lastChange?.completed[0]).toMatchObject({
+				binding: { left: values[0], right: values[0] },
+				tests: [
+					{ kind: "read", tokens: values },
+					{ kind: "inhibitor", tokens: ['{"a":1,"b":2}'] },
+				],
+			});
 		});
 	});
 

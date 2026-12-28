@@ -1,12 +1,11 @@
 import type {
-	HandlerTransition,
 	HandlerVariant,
 	InputArc,
 	Marking,
 	Net,
 	Place,
 	PlaceId,
-	PlainTransition,
+	OutputArc,
 	Token,
 	Transition,
 	TransitionId,
@@ -234,7 +233,7 @@ export function createAnalysisContext(input: AnalysisInput): AnalysisContext {
 function snapshotNet(net: Net): Net {
 	const places = new Map<Place, Place>();
 	const snappedPlaces = net.places.map((place) => clonePlace(place, places));
-	const transitions = net.transitions.map((transition) => cloneTransition(transition, places));
+	const transitions = Array.from(net.transitions.values(), (transition) => cloneTransition(transition, places));
 	return { places: snappedPlaces, transitions };
 }
 
@@ -248,39 +247,47 @@ function clonePlace(place: Place, seen: Map<Place, Place>): Place {
 	return copy;
 }
 
+/** Capture the method and receiver without invoking a callback's own bind property. */
+function method<A extends unknown[], R>(receiver: object, fn: (...args: A) => R): (...args: A) => R {
+	return (...args) => Reflect.apply(fn, receiver, args);
+}
+
 function cloneTransition(transition: Transition, places: Map<Place, Place>): Transition {
-	return isHandlerTransition(transition) ? cloneHandler(transition, places) : clonePlainTransition(transition, places);
-}
-
-function clonePlainTransition(transition: PlainTransition, places: Map<Place, Place>): PlainTransition {
-	const variables = { ...transition.variables };
-	const guard = transition.guard.bind(transition);
-	const inputs = transition.inputs.map((arc) => cloneInputArc(arc, places));
-	const outputs = transition.outputs.map((arc) => ({
-		place: clonePlace(arc.place, places),
-		expression: arc.expression.bind(arc),
-	}));
-	return transition.joinKeys === undefined
-		? { id: transition.id, variables, guard, inputs, outputs }
-		: { id: transition.id, variables, guard, joinKeys: cloneJoinKeys(transition.joinKeys), inputs, outputs };
-}
-
-function cloneHandler(handler: HandlerTransition, places: Map<Place, Place>): HandlerTransition {
-	const variables = { ...handler.variables };
-	const guard = handler.guard.bind(handler);
-	const inputs = handler.inputs.map((arc) => cloneInputArc(arc, places));
+	const common = {
+		id: transition.id,
+		variables: { ...transition.variables },
+		guard: method(transition, transition.guard),
+		inputs: Array.from(transition.inputs.values(), (arc) => cloneInputArc(arc, places)),
+		...(transition.joinKeys === undefined ? {} : { joinKeys: cloneJoinKeys(transition.joinKeys) }),
+		...cloneTests(transition, places),
+	};
+	if (!isHandlerTransition(transition)) return { ...common, outputs: cloneOutputs(transition.outputs, places) };
 	const variants = Object.fromEntries(
-		Object.entries(handler.variants).map(([name, variant]) => [name, cloneVariant(variant, places)]),
+		Object.entries(transition.variants).map(([name, variant]) => [name, cloneVariant(variant, places)]),
 	);
-	return handler.joinKeys === undefined
-		? { id: handler.id, variables, guard, inputs, variants }
-		: { id: handler.id, variables, guard, joinKeys: cloneJoinKeys(handler.joinKeys), inputs, variants };
+	return { ...common, variants };
+}
+
+function cloneTests(transition: Transition, places: Map<Place, Place>): Pick<Transition, "reads" | "inhibitors"> {
+	return {
+		...(transition.reads === undefined
+			? {}
+			: { reads: Array.from(transition.reads.values(), (arc) => cloneInputArc(arc, places)) }),
+		...(transition.inhibitors === undefined ? {} : { inhibitors: cloneOutputs(transition.inhibitors, places) }),
+	};
+}
+
+function cloneOutputs(arcs: readonly OutputArc[], places: Map<Place, Place>): readonly OutputArc[] {
+	return Array.from(arcs.values(), (arc) => ({
+		place: clonePlace(arc.place, places),
+		expression: method(arc, arc.expression),
+	}));
 }
 
 function cloneVariant(variant: HandlerVariant, places: Map<Place, Place>): HandlerVariant {
-	const outputs = variant.outputs.map((arc) => ({
+	const outputs = Array.from(variant.outputs.values(), (arc) => ({
 		place: clonePlace(arc.place, places),
-		expression: arc.expression.bind(arc),
+		expression: method(arc, arc.expression),
 	}));
 	return variant.domain === undefined
 		? { value: variant.value, outputs }
@@ -291,15 +298,17 @@ function cloneJoinKeys(
 	joinKeys: Partial<Record<string, (value: Token) => string>>,
 ): Partial<Record<string, (value: Token) => string>> {
 	return Object.fromEntries(
-		Object.entries(joinKeys).flatMap(([name, fn]) => (fn === undefined ? [] : [[name, fn.bind(joinKeys)] as const])),
+		Object.entries(joinKeys).flatMap(([name, fn]) =>
+			fn === undefined ? [] : [[name, method(joinKeys, fn)] as const],
+		),
 	);
 }
 
 function cloneInputArc(arc: InputArc, places: Map<Place, Place>): InputArc {
 	const place = clonePlace(arc.place, places);
 	return arc.variables === undefined
-		? { place, expression: arc.expression.bind(arc) }
-		: { place, variables: [...arc.variables] };
+		? { place, expression: method(arc, arc.expression) }
+		: { place, variables: [...arc.variables.values()] };
 }
 
 function snapshotIncidence(incidence: BoundaryIncidence | undefined): BoundaryIncidence | undefined {

@@ -202,11 +202,19 @@ code {
 	width: 0;
 	height: 0;
 }
-#petrus-arrow path {
-	fill: var(--arc);
+.arc-markers marker {
+	color: var(--arc);
 }
-#petrus-arrow-selected path {
-	fill: var(--selection);
+#petrus-arrow-selected,
+#petrus-circle-selected {
+	color: var(--selection);
+}
+.arc-markers path {
+	fill: currentColor;
+}
+.arc-markers circle {
+	fill: var(--mantle);
+	stroke: currentColor;
 }
 .arc-dimmed .react-flow__edge-path {
 	opacity: 0.55;

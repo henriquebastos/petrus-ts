@@ -1,9 +1,22 @@
 import fc from "fast-check";
 import { expect, test } from "vitest";
 import type { Marking, Net, SelectionPolicy } from "../src/index.ts";
-import { addTokens, enabledElements, fireStep, markingProblems, placeId, transitionId } from "../src/index.ts";
+import {
+	addTokens,
+	addTokensIndexed,
+	enabledElements,
+	enabledElementsIndexed,
+	fireStep,
+	indexMarking,
+	markingOfIndexed,
+	markingProblems,
+	placeId,
+	reserveStep,
+	reserveStepIndexed,
+	stepIndexed,
+	transitionId,
+} from "../src/index.ts";
 import { markingArbitrary, netArbitrary, policyArbitrary } from "./arbitraries.ts";
-import { addTokensIndexed, enabledElementsIndexed, indexMarking, markingOfIndexed, stepIndexed } from "../src/index.ts";
 
 type Operation =
 	| { readonly kind: "step"; readonly policy: SelectionPolicy }
@@ -81,6 +94,19 @@ test("P1: steps and additions preserve the oracle's enabled list, fired elements
 			sequence(net, marking, operations, -1);
 		}),
 		{ numRuns: 20 },
+	);
+});
+
+test("indexed reservations preserve the oracle's test evidence, input order and next enabled list", () => {
+	fc.assert(
+		fc.property(netArbitrary, markingArbitrary, policyArbitrary, (net, marking, policy) => {
+			const indexed = indexMarking(net, marking);
+			sameState(net, marking, indexed);
+			const expected = reserveStep(net, marking, policy);
+			const actual = reserveStepIndexed(indexed, policy);
+			exact(actual.reserved, expected.reserved);
+			sameState(net, expected.marking, actual.indexed);
+		}),
 	);
 });
 

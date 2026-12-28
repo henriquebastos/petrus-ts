@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
+import type { BindingElement } from "@petrus/petri-net";
 import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
 import type { Execution, Runtime } from "../src/index.ts";
 import { createRuntime } from "../src/index.ts";
@@ -47,6 +48,26 @@ describe("runtime core properties and lifecycle", () => {
 			const state = await instance.state(context);
 			expect(state.budget.used).toBe(2);
 			expect(state.marking[left.id]?.toSorted()).toStrictEqual(["j1", "j2"]);
+		});
+	});
+
+	test("a policy that returns an immutable array still starts the selected job", async () => {
+		class Selection extends Array<BindingElement> {
+			constructor(items: readonly BindingElement[]) {
+				super(...items);
+				Object.freeze(this);
+			}
+		}
+		const clock = createClock();
+		const runtime = createRuntime(contestedOptions((enabled) => new Selection(enabled), clock));
+		await inProcess(createDisk([runtime.extension], clock), {}, async ({ harness, settle }) => {
+			const instance = await deliverOnce(harness, runtime, "orders", [
+				{ transition: arriveJob.id, result: { variant: "ok", value: "j1" } },
+			]);
+			await settle();
+			const state = await instance.state(context);
+			expect(state.marking).toStrictEqual({ [left.id]: ["j1"] });
+			expect(state.budget.used).toBe(1);
 		});
 	});
 
@@ -113,6 +134,34 @@ describe("runtime core properties and lifecycle", () => {
 			expect((await inst.state(context)).marking).toStrictEqual({ [right.id]: ["j1"] });
 			expect((await inst.state(context)).marking[left.id]).toBeUndefined();
 		});
+	});
+
+	test("rejects reads and inhibitors without consuming inputs even when a plain or typed transition produces tokens", () => {
+		const options = contestedOptions(definitionOrder, createClock());
+		const arc = { place: ready, expression: () => ["j1"] };
+		const plain = { id: arriveJob.id, variables: {}, guard: () => true, inputs: [], outputs: [arc] };
+		for (const source of [plain, arriveJob]) {
+			const net = { places: [ready], transitions: [source] };
+			expect(createRuntime({ ...options, net }).net).toBe(net);
+			for (const tests of [{ reads: [arc] }, { inhibitors: [arc] }]) {
+				expect(() =>
+					createRuntime({ ...options, net: { ...net, transitions: [{ ...source, ...tests }] } }),
+				).toThrow();
+			}
+		}
+	});
+
+	test("an empty iterator cannot hide an undeclared read or inhibitor endpoint", () => {
+		const options = contestedOptions(definitionOrder, createClock());
+		const input = { place: ready, expression: () => ["j1"] };
+		const hidden = Object.freeze(
+			Object.defineProperty([{ ...input, place: left }], Symbol.iterator, { value: () => [].values() }),
+		);
+		const route = { id: transitionId("route"), variables: {}, guard: () => true, inputs: [input], outputs: [] };
+		for (const tests of [{ inhibitors: hidden }, { reads: hidden }]) {
+			const net = { places: [ready], transitions: [{ ...route, ...tests }] };
+			expect(() => createRuntime({ ...options, net })).toThrow("route: place left is not in the net");
+		}
 	});
 
 	test("rejects an empty runtime name or graph version independently", () => {

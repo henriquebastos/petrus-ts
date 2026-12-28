@@ -70,6 +70,70 @@ expect quiescent
 		expect(report).toStrictEqual({ passed: true, played: 4, diagnostics: [] });
 	});
 
+	test("a play rejects a source with a read arc before running any step", () => {
+		const files = new Map([
+			["send.play", 'net "send.pnet"\ninject (mode) <- ()\nfire [send]'],
+			["send.pnet", "(mode) ->? [send] -> (sent)"],
+		]);
+		const report = netPlayCommand(["send.play"], (file) => files.get(file));
+		expect(report.exitCode).toBe(1);
+		expect(report.stdout.split("\n")).toStrictEqual([
+			"send.play:1:1: error[PL201]: the net send.pnet has errors",
+			"  send.pnet:1:8: error[PT222]: add a consuming input arc to [send] to use read or inhibitor arcs",
+			"send.play: failed (0 steps played)",
+			"",
+		]);
+	});
+
+	test("a fire can name a read variable and an inhibitor blocks only the matching binding", () => {
+		const jobs = lowered(`colour Job = "a" | "b"
+place (jobs): Job
+place (sent): Job
+(jobs) -j->? [send] -j-> (sent)
+(sent) -j->0 [send]
+[request] -> (pending) -> [send]
+marking initial (jobs) <- "a", "b"
+`);
+		const { document, diagnostics } = parsePlay(`expect quiescent
+fire [request]
+fire [request]
+fire [send] j = "b"
+expect (jobs) == "a", "b"
+expect (sent) == "b"
+expect enabled [send]
+fire [send]
+expect (sent) == "a", "b"
+fire [request]
+expect (pending) == ()
+expect not enabled [send]
+expect quiescent
+`);
+		expect(diagnostics).toStrictEqual([]);
+		expect(runPlay(document, jobs)).toStrictEqual({ passed: true, played: 13, diagnostics: [] });
+	});
+
+	test("completion keeps the original read binding after the read leaves and a blocker arrives", () => {
+		const net = lowered(`colour Mode = "ok" | "hold"
+place (mode): Mode
+place (sent): Mode
+(ticket) -> [send] -m-> (sent)
+(mode) -m->? [send]
+(stop) ->0 [send]
+(mode) -m-> [clear]
+marking initial (ticket) <- ()
+marking initial (mode) <- "ok"
+`);
+		const { document, diagnostics } = parsePlay(`reserve [send] m = "ok"
+fire [clear]
+inject (stop) <- ()
+complete [send] done m = "ok"
+expect (sent) == "ok"
+expect quiescent
+`);
+		expect(diagnostics).toStrictEqual([]);
+		expect(runPlay(document, net)).toStrictEqual({ passed: true, played: 6, diagnostics: [] });
+	});
+
 	test("stops at a transition that is not enabled and lists what is", () => {
 		const report = played("expect (mutex) count 1\nfire [leave]\nexpect quiescent\n");
 		expect(report.played).toBe(1);
@@ -318,7 +382,7 @@ describe("command", () => {
 			"nets/lost.play:1:1: error[PL201]: cannot read the net nets/missing.pnet",
 			"nets/lost.play: failed (0 steps played)",
 			"nets/broken.play:1:1: error[PL201]: the net nets/broken.pnet has errors",
-			"  nets/broken.pnet:1:13: error[PT205]: variable x is on no input arc of t, so no binding gives it a value",
+			"  nets/broken.pnet:1:13: error[PT205]: variable x is on no input or read arc of t, so no binding gives it a value",
 			"nets/broken.play: failed (0 steps played)",
 			'nets/headless.play:1:1: error[PL201]: the play has no net line, such as net "file.pnet"',
 			"nets/headless.play: failed (0 steps played)",

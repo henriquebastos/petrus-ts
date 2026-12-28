@@ -3,7 +3,7 @@ import type { RewindableConversationDocToken, TaskId } from "@earendil-works/pi-
 import { defineDoc } from "@earendil-works/pi-durable";
 import { arr, bool, compile, int, lit, map, nullable, num, obj, str, union, unknown } from "@earendil-works/pi-schema";
 import type { ArcMovement, BindingElement, Marking, MarkingJournalOp, Token } from "@petrus/petri-net";
-import { placeId, transitionId } from "@petrus/petri-net";
+import { placeId, testArcId, transitionId } from "@petrus/petri-net";
 import type {
 	ActiveFiring,
 	ChangeKind,
@@ -258,30 +258,38 @@ export function parseNetInstanceRecord(raw: unknown, fallbackBudget: StartBudget
 	};
 }
 
-export function assertStoredInstance(stored: Readonly<NetInstanceRecord>): void {
+export function assertStoredInstance(stored: Readonly<NetInstanceRecord>, authoredTests?: ReadonlySet<string>): void {
 	if (!isPlainTokenRecord(stored.marking)) {
 		throw new BrokenNetInstance("stored marking must be a plain object");
 	}
 	if (!netInstanceSchema.check(stored)) {
 		throw new BrokenNetInstance("stored net instance record does not match the scheduled-v1 schema");
 	}
-	checkFiringHistory(stored);
+	checkFiringHistory(stored, authoredTests);
 }
+
+type FiringEvidence = {
+	readonly id: string;
+	readonly transition: string;
+	readonly tests: readonly Pick<TestEvidence, "arcId" | "kind">[];
+	readonly inputs: readonly { readonly arcId: string; readonly tokens: readonly unknown[] }[];
+	readonly outputs?: readonly { readonly arcId: string }[];
+};
 
 type FiringHistory = {
 	readonly initialized: boolean;
 	readonly nextFiringId: number;
 	readonly sourceFirings: number;
 	readonly budget: { readonly used: number } | null;
-	readonly activeFirings: Readonly<Record<string, { readonly id: string; readonly transition: string }>>;
+	readonly activeFirings: Readonly<Record<string, FiringEvidence>>;
 	readonly lastChange: {
 		readonly kind: ChangeKind;
 		readonly started: readonly string[];
-		readonly completed: readonly { readonly id: string; readonly transition: string }[];
+		readonly completed: readonly FiringEvidence[];
 	} | null;
 };
 
-function checkFiringHistory(history: FiringHistory): void {
+function checkFiringHistory(history: FiringHistory, authoredTests?: ReadonlySet<string>): void {
 	const { nextFiringId, activeFirings, lastChange } = history;
 	const used = history.budget?.used ?? 0;
 	checkFiringCounter(history, used);
@@ -294,6 +302,34 @@ function checkFiringHistory(history: FiringHistory): void {
 	}
 	checkInitialCounter(history);
 	checkVisibleFirings(history, ordinals.size, used);
+	checkMovementIds(history, authoredTests);
+}
+
+function checkedTestIds(firing: FiringEvidence): string[] {
+	const transition = transitionId(firing.transition);
+	const counts = { read: 0, inhibitor: 0 };
+	return firing.tests.map(({ arcId, kind }) => {
+		if (arcId !== testArcId(transition, kind, counts[kind]) || (kind === "read" && counts.inhibitor > 0)) {
+			throw new BrokenNetInstance("invalid test sequence for " + firing.id);
+		}
+		counts[kind] += 1;
+		return arcId;
+	});
+}
+
+function checkMovementIds(
+	{ activeFirings, lastChange }: FiringHistory,
+	authoredTests: ReadonlySet<string> | undefined,
+): void {
+	const firings = Object.values(activeFirings).concat(lastChange === null ? [] : lastChange.completed);
+	const ids = authoredTests ?? new Set(firings.flatMap(checkedTestIds));
+	function check({ arcId }: { readonly arcId: string }): void {
+		if (ids.has(arcId)) throw new BrokenNetInstance("test arc " + arcId + " cannot move tokens");
+	}
+	for (const firing of firings) {
+		firing.inputs.forEach(check);
+		firing.outputs?.forEach(check);
+	}
 }
 
 function checkInitialCounter({ nextFiringId, initialized, lastChange }: FiringHistory): void {
@@ -323,6 +359,7 @@ function checkActiveOrdinals(
 	for (const [key, firing] of Object.entries(activeFirings)) {
 		if (key !== firing.id) throw new BrokenNetInstance("active firing ID does not match its key");
 		recordOrdinal(ordinals, checkedOrdinal(firing.id, nextFiringId, firing.transition));
+		checkConsumption(firing);
 	}
 }
 
@@ -343,6 +380,22 @@ function checkChange(
 			throw new BrokenNetInstance(`completed firing ${firing.id} is still active`);
 		}
 		recordOrdinal(ordinals, ordinal);
+		checkArcs(change.kind, firing);
+	}
+}
+
+function checkConsumption(firing: FiringEvidence): void {
+	if (firing.tests.length > 0 && !firing.inputs.some((input) => input.tokens.length > 0))
+		throw new BrokenNetInstance("a firing with tests must consume a token");
+}
+
+function checkArcs(kind: ChangeKind, firing: FiringEvidence): void {
+	if (kind !== "external") {
+		checkConsumption(firing);
+		return;
+	}
+	if (firing.inputs.length > 0 || firing.tests.length > 0) {
+		throw new BrokenNetInstance("source firing " + firing.id + " cannot have inputs or tests");
 	}
 }
 
@@ -511,7 +564,7 @@ export function storeMovements(movements: readonly ArcMovement[]): StoredArcMove
 }
 
 /** Encodes `TestEvidence[]` for Durable storage. */
-function storeTests(tests: readonly TestEvidence[]): StoredTestEvidence[] {
+export function storeTests(tests: readonly TestEvidence[]): StoredTestEvidence[] {
 	return tests.map(({ arcId, kind, place, tokens }) => ({ arcId, kind, place, tokens: tokens.map(json) }));
 }
 
@@ -661,7 +714,7 @@ function parseRecord(raw: Readonly<Record<string, unknown>>): Record<string, Tok
 	return Object.fromEntries(Object.entries(raw).map(([key, value]) => [key, parseToken(value)]));
 }
 
-function parseTokens(raw: readonly unknown[]): readonly Token[] {
+export function parseTokens(raw: readonly unknown[]): readonly Token[] {
 	const tokens: Token[] = [];
 	for (let index = 0; index < raw.length; index++) {
 		if (!Object.hasOwn(raw, index)) throw new BrokenNetInstance("stored token list is sparse");

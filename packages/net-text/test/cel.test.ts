@@ -164,6 +164,20 @@ describe("examples", () => {
 		}
 	});
 
+	test("a comprehension binds its local name only in its predicate and transform", () => {
+		const reads = (source: string): readonly string[] => {
+			const compiled = compileCel(source, ["x", "y", "z", "limit"]);
+			if (!compiled.ok) throw new Error(compiled.error.message);
+			return compiled.value.variables;
+		};
+		expect(reads("[y].map(x, x > limit, x + z)")).toStrictEqual(["y", "z", "limit"]);
+		expect(reads("[x].all(x, x > y)")).toStrictEqual(["x", "y"]);
+		expect(reads("[1].exists_one(x, x == y) && x > z")).toStrictEqual(["x", "y", "z"]);
+		expect(reads("[z].exists(x, [x].all(y, y == x))")).toStrictEqual(["z"]);
+		expect(reads("[z].map(x, [x].filter(x, x > limit))")).toStrictEqual(["z", "limit"]);
+		expect(reads("x.contains(y)")).toStrictEqual(["x", "y"]);
+	});
+
 	test("lists the transition's variables that the expression reads", () => {
 		const compiled = compileCel("[1, 2].exists(k, k == a)", ["a", "b"]);
 		expect(compiled.ok && compiled.value.variables).toStrictEqual(["a"]);

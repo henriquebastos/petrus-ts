@@ -25,8 +25,12 @@ why `enabled` is empty. An empty list alone means inspection found no enabled bi
 - `external`: one ordered batch of source firings. Each ID in `started` identifies a firing in `completed`.
 - `reserve`: one step can start several internal firings. Match each ID in `started` to an `inFlight` entry by `opId`.
 - `complete`: one internal firing leaves `inFlight`. Its completion keeps the binding, start time, inputs,
-  completion time, result variant, value, and outputs. A sink can complete with no outputs.
+  tests, completion time, result variant, value, and outputs. A sink can complete with no outputs.
 - `budget`: a start budget update, with no token movement.
+
+The `tests` in each active and completed firing describe the reservation, not the current marking.
+For example, the completion can show a successful inhibitor test even if a hold arrived after reservation.
+Only `started` firings show input movements. Only `completed` firings show output movements. Tests show no movements.
 
 Use `started` and `completed` for the full batch. For example, the `reserve` frame's `opId`, label, and binding
 describe only its first start. The `external` label lists distinct source names, but the binding belongs to the first firing.
@@ -44,6 +48,18 @@ Tests: `../../examples/classics/test/recording.test.ts`
 Pass `net`, `title`, `source`, `graphVersion`, and `snapshots` to `recordingFromSnapshots`.
 Each `SnapshotRevision` pairs a `snapshot` with an optional `seq`. Supply the revisions in display order.
 The adapter projects the authored net once and keeps that order. It does not fetch or sort revisions.
+`frameFromSnapshot` checks test IDs and order without a graph. A firing cannot move a token on another firing's test arc.
+For a direct seek, call `readRecording({ ...recording, frames: [frame] })` with the pinned graph and that one frame.
+This checks the consuming inputs and tests against the same declarations as `recordingFromSnapshots` and `followInstance`.
+For a read that lists variables, each recorded token must equal its bound value in declaration order, including repeats.
+This check uses `tokenKey` and the graph's `readVariables`. It never evaluates expressions or consults the current marking.
+
+Tests: `test/replay.test.ts` "refuses source tests and checks a reservation against the authored test arcs on export",
+"a graphless snapshot rejects outputs on an active firing's test arc",
+"a direct historical seek checks read tokens and consuming inputs against the pinned graph" and
+"export checks each read variable against the binding in order, including repeated names".
+Tests: `test/follow.test.ts` "a reservation with an extra test arc does not advance the page" and
+"a reservation missing a bound read token does not advance the page".
 
 The resulting [recording](../net-view-model/README.md) takes `committedMarking` and `committedInFlight` from the last frame.
 An empty list gives one empty initial frame. A nonempty list needs no initial frame.

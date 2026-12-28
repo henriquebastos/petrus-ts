@@ -1,7 +1,7 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import { describe, expect, test } from "vitest";
 import { definitionOrder, placeId, transitionId } from "@petrus/petri-net";
-import type { CompletedFiring } from "../src/index.ts";
+import type { CompletedFiring, NetInstanceRecord, TestEvidence } from "../src/index.ts";
 import {
 	BrokenNetInstance,
 	CHECKPOINT_INTERVAL,
@@ -19,10 +19,287 @@ import {
 	replayMarkingJournal,
 	storeCompleted,
 } from "../src/net-instance-record.ts";
+import { elapsedAfter, reminded, reminderHandler, remindersOptions, requested } from "./delay-properties.ts";
 import { context, createClock, createDisk, inProcess } from "./disk.ts";
-import { arriveJob, contestedOptions } from "./properties.ts";
+import { arriveJob, contestedOptions, ready } from "./properties.ts";
 
 const fallbackBudget = { ceiling: 10, used: 0, paused: false };
+
+type StoredTests = NetInstanceRecord["activeFirings"][string]["tests"];
+
+const emptyRead = { kind: "read" as const, arcId: "read:remind:0", place: reminded.id, tokens: [] };
+const boundRead = { ...emptyRead, arcId: "read:remind:1", tokens: ["r2"] };
+const inhibitor = { kind: "inhibitor" as const, arcId: "inhibitor:remind:0", place: reminded.id, tokens: ["r3", "r4"] };
+function shadowTraversal<T>(arcs: readonly T[]): readonly T[] {
+	return Object.freeze(Object.defineProperty(arcs, "forEach", { value: () => undefined }));
+}
+
+const wrongCount = "wrong test count for remind/1";
+const wrongRead = "test does not match read:remind:1";
+const wrongInhibitor = "test does not match inhibitor:remind:0";
+const wrongBinding = "wrong read binding on read:remind:1";
+const invalidTests: Record<string, readonly [tests: StoredTests, message: string]> = {
+	missing: [[emptyRead, boundRead], wrongCount],
+	extra: [[emptyRead, boundRead, inhibitor, inhibitor], wrongCount],
+	reversed: [[boundRead, emptyRead, inhibitor], "test does not match read:remind:0"],
+	kind: [[emptyRead, { ...boundRead, kind: "inhibitor" }, inhibitor], wrongRead],
+	place: [[emptyRead, { ...boundRead, place: requested.id }, inhibitor], wrongRead],
+	arcId: [[emptyRead, { ...boundRead, arcId: "read:remind:2" }, inhibitor], wrongRead],
+	inhibitorKind: [[emptyRead, boundRead, { ...inhibitor, kind: "read" }], wrongInhibitor],
+	inhibitorPlace: [[emptyRead, boundRead, { ...inhibitor, place: requested.id }], wrongInhibitor],
+	inhibitorId: [[emptyRead, boundRead, { ...inhibitor, arcId: "inhibitor:remind:1" }], wrongInhibitor],
+	colour: [[emptyRead, boundRead, { ...inhibitor, tokens: ["r3", 4] }], "invalid token on inhibitor:remind:0"],
+	wrongValue: [[emptyRead, { ...boundRead, tokens: ["r1"] }, inhibitor], wrongBinding],
+	missingValue: [[emptyRead, { ...boundRead, tokens: [] }, inhibitor], wrongBinding],
+	extraValue: [[emptyRead, { ...boundRead, tokens: ["r2", "r2"] }, inhibitor], wrongBinding],
+};
+
+test.each(["active", "completed"])(
+	"live state checks %s test evidence against the net without repeating expressions",
+	async (phase) => {
+		const clock = createClock();
+		let calls = 0;
+		const worker = reminderHandler((r) => elapsedAfter(r, 10), {
+			id: transitionId("remind"),
+			variables: { r: requested.colourSet },
+			guard: () => true,
+			inputs: [{ place: requested, expression: () => ["r1"] }],
+			reads: shadowTraversal([
+				{
+					place: reminded,
+					expression: () => {
+						calls += 1;
+						return [];
+					},
+				},
+				{ place: reminded, variables: ["r"] },
+			]),
+			inhibitors: shadowTraversal([
+				{
+					place: reminded,
+					expression: () => {
+						calls += 1;
+						return ["r3", "r4"];
+					},
+				},
+			]),
+			variants: { elapsed: { value: reminded.colourSet, outputs: [] } },
+		});
+		const runtime = createRuntime(remindersOptions(worker, clock));
+		await inProcess(createDisk([runtime.extension], clock), {}, async ({ harness, runReady, settle }) => {
+			const cid = (await harness.root(context)).id;
+			const instance = runtime.instance(harness, cid);
+			await instance.initialize({ [requested.id]: ["r1"], [reminded.id]: ["r2"] }, context);
+			await runReady();
+			const before = calls;
+			expect(before).toBeGreaterThan(0);
+			if (phase === "completed") await settle();
+			const write = (tests: StoredTests, binding: Record<string, string>): Promise<void> =>
+				harness.commit(async (tx) => {
+					const draft = await tx.doc(netInstanceRecord, cid);
+					const firing = phase === "active" ? draft.activeFirings["remind/1"] : draft.lastChange?.completed[0];
+					if (firing === undefined) throw new Error("missing reminder");
+					firing.tests = tests;
+					firing.binding = binding;
+				}, context);
+			const state = await instance.state(context);
+			const valid = [emptyRead, boundRead, inhibitor];
+			if (phase === "active") expect(state.activeFirings).toMatchObject({ "remind/1": { tests: valid } });
+			else expect(state.lastChange).toMatchObject({ kind: "complete", completed: [{ tests: valid }] });
+			for (const [defect, [tests, message]] of Object.entries(invalidTests)) {
+				await write(tests, { r: "r2" });
+				await expect(instance.state(context), defect).rejects.toThrow(new BrokenNetInstance(message));
+			}
+			await write(valid, {});
+			await expect(instance.state(context)).rejects.toThrow(new BrokenNetInstance(wrongBinding));
+			expect(calls).toBe(before);
+		});
+	},
+);
+
+test.each(["active", "completed"])(
+	"live %s firings with tests use consuming arcs in declaration order",
+	async (phase) => {
+		const clock = createClock();
+		let calls = 0;
+		const empty = {
+			place: requested,
+			expression: () => {
+				calls += 1;
+				return [];
+			},
+		};
+		const worker = reminderHandler((r) => elapsedAfter(r, 10), {
+			id: transitionId("send:%"),
+			variables: { r: requested.colourSet },
+			guard: ({ r }) => r === "r1",
+			inputs: shadowTraversal([
+				empty,
+				{ place: requested, variables: ["r"] },
+				empty,
+				{ place: requested, expression: () => ["r2"] },
+			]),
+			reads: [empty],
+			inhibitors: [{ place: reminded, expression: () => ["r1"] }],
+			variants: { elapsed: { value: reminded.colourSet, outputs: [{ place: reminded, expression: () => ["r1"] }] } },
+		});
+		const runtime = createRuntime(remindersOptions(worker, clock));
+		await inProcess(createDisk([runtime.extension], clock), {}, async ({ harness, runReady, settle }) => {
+			const cid = (await harness.root(context)).id;
+			const instance = runtime.instance(harness, cid);
+			await instance.initialize({ [requested.id]: ["r1", "r2"] }, context);
+			await runReady();
+			if (phase === "completed") await settle();
+			const before = calls;
+			expect(before).toBeGreaterThan(0);
+			const first = { arcId: "input:send%3A%25:1", place: requested.id, tokens: ["r1"] };
+			const second = { ...first, arcId: "input:send%3A%25:3", tokens: ["r2"] };
+			const output = { ...first, arcId: "output:send%3A%25:elapsed:0", place: reminded.id };
+			const read = async (): Promise<CompletedFiring["inputs"] | undefined> => {
+				const state = await instance.state(context);
+				const firing = phase === "active" ? state.activeFirings["send:%/1"] : state.lastChange?.completed[0];
+				return firing?.inputs;
+			};
+			await expect(read()).resolves.toStrictEqual([first, second]);
+			const write = (inputs: NetInstanceRecord["activeFirings"][string]["inputs"]): Promise<void> =>
+				harness.commit(async (tx) => {
+					const draft = await tx.doc(netInstanceRecord, cid);
+					const firing = phase === "active" ? draft.activeFirings["send:%/1"] : draft.lastChange?.completed[0];
+					if (firing === undefined) throw new Error("missing reminder");
+					firing.inputs = inputs;
+				}, context);
+			for (const inputs of [[second], [{ ...first, arcId: "input:send%3A%25:0", tokens: [] }, first]]) {
+				await write(inputs);
+				await expect(read()).resolves.toStrictEqual(inputs);
+			}
+			for (const inputs of [
+				[output],
+				[first, output],
+				[first, { ...output, tokens: [] }],
+				[second, first],
+				[first, first],
+				[{ ...first, place: reminded.id }],
+				[{ ...first, arcId: "input:other:1" }],
+				[{ ...first, arcId: "input:send%3A%25:4" }],
+				[{ ...first, arcId: "input:send:%:1" }],
+			]) {
+				await write(inputs);
+				await expect(read()).rejects.toThrow(new BrokenNetInstance("invalid consuming arcs for send:%/1"));
+			}
+			for (const inputs of [[], [{ ...first, tokens: [] }]]) {
+				await write(inputs);
+				await expect(read()).rejects.toThrow(new BrokenNetInstance("a firing with tests must consume a token"));
+			}
+			expect(calls).toBe(before);
+		});
+	},
+);
+
+test("a firing without tests cannot use an output as its consuming arc", async () => {
+	const clock = createClock();
+	const runtime = createRuntime(contestedOptions(definitionOrder, clock));
+	await inProcess(createDisk([runtime.extension], clock), {}, async ({ harness, settle }) => {
+		const cid = (await harness.root(context)).id;
+		const instance = runtime.instance(harness, cid);
+		await instance.deliver([{ transition: arriveJob.id, result: { variant: "ok", value: "j1" } }], context);
+		await settle();
+		await harness.commit(async (tx) => {
+			const draft = await tx.doc(netInstanceRecord, cid);
+			const completed = draft.lastChange?.completed[0];
+			if (completed === undefined) throw new Error("missing completion");
+			completed.inputs = completed.outputs;
+		}, context);
+		await expect(instance.state(context)).rejects.toThrow(
+			new BrokenNetInstance("invalid consuming arcs for take-left/2"),
+		);
+	});
+});
+
+test.each(["take-left", "missing"])("an external revision cannot name %s as a source", async (transition) => {
+	const clock = createClock();
+	const runtime = createRuntime(contestedOptions(definitionOrder, clock));
+	await inProcess(createDisk([runtime.extension], clock), {}, async ({ harness }) => {
+		const cid = (await harness.root(context)).id;
+		const instance = runtime.instance(harness, cid);
+		await instance.deliver([{ transition: arriveJob.id, result: { variant: "ok", value: "j1" } }], context);
+		await harness.commit(async (tx) => {
+			const draft = await tx.doc(netInstanceRecord, cid);
+			const change = draft.lastChange;
+			const source = change?.completed[0];
+			if (!change || !source) throw new Error("expected arrival");
+			source.transition = transition;
+			source.id = transition + "/1";
+			change.started = [source.id];
+		}, context);
+		await expect(instance.state(context)).rejects.toThrow(
+			new BrokenNetInstance("no source transition " + transition + " in net"),
+		);
+	});
+});
+
+test("source outputs cannot use an authored test ID even when the reader never fired", async () => {
+	const clock = createClock();
+	class Hidden<T> extends Array<T> {
+		override [Symbol.iterator](): ArrayIterator<T> {
+			return [].values();
+		}
+	}
+	const opts = contestedOptions(definitionOrder, clock);
+	const arc = { place: ready, expression: () => ["j1"] };
+	const reader = {
+		id: transitionId("wait:job"),
+		variables: {},
+		guard: () => false,
+		inputs: [arc],
+		outputs: [],
+		reads: new Hidden(arc, arc),
+		inhibitors: new Hidden(arc, arc),
+	};
+	const runtime = createRuntime({
+		...opts,
+		net: { ...opts.net, transitions: new Hidden<typeof arriveJob | typeof reader>(arriveJob, reader) },
+	});
+	await inProcess(createDisk([runtime.extension], clock), {}, async ({ harness }) => {
+		const cid = (await harness.root(context)).id;
+		const instance = runtime.instance(harness, cid);
+		await instance.deliver([{ transition: arriveJob.id, result: { variant: "ok", value: "j1" } }], context);
+		for (const arcId of ["read:wait%3Ajob:1", "inhibitor:wait%3Ajob:1"]) {
+			await harness.commit(async (tx) => {
+				const draft = await tx.doc(netInstanceRecord, cid);
+				const output = draft.lastChange?.completed[0]?.outputs[0];
+				if (output === undefined) throw new Error("missing output");
+				output.arcId = arcId;
+			}, context);
+			const stored = await harness.snapshot(netInstanceRecord, cid, context);
+			expect(parseNetInstanceRecord(stored, fallbackBudget).lastChange?.completed[0]?.outputs[0]?.arcId).toBe(arcId);
+			await expect(instance.state(context)).rejects.toThrow(
+				new BrokenNetInstance("test arc " + arcId + " cannot move tokens"),
+			);
+		}
+	});
+});
+
+test("live and historical revisions reject test evidence on a source completion", async () => {
+	const clock = createClock();
+	const runtime = createRuntime(contestedOptions(definitionOrder, clock));
+	await inProcess(createDisk([runtime.extension], clock), {}, async ({ harness }) => {
+		const cid = (await harness.root(context)).id;
+		const instance = runtime.instance(harness, cid);
+		const event = { transition: arriveJob.id, result: { variant: "ok", value: "j1" } };
+		const delivered = await instance.deliver([event, event], context);
+		expect(delivered.firings.map(({ tests }) => tests)).toStrictEqual([[], []]);
+		expect((await instance.state(context)).lastChange?.completed).toStrictEqual(delivered.firings);
+		await harness.commit(async (tx) => {
+			const draft = await tx.doc(netInstanceRecord, cid);
+			const source = draft.lastChange?.completed[1];
+			if (source === undefined) throw new Error("missing second source");
+			source.tests = [{ kind: "read", arcId: "read:arrive:0", place: "ready", tokens: ["j1"] }];
+		}, context);
+		const stored = await harness.snapshot(netInstanceRecord, cid, context);
+		expect(() => parseNetInstanceRecord(stored, fallbackBudget)).toThrow(BrokenNetInstance);
+		await expect(instance.state(context)).rejects.toThrow(BrokenNetInstance);
+	});
+});
 
 describe("firing evidence in one stored revision", () => {
 	const route = {
@@ -369,6 +646,100 @@ describe("firing evidence in one stored revision", () => {
 		expect(snapshot.lastChange?.completed).toStrictEqual([firing]);
 	});
 
+	test("a recorded test cannot move tokens on this firing or another one", () => {
+		const arcId = "read:route:0";
+		const tests = [{ ...emptyRead, arcId }];
+		const movement = { arcId, place: "paid", tokens: ["order"] };
+		const active = { ...route, coordinatorTaskId: 7 };
+		const activeFirings = { [route.id]: { ...active, tests } };
+		const batch = {
+			kind: "external",
+			at: 5,
+			started: [pay.id, repeat.id],
+			completed: [pay, { ...repeat, outputs: [movement] }],
+		};
+		const complete = { ...afterSink.lastChange, completed: [{ ...sink, tests, inputs: [movement] }] };
+		for (const record of [
+			{ ...revision, activeFirings, lastChange: batch },
+			{ ...afterSink, lastChange: complete },
+			{
+				...revision,
+				activeFirings: { [route.id]: { ...active, inputs: [movement] } },
+				lastChange: { ...complete, completed: [{ ...sink, tests }] },
+			},
+		]) {
+			expect(() => parseNetInstanceRecord(record, fallbackBudget)).toThrow(
+				new BrokenNetInstance("test arc " + arcId + " cannot move tokens"),
+			);
+		}
+	});
+
+	test.each(["active", "completed"])("historical %s tests use consecutive IDs with reads first", (phase) => {
+		const transition = "route:%";
+		const inputs = [{ arcId: "input:route%3A%25:0", place: "paid", tokens: ["order"] }];
+		const read = { ...emptyRead, arcId: "read:route%3A%25:0" };
+		const nextRead = { ...read, arcId: "read:route%3A%25:1" };
+		const thirdRead = { ...read, arcId: "read:route%3A%25:2" };
+		const absent = { ...inhibitor, arcId: "inhibitor:route%3A%25:0" };
+		const nextAbsent = { ...absent, arcId: "inhibitor:route%3A%25:1" };
+		const parse = (tests: StoredTests): readonly TestEvidence[] | undefined => {
+			const firing = { ...route, id: transition + "/1", transition, inputs, tests };
+			if (phase === "active") {
+				const activeFirings = { [firing.id]: { ...firing, coordinatorTaskId: 7 } };
+				return parseNetInstanceRecord({ ...revision, activeFirings }, fallbackBudget).activeFirings[firing.id]
+					?.tests;
+			}
+			const lastChange = { ...afterSink.lastChange, completed: [{ ...firing, ...result }] };
+			return parseNetInstanceRecord({ ...afterSink, lastChange }, fallbackBudget).lastChange?.completed[0]?.tests;
+		};
+		for (const tests of [[read], [absent], [read, nextRead, thirdRead, absent, nextAbsent]]) {
+			expect(parse(tests)).toStrictEqual(tests);
+		}
+		for (const tests of [
+			[absent, read],
+			[read, absent, nextRead],
+			[nextRead],
+			[read, thirdRead],
+			[read, nextAbsent],
+			[read, read],
+			[read, absent, absent],
+			[read, inhibitor],
+			[{ ...read, kind: "inhibitor" as const }],
+			[{ ...read, arcId: "read:route:%:0" }],
+			[{ ...read, arcId: "read:route%3A%25:00" }],
+		]) {
+			expect(() => parse(tests)).toThrow(new BrokenNetInstance("invalid test sequence for route:%/1"));
+		}
+	});
+
+	test("active and completed tests require a consumed token", () => {
+		const tests = [{ ...emptyRead, arcId: "read:route:0" }];
+		const emptyInput = { arcId: "input:route:0", place: "paid", tokens: [] };
+		for (const inputs of [[], [emptyInput]]) {
+			const activeFirings = { [route.id]: { ...latest, id: route.id, inputs, tests } };
+			const completed = [{ ...sink, inputs, tests }];
+			for (const stored of [
+				{ ...revision, activeFirings },
+				{ ...afterSink, lastChange: { ...afterSink.lastChange, completed } },
+			]) {
+				expect(() => parseNetInstanceRecord(stored, fallbackBudget)).toThrow(
+					new BrokenNetInstance("a firing with tests must consume a token"),
+				);
+			}
+		}
+	});
+
+	test("a historical source cannot claim a consumed input", () => {
+		const lastChange = {
+			kind: "external",
+			at: 5,
+			started: [pay.id, repeat.id],
+			completed: [pay, { ...repeat, inputs: route.inputs }],
+		};
+		expect(() => parseNetInstanceRecord({ ...revision, lastChange }, fallbackBudget)).toThrow(
+			new BrokenNetInstance("source firing pay/4 cannot have inputs or tests"),
+		);
+	});
 	test("accepts repeated sources in order and a sink completion while another firing stays active", () => {
 		const batch = { kind: "external", at: 5, started: [pay.id, repeat.id], completed: [pay, repeat] };
 		const completion = { kind: "complete", at: 5, started: [], completed: [sink] };
@@ -571,6 +942,10 @@ describe("netInstanceRecord schema, checkpoints, and journal replay", () => {
 		expect(() => parseNetInstanceRecord({ ...shell, marking: inherited }, fallbackBudget)).toThrow(
 			new BrokenNetInstance("stored marking must be a plain object"),
 		);
+	});
+
+	test("stored bindings normalize negative zero to JSON zero", () => {
+		expect(jsonObject({ offset: -0 }).offset).toBe(0);
 	});
 
 	test("rejects holes, undefined values and non-finite numbers inside stored tokens", () => {

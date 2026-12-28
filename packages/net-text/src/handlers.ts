@@ -2,16 +2,15 @@ import type {
 	ColourSet,
 	HandlerTransition,
 	HandlerVariant,
-	InputArc,
 	OutputArc,
 	Place,
 	PlaceId,
 	Token,
+	Transition,
 } from "@petrus/petri-net";
-import { transitionId } from "@petrus/petri-net";
 import { unit } from "./colours.ts";
 import type { Span } from "./diagnostic.ts";
-import type { Name, Term, VariantParam } from "./document.ts";
+import type { ChainArc, Name, VariantParam } from "./document.ts";
 import type { Condition, VariableValues } from "./expressions.ts";
 
 /** Token deltas of one consuming transition: inputs consumed on reserve, and per-variant outputs on complete. */
@@ -21,7 +20,7 @@ export type HandlerIncidence = {
 };
 
 /** An arc draft attached to a resolved place before lowering to a `petri-net` arc. */
-export type ArcDraft = { readonly place: Place; readonly inscription: readonly Term[]; readonly span: Span };
+export type ArcDraft = ChainArc & { readonly place: Place };
 
 /** Prepared input variables, finite domains and guard of a transition or handler. */
 export type PreparedInputs = {
@@ -53,13 +52,15 @@ export type LoweredHandler = {
 	readonly variantSpans: ReadonlyMap<string, Span>;
 };
 
-/** Parameters for lowering one declarative handler transition. */
-export type HandlerLoweringInput = {
-	readonly transitionName: string;
-	readonly span: Span;
+/** Both transition forms use the same starting binding. Only consuming arcs affect incidence. */
+export type TransitionInputs = {
+	readonly start: Pick<Transition, "id" | "variables" | "guard" | "inputs" | "reads" | "inhibitors">;
 	readonly prepared: PreparedInputs;
-	readonly inputDrafts: readonly ArcDraft[];
-	readonly inputs: readonly InputArc[];
+	readonly consuming: readonly ArcDraft[];
+};
+
+type HandlerLoweringInput = TransitionInputs & {
+	readonly span: Span;
 	readonly variants: readonly VariantInput[];
 	readonly resolveParam: (param: VariantParam) => ResolvedVariantParam;
 	readonly lowerOutputs: (arcs: readonly ArcDraft[], scope: PreparedInputs) => readonly OutputArc[];
@@ -70,16 +71,14 @@ export type HandlerLoweringInput = {
  * structural incidence (`inputs` and per-variant `outputs`), supporting both unit and typed variant payloads.
  */
 export function lowerHandlerTransition({
-	transitionName,
+	start,
 	span,
 	prepared,
-	inputDrafts,
-	inputs,
+	consuming,
 	variants,
 	resolveParam,
 	lowerOutputs,
 }: HandlerLoweringInput): LoweredHandler {
-	const id = transitionId(transitionName);
 	const variantEntries: (readonly [string, HandlerVariant])[] = [];
 	const variantIncidence = new Map<string, ReadonlyMap<PlaceId, number>>();
 	const variantSpans = new Map<string, Span>();
@@ -91,13 +90,10 @@ export function lowerHandlerTransition({
 	}
 	return {
 		handler: {
-			id,
-			variables: Object.fromEntries(prepared.variables),
-			guard: prepared.condition.holds,
-			inputs,
+			...start,
 			variants: Object.fromEntries(variantEntries),
 		},
-		incidence: { inputs: changes(inputDrafts, []), variants: variantIncidence },
+		incidence: { inputs: changes(consuming, []), variants: variantIncidence },
 		span,
 		variantSpans,
 	};

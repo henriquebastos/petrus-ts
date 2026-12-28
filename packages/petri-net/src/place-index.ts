@@ -1,11 +1,11 @@
 import type { KeyedToken, Token } from "./token.ts";
-import { tokenKey } from "./token.ts";
+import { keyedToken } from "./token.ts";
 
 /** Arrival numbers preserve both the stored order and the representative of equal tokens. */
 export type PlaceIndex = {
 	nextSeq: number;
 	readonly tokens: Map<number, KeyedToken>;
-	readonly copies: Map<string, Map<number, Token>>;
+	readonly copies: Map<string, Map<number, KeyedToken>>;
 	readonly stored: number[];
 };
 
@@ -14,29 +14,31 @@ export function emptyPlaceIndex(): PlaceIndex {
 }
 
 export function appendIndexed(place: PlaceIndex, token: Token): string {
-	const key = tokenKey(token);
+	const entry = keyedToken(token);
+	const { key } = entry;
 	const seq = place.nextSeq++;
-	const copies = place.copies.get(key) ?? new Map<number, Token>();
-	copies.set(seq, token);
+	const copies = place.copies.get(key) ?? new Map<number, KeyedToken>();
+	copies.set(seq, entry);
 	place.copies.set(key, copies);
-	place.tokens.set(seq, { key, token });
+	place.tokens.set(seq, entry);
 	place.stored.push(seq);
 	return key;
 }
 
 export function frontAt(place: PlaceIndex, key: string): readonly [number, Token] | undefined {
-	return place.copies.get(key)?.entries().next().value;
+	const front = place.copies.get(key)?.entries().next().value;
+	return front === undefined ? undefined : [front[0], front[1].bindingValue];
 }
 
 export function removeIndexed(place: PlaceIndex, key: string): { readonly index: number; readonly token: Token } {
-	const front = frontAt(place, key);
-	if (front === undefined) {
+	const copies = place.copies.get(key);
+	const front = copies?.entries().next().value;
+	if (copies === undefined || front === undefined) {
 		throw new RangeError(`the indexed place holds no token ${key}`);
 	}
-	const [seq, token] = front;
-	const copies = place.copies.get(key);
-	copies?.delete(seq);
-	if (copies?.size === 0) {
+	const [seq, { token }] = front;
+	copies.delete(seq);
+	if (copies.size === 0) {
 		place.copies.delete(key);
 	}
 	place.tokens.delete(seq);

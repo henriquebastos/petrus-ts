@@ -1,10 +1,18 @@
 import { test } from "@fast-check/vitest";
 import { describe, expect } from "vitest";
-import type { BindingElement, ColourSet, Marking, Net, Place, SelectionPolicy, Transition } from "../src/index.ts";
+import type {
+	BindingElement,
+	OutputArc,
+	ColourSet,
+	Marking,
+	Net,
+	Place,
+	SelectionPolicy,
+	Transition,
+} from "../src/index.ts";
 import {
 	definitionOrder,
 	enabledAutomaticElements,
-	enabledBindings,
 	enabledElements,
 	fire,
 	fireStep,
@@ -24,8 +32,29 @@ import {
 	places,
 	policyArbitrary,
 } from "./arbitraries.ts";
+import { stepOrder } from "../src/step-order.ts";
 import type { Model } from "./model-property.ts";
-import { modelEnables, modelGive, modelTake, ownTokens } from "./model-property.ts";
+import { modelAllocation, modelBindings, modelGive, modelTake, ownTokens } from "./model-property.ts";
+
+test("reservation ordering skips demand reconstruction when no choice reads a token", () => {
+	const transition = {
+		id: transitionId("take"),
+		variables: {},
+		guard: () => true,
+		inputs: [
+			{ place: { id: placeId("job"), colourSet: { name: "UNIT", contains: () => true } }, expression: () => [null] },
+		],
+		outputs: [],
+	};
+	const item = { transition, element: { binding: {} } };
+	const order = stepOrder([item], "reserve");
+	expect(
+		order.take(item, () => {
+			throw new Error("unexpected demand reconstruction");
+		}),
+	).toBe(true);
+	expect(order.ordered()).toStrictEqual([item]);
+});
 
 test("normalizes invented bindings before checking the guard", () => {
 	const numSet: ColourSet = { name: "Num", contains: (t) => typeof t === "number" };
@@ -93,6 +122,191 @@ function element(c: string, r: string): BindingElement {
 }
 
 describe("fireStep, examples", () => {
+	const unit = (place: Place): OutputArc => ({ place, expression: () => ["x"] });
+	const take: Transition = {
+		id: transitionId("take"),
+		variables: {},
+		guard: () => true,
+		inputs: [unit(comments)],
+		outputs: [],
+	};
+	const read: Transition = { ...take, id: transitionId("read"), inputs: [unit(resource)], reads: [unit(comments)] };
+	const give: Transition = { ...take, id: transitionId("give"), inputs: [unit(resource)], outputs: [unit(replies)] };
+	const empty: Transition = {
+		...take,
+		id: transitionId("empty"),
+		inputs: [unit(resource)],
+		inhibitors: [unit(replies)],
+	};
+	const start: Marking = { [comments.id]: ["x"], [resource.id]: ["x", "x", "x"] };
+	const reverse: SelectionPolicy = (enabled) => [...enabled].reverse();
+	function run(transitions: readonly Transition[], policy: SelectionPolicy = definitionOrder): readonly string[] {
+		const step = fireStep({ ...net, transitions }, start, policy);
+		return step.fired.map((item) => item.transition);
+	}
+	test("readers and a consumer of one token fire in one step, the readers first", () => {
+		const other = { ...read, id: transitionId("other") };
+		expect(run([take, read, other])).toStrictEqual([read.id, other.id, take.id]);
+		expect(run([take, read], (enabled) => [...enabled, ...enabled])).toStrictEqual([read.id, read.id, take.id]);
+	});
+	test("an element that tests a place empty fires in one step with one that produces into it, and comes first", () => {
+		expect(run([give, empty])).toStrictEqual([empty.id, give.id]);
+	});
+	test("of two elements whose order makes a cycle, the first in policy order fires", () => {
+		const first = { ...read, outputs: give.outputs };
+		const second = { ...empty, inputs: take.inputs };
+		expect(run([first, second, take])).toStrictEqual([first.id, take.id]);
+		expect(run([first, second], reverse)).toStrictEqual([second.id]);
+	});
+	test("reservations order a reader before a consumer without testing for future outputs", () => {
+		const reader = { ...read, outputs: give.outputs };
+		const consumer = { ...empty, inputs: take.inputs };
+		const testNet = { ...net, transitions: [consumer, reader] };
+		const pure = reserveStep(testNet, start, definitionOrder);
+		const indexed = reserveStepIndexed(indexMarking(testNet, start), definitionOrder);
+		expect(pure.reserved.map((item) => item.transition)).toStrictEqual([reader.id, consumer.id]);
+		expect(pure.marking).toStrictEqual({ [resource.id]: ["x", "x"] });
+		expect(indexed.reserved).toStrictEqual(pure.reserved);
+		expect(markingOfIndexed(indexed.indexed)).toStrictEqual(pure.marking);
+		expect(run(testNet.transitions)).toStrictEqual([consumer.id]);
+	});
+
+	test("reservations skip a read cycle in policy order and leave the skipped inputs free", () => {
+		const mutual = { ...take, reads: [unit(resource)] };
+		const fallback = { ...give, outputs: [] };
+		const testNet = { ...net, transitions: [mutual, read, fallback] };
+		const available = { [comments.id]: ["x"], [resource.id]: ["x"] };
+		const pure = reserveStep(testNet, available, definitionOrder);
+		const indexed = reserveStepIndexed(indexMarking(testNet, available), definitionOrder);
+		expect(pure.reserved.map((item) => item.transition)).toStrictEqual([mutual.id, fallback.id]);
+		expect(pure.marking).toStrictEqual({});
+		expect(indexed.reserved).toStrictEqual(pure.reserved);
+		expect(markingOfIndexed(indexed.indexed)).toStrictEqual({});
+	});
+
+	test("a read cannot supply a zero-demand automatic input", () => {
+		const source = { ...give, inputs: [] };
+		const zero = { ...read, id: transitionId("zero"), inputs: [{ place: resource, expression: () => [] }] };
+		const testNet = { ...net, transitions: [source, zero] };
+		expect(enabledElements(testNet, {})).toStrictEqual([{ transition: source.id, binding: {} }]);
+		expect(enabledElements(testNet, start)).toStrictEqual([{ transition: source.id, binding: {} }]);
+		expect(enabledAutomaticElements(testNet, start)).toStrictEqual([]);
+		expect(run(testNet.transitions)).toStrictEqual([]);
+		expect(reserveStepIndexed(indexMarking(testNet, start), definitionOrder).reserved).toStrictEqual([]);
+	});
+
+	test("a policy cannot invent a binding that the original marking inhibits", () => {
+		const blocked = { ...empty, inhibitors: [unit(comments)] };
+		expect(run([take, blocked], (enabled) => [...enabled, { transition: blocked.id, binding: {} }])).toStrictEqual([
+			take.id,
+		]);
+	});
+
+	test("an element can produce the token it tests absent, but a duplicate waits", () => {
+		const once = { ...empty, outputs: give.outputs };
+		expect(run([once], (enabled) => [...enabled, ...enabled])).toStrictEqual([once.id]);
+	});
+
+	test("a step appends outputs in replay order", () => {
+		const output = (value: string): OutputArc => ({ place: resource, expression: () => [value] });
+		const consumer = { ...take, outputs: [output("consumer")] };
+		const reader = { ...read, outputs: [output("reader")] };
+		const step = fireStep(
+			{ ...net, transitions: [consumer, reader] },
+			{ [comments.id]: ["x"], [resource.id]: ["x"] },
+			definitionOrder,
+		);
+		expect(step.marking).toStrictEqual({ [resource.id]: ["reader", "consumer"] });
+	});
+
+	test("a step without tests evaluates each output only once", () => {
+		let calls = 0;
+		const produce = {
+			...give,
+			outputs: [
+				{
+					place: replies,
+					expression: () => {
+						calls++;
+						return ["x"];
+					},
+				},
+			],
+		};
+		expect(run([produce])).toStrictEqual([produce.id]);
+		expect(run([{ ...produce, reads: [], inhibitors: [] }])).toStrictEqual([produce.id]);
+		expect(calls).toBe(2);
+	});
+
+	test("an inhibitor orders a plain output once at firing and never evaluates it at reservation", () => {
+		let calls = 0;
+		const producer = {
+			...give,
+			outputs: [
+				{
+					place: replies,
+					expression: () => {
+						calls++;
+						return ["x"];
+					},
+				},
+			],
+		};
+		const testNet = { ...net, transitions: [producer, empty] };
+		const pure = reserveStep(testNet, start, definitionOrder);
+		const indexed = reserveStepIndexed(indexMarking(testNet, start), definitionOrder);
+		expect(pure.reserved.map((item) => item.transition)).toStrictEqual([producer.id, empty.id]);
+		expect(indexed.reserved).toStrictEqual(pure.reserved);
+		expect(calls).toBe(0);
+		expect(run(testNet.transitions)).toStrictEqual([empty.id, producer.id]);
+		expect(calls).toBe(1);
+		const fired = stepIndexed(indexMarking(testNet, start), definitionOrder);
+		expect(fired.fired.map((item) => item.transition)).toStrictEqual([empty.id, producer.id]);
+		expect(calls).toBe(2);
+	});
+
+	test("without read and inhibitor arcs, the log keeps the policy order", () => {
+		expect(run([give, take], reverse)).toStrictEqual([take.id, give.id]);
+	});
+	test("the first ready element fires next, even when it was not ready before", () => {
+		const unrelated = {
+			...empty,
+			id: transitionId("other"),
+			inhibitors: [{ place: replies, expression: () => ["y"] }],
+		};
+		expect(run([give, empty, unrelated])).toStrictEqual([empty.id, give.id, unrelated.id]);
+	});
+	test("tests order only equal tokens of the same place", () => {
+		const other = { place: comments, expression: () => ["y"] };
+		const inspect = { ...read, reads: [other, unit(resource)] };
+		const available = { [comments.id]: ["x", "y"], [resource.id]: ["x", "x"] };
+		expect(
+			fireStep({ ...net, transitions: [take, inspect] }, available, definitionOrder).fired.map((e) => e.transition),
+		).toStrictEqual([take.id, inspect.id]);
+	});
+	test("a chain of tests can reverse the policy order without a cycle", () => {
+		const middle = { ...take, inhibitors: [unit(replies)] };
+		expect(run([give, middle, read])).toStrictEqual([read.id, middle.id, give.id]);
+	});
+
+	test("an element cannot close a longer cycle or reserve tokens when it waits", () => {
+		const extra = { id: placeId("extra"), colourSet: text };
+		const first = read;
+		const second = { ...take, inhibitors: [unit(replies)] };
+		const last = { ...give, reads: [unit(resource)], inputs: [unit(extra)] };
+		const fallback = { ...take, id: transitionId("fallback"), inputs: last.inputs };
+		const step = fireStep(
+			{ places: [...net.places, extra], transitions: [first, second, last, fallback] },
+			{
+				[comments.id]: ["x"],
+				[resource.id]: ["x"],
+				[extra.id]: ["x"],
+			},
+			definitionOrder,
+		);
+		expect(step.fired.map((e) => e.transition)).toStrictEqual([first.id, second.id, fallback.id]);
+	});
+
 	test("lists the enabled binding elements: transitions in definition order, then their bindings", () => {
 		expect(enabledElements(net, marking)).toStrictEqual([
 			element("ana@pr-1", "pr-1"),
@@ -217,35 +431,32 @@ describe("fireStep, examples", () => {
 	});
 });
 
-/** The model's step: walk the policy's list, take what the remaining tokens allow, then give every output. */
-function modelStep(model: Model, testNet: Net, chosen: readonly BindingElement[]): readonly BindingElement[] {
-	const taken = chosen.flatMap((candidate) => {
-		const transition = testNet.transitions.find((each) => each.id === candidate.transition);
-		if (transition === undefined) {
-			throw new Error(`no transition ${candidate.transition}`);
-		}
-		if (!modelEnables(model.tokens, transition, candidate.binding)) {
-			return [];
-		}
+function modelStep(model: Model, testNet: Net, policy: SelectionPolicy): readonly BindingElement[] {
+	const order = modelAllocation(model.tokens, testNet, policy, "fire");
+	for (const { candidate, transition } of order) {
 		modelTake(model, transition, candidate.binding);
-		return [{ candidate, transition }];
-	});
-	for (const { candidate, transition } of taken) {
+	}
+	for (const { candidate, transition } of order) {
 		if (transition.variants === undefined) {
 			modelGive(model, transition, candidate.binding);
 		}
 	}
-	return taken.map(({ candidate }) => candidate);
+	return order.map(({ candidate }) => candidate);
 }
 
 describe("fireStep, properties", () => {
 	test.prop([netArbitrary, markingArbitrary])(
 		"lists the enabled elements transition by transition, in definition order",
 		(testNet, start) => {
+			const tokens = new Map(places.map((place) => [place.id, ownTokens(start, place.id)]));
 			const expected = testNet.transitions.flatMap((transition) =>
-				enabledBindings(transition, start).map((binding) => ({ transition: transition.id, binding })),
+				modelBindings(tokens, transition).map((binding) => ({ transition: transition.id, binding })),
 			);
+			const automatic = new Set(testNet.transitions.filter((item) => item.inputs.length > 0).map((item) => item.id));
 			expect(enabledElements(testNet, start)).toStrictEqual(expected);
+			expect(enabledAutomaticElements(testNet, start)).toStrictEqual(
+				expected.filter((element) => automatic.has(element.transition)),
+			);
 		},
 	);
 
@@ -272,7 +483,7 @@ describe("fireStep, properties", () => {
 		"fires the elements and gives the marking that the model's allocation gives",
 		(testNet, start, policy) => {
 			const model: Model = { tokens: new Map(places.map((place) => [place.id, [...ownTokens(start, place.id)]])) };
-			const expected = modelStep(model, testNet, policy(enabledAutomaticElements(testNet, start)));
+			const expected = modelStep(model, testNet, policy);
 			const step = fireStep(testNet, start, policy);
 			expect(step.fired.map(canonical)).toStrictEqual(expected.map(canonical));
 			for (const place of places) {

@@ -9,6 +9,7 @@ Tools for modelling and validation of concurrent systems" (STTT 9, 2007), sectio
 delay of its timed form in Fig. 14. The nets are their usual Petri-net forms, with each piece of outside work
 as a handler. [docs/order-process.md](docs/order-process.md) adds a workflow net with cancellation and a declarative
 `handler [...]` net on `@petrus/drivers`; [docs/scale.md](docs/scale.md) has scale runs and count budgets.
+The [watchdog](docs/watchdog.md) uses read and inhibitor arcs to expire jobs without answers.
 The [viewer](docs/viewer.md) shows recorded runs.
 
 Each run starts with an initial marking. The scheduler reserves one compatible step per commit. It consumes the
