@@ -10,7 +10,7 @@
 		"verify:viewer": "node verify-viewer.ts"
 	},
 	"dependencies": {
-		"@earendil-works/pi-schema": "1.11.0",
+		"@earendil-works/pi-schema": "1.12.0",
 		"@petrus/drivers": "workspace:*",
 		"@petrus/example-pr-review": "workspace:*",
 		"@petrus/net-layout": "workspace:*",
@@ -25,9 +25,9 @@
 		"react-dom": "19.3.1"
 	},
 	"devDependencies": {
-		"@earendil-works/chord": "1.11.0",
-		"@earendil-works/pi-ai": "1.11.0",
-		"@earendil-works/pi-durable": "1.11.0",
+		"@earendil-works/chord": "1.12.0",
+		"@earendil-works/pi-ai": "1.12.0",
+		"@earendil-works/pi-durable": "1.12.0",
 		"@petrus/net-check": "workspace:*",
 		"@petrus/net-play": "workspace:*",
 		"@testing-library/react": "16.3.3",

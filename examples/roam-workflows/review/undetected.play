@@ -1,0 +1,18 @@
+play undetected "Passing reviews and checks cannot authorize approval when Pi cannot detect a repository"
+net "workflow.pnet"
+reserve [code.review]
+complete [code.review] clean
+reserve [qa.review]
+complete [qa.review] clean
+reserve [ci.check]
+complete [ci.check] pass
+reserve [probe]
+complete [probe] undetected
+fire [join]
+expect not enabled [choose]
+reserve [respond]
+complete [respond] comment
+reserve [compare]
+complete [compare] same
+expect (manual) == "comment"
+expect quiescent

@@ -75,6 +75,7 @@ export type PendingOperation = {
     readonly node: string;
     readonly kind: string;
     readonly status?: PendingOperationStatus | undefined;
+    readonly abortable?: boolean | undefined;
     readonly label?: string | undefined;
     readonly prompt?: string | undefined;
     readonly options?: readonly DecisionChoice[] | undefined;
@@ -107,6 +108,7 @@ export type TokenInjection = {
 export function Viewer(input: {
     readonly recording: Recording;
     readonly layout: NetLayout;
+    readonly embedded?: boolean;
     readonly timer: PlayTimer;
     readonly toolbar?: ReactNode;
     readonly feed: "live" | "offline" | undefined;

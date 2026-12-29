@@ -66,5 +66,17 @@
 	{
 		"rule": "host-imports-only-lower-layers",
 		"from": "packages/host/src/uses-antigravity.ts"
+	},
+	{
+		"rule": "roam-does-not-import-hosts",
+		"from": "packages/pi-roam/src/uses-host.ts"
+	},
+	{
+		"rule": "runtime-imports-only-lower-layers",
+		"from": "packages/runtime/src/uses-roam.ts"
+	},
+	{
+		"rule": "cross-package-via-root-only",
+		"from": "packages/runtime/src/uses-roam.ts"
 	}
 ]

@@ -17,6 +17,7 @@ const layers = [
 	"drivers",
 	"host",
 	"antigravity",
+	"pi-roam",
 ];
 
 const layerRules = layers.slice(0, -1).map((layer, index) => ({
@@ -37,6 +38,13 @@ module.exports = {
 			to: { circular: true },
 		},
 		...layerRules,
+		{
+			name: "roam-does-not-import-hosts",
+			severity: "error",
+			comment: "Pi Roam supplies its own Durable harness. A plugin must not load the standalone server.",
+			from: { path: "^packages/pi-roam/" },
+			to: { path: "^packages/(host|antigravity)/" },
+		},
 		{
 			name: "display-does-not-run-or-layout",
 			severity: "error",

@@ -67,12 +67,13 @@ function actionOf(event: KeyboardEvent): KeyAction | undefined {
  * then the browser's, and the listener does not prevent it. The listener is attached once and calls the `doing`
  * of the last render, so a caller may pass a new function each time.
  */
-export function useKeys(doing: (action: KeyAction) => (() => void) | undefined): void {
+export function useKeys(doing: (action: KeyAction) => (() => void) | undefined, embedded: boolean): void {
 	const latest = useRef(doing);
 	useEffect(() => {
 		latest.current = doing;
 	});
 	useEffect(() => {
+		if (embedded) return undefined;
 		function onKey(event: KeyboardEvent): void {
 			const action = actionOf(event);
 			const act = action === undefined ? undefined : latest.current(action);
@@ -84,5 +85,5 @@ export function useKeys(doing: (action: KeyAction) => (() => void) | undefined):
 		return () => {
 			document.removeEventListener("keydown", onKey);
 		};
-	}, []);
+	}, [embedded]);
 }

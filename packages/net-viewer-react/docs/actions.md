@@ -1,9 +1,16 @@
 # 1 Pending operations and host actions
 
 `Viewer` displays the selected frame and the host's current `pending` operations separately.
-Moving the cursor does not change the operations or disable their controls. For example, a reader can approve a
+By default, moving the cursor does not change the operations or disable their controls. For example, a reader can approve a
 current request while viewing an earlier reservation. The host decides which callbacks to offer and must validate
 requests against the current instance.
+
+Set `embedded` when the host owns the page. The viewer leaves the document theme and shortcuts to the host.
+It shows `actions`, `railActions` and `nodeActions` only while following the last frame of a live feed.
+
+Tests: `../test/actions.test.tsx`
+"an embedded viewer leaves the page theme and shortcuts to its host" and
+"an embedded viewer offers actions only while following the live frame".
 
 ## 1a Canvas badges
 
@@ -33,11 +40,13 @@ The `actions` prop takes `ViewerActions`. Each callback enables its own control:
   It receives the operation ID, variant, and optional note.
 - `onResolve` offers choices for a faulted operation. With no choices, **Resolve** sends only the operation ID.
 - `onAbort` shows **Abort** for non-faulted operations and receives the operation ID.
+  Set `abortable: false` on an individual operation to withhold this control.
 - `onOpenConversation` shows **Open chat** when the operation has a `conversationId` and receives that ID.
 
 Both choice forms trim the note, omit a blank note, and clear the field after submission.
 
 Tests: `../test/actions.test.tsx`
+"the host can withhold Abort for a single decision without hiding other aborts",
 "human decision controls submit variant and optional note from both the Pending tab and NodeInspector" and
 "abort, resolve, open chat, and raise start limit callbacks fire only for their matching operations".
 

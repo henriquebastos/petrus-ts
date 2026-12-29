@@ -49,6 +49,7 @@ describe("scripts/check.ts scoping and workspace discovery", () => {
 		expect(eslintArgs(["pnpm-lock.yaml"], () => false)).toStrictEqual(["."]);
 		expect(eslintArgs(["README.md"])).toBeUndefined();
 		expect(eslintArgs(["deleted.ts"], () => false)).toBeUndefined();
+		expect(eslintArgs(["native.test.mts"], () => true)).toContain("native.test.mts");
 		expect(
 			eslintArgs(["packages/runtime/src/runtime.ts", "README.md", "deleted.ts"], (p) => p !== "deleted.ts"),
 		).toStrictEqual([

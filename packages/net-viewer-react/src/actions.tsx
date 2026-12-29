@@ -25,6 +25,8 @@ export type PendingOperation = {
 	readonly kind: string;
 	/** Visual badge state. Defaults to `"pending"`. */
 	readonly status?: PendingOperationStatus | undefined;
+	/** False when this specific operation cannot be cancelled by the host. */
+	readonly abortable?: boolean | undefined;
 	readonly label?: string | undefined;
 	readonly prompt?: string | undefined;
 	/** Choices offered to the reader when a human decision or resolution picks a variant. */
@@ -275,13 +277,13 @@ function openChatTrigger(
 }
 
 function abortTrigger(
-	operationId: string,
+	operation: PendingOperation,
 	status: PendingOperationStatus,
 	onAbort: ((operationId: string) => void) | undefined,
 ): (() => void) | undefined {
-	if (status === "faulted" || onAbort === undefined) return undefined;
+	if (operation.abortable === false || status === "faulted" || onAbort === undefined) return undefined;
 	return () => {
-		onAbort(operationId);
+		onAbort(operation.id);
 	};
 }
 
@@ -313,7 +315,7 @@ function OperationFooter({
 }): ReactElement | null {
 	if (actions === undefined) return null;
 	const openChat = openChatTrigger(operation.conversationId, actions.onOpenConversation);
-	const abort = abortTrigger(operation.id, status, actions.onAbort);
+	const abort = abortTrigger(operation, status, actions.onAbort);
 	if (openChat === undefined && abort === undefined) return null;
 	return (
 		<div className="action-buttons">

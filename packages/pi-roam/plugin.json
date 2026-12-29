@@ -1,0 +1,8 @@
+{
+	"name": "henriquebastos.petrus",
+	"version": "0.1.0",
+	"title": "Petrus",
+	"description": "Author, check and run Petrus workflows in Pi Roam.",
+	"requires": ["pi.harness", "pi.sessions", "pi.coding"],
+	"default": "off"
+}

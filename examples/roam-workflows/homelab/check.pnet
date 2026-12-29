@@ -1,0 +1,4 @@
+net check "Homelab inspection"
+(request) -> [inspect] -> (report)
+marking initial (request) <- ()
+final (report)

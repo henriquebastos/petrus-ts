@@ -1,0 +1,28 @@
+play investigate "Dismiss a review finding before CI fails, then investigate once"
+net "workflow.pnet"
+expect enabled [probe] [code.review] [qa.review] [ci.check]
+reserve [probe]
+reserve [code.review]
+reserve [qa.review]
+reserve [ci.check]
+complete [code.review] finding
+reserve [code.triage]
+complete [code.triage] dismiss
+expect (code.clear) == true
+expect [ci.check] count 1
+expect [probe] count 1
+complete [probe] found
+complete [qa.review] clean
+expect not enabled [join]
+complete [ci.check] fail
+reserve [ci.investigate]
+complete [ci.investigate] finding
+expect not enabled [ci.check] [ci.investigate]
+fire [join]
+expect not enabled [choose]
+reserve [respond]
+complete [respond] request_changes
+reserve [compare]
+complete [compare] same
+expect (manual) == "request_changes"
+expect quiescent

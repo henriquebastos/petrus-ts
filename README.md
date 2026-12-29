@@ -13,13 +13,16 @@ is a separate implementation; nothing is ported from it.
 ## Status
 
 Early, not released. `petri-net` has coloured nets, bindings with input arc expressions, Jensen steps and
-selection policies. `runtime` runs net instances on Pi Durable 1.11.0: source events, owned native execution,
+selection policies. `runtime` runs net instances on Pi Durable 1.12.0: source events, owned native execution,
 task-defined cancellation and sleeps, terminal result settlement, and a durable limit on internal starts.
 The clock is a seam. Examples run on it, with count budgets for scale. Every quality gate has a planted defect
 in `fixtures/` and a test in `test/gates/` that shows the gate still fails on it.
 
 Known limits are in the "Limits" sections of the package docs. The open work and the design proposals are the
 [GitHub issues](https://github.com/henriquebastos/petrus-ts/issues) of this repository.
+
+The [Pi Roam plugin](packages/pi-roam/README.md) lets people and agents check and run nets beside chat.
+Try the [review](examples/roam-workflows/review/README.md) or [two-session maintenance](examples/roam-workflows/homelab/README.md) example.
 
 ## Packages
 
@@ -36,6 +39,7 @@ Known limits are in the "Limits" sections of the package docs. The open work and
 | `@petrus/net-layout` | Automatic node placement and arc routes. | `net-view-model` types, ELK | [README](packages/net-layout/README.md) |
 | `@petrus/runtime-replay` | Replay from individual net revisions. | `petri-net`, `net-view-model`, `runtime` types | [README](packages/runtime-replay/README.md) |
 | `@petrus/net-viewer-react` | Canvas, rail, replay and live controls. | `net-view-model`, React, React Flow | [README](packages/net-viewer-react/README.md) |
+| `@petrus/pi-roam` | Native session worker, project sharing and side pane. | Net, analysis, text, check, play, runtime, drivers, replay, view, layout, Pi Roam, pi-schema, React | [README](packages/pi-roam/README.md), [spec](docs/roam/spec.md) |
 | `@petrus/host` | Portable SQLite/Chord v2 host, ingress sensors, Pi adapter, `petrus` CLI. | `petri-net`, `net-text`, `net-check`, `net-play`, `runtime`, `drivers`, `net-view-model`, `runtime-replay`, Pi Durable, Chord, pi-schema | [README](packages/host/README.md) |
 | `@petrus/antigravity` | Antigravity plugin bundle, Sidecar Web UI, MCP server, `Stop` hook. | `petri-net`, `net-text`, `net-view-model`, `net-layout`, `net-viewer-react`, `runtime`, `runtime-replay`, `drivers`, `host`, Pi Durable, Chord, pi-schema, React | [README](packages/antigravity/README.md) |
 
@@ -53,13 +57,18 @@ An example imports packages only through their root, and no package imports an e
 ## Commands
 
 Requirements: Node 26.15.1 (`.node-version`), pnpm 11.5.2 (`npm install -g pnpm@11.5.2`) and git.
-`pnpm install` needs the npm registry: it fetches the `@earendil-works/*` 1.11.0 packages.
+`pnpm install` needs the npm registry: it fetches the `@earendil-works/*` 1.12.0 packages.
 
 ```sh
 pnpm install
 pnpm check         # parallel static checks; Biome and ESLint scope to files changed against origin/main
 pnpm check:all     # parallel static checks across the whole repository
 pnpm verify        # static checks, tests with coverage, Fallow audit, and gate tests
+pnpm roam:demo     # try a draft decision in a temporary Pi with visible Chrome
+pnpm roam:verify   # load a packed plugin in temporary Pi Roam sessions with Chromium and scripted agents
+pnpm roam:pack     # build a new plugin directory
+pnpm roam:deploy   # verify and promote a local folder build without calling Apply
+pnpm roam:rollback # swap the previous and current folder builds without changing data
 pnpm verify:e2e    # separate end-to-end checks with Chromium, SQLite and local Git
 pnpm test          # unit and property tests with coverage
 pnpm test:evicting # runtime, drivers, and host tests with documentRetentionMs: 0

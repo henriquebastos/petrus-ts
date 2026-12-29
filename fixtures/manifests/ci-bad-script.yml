@@ -56,6 +56,9 @@ jobs:
          - name: Run CI suite
            run: scripts/run-isolated.sh pnpm verify
 
+         - name: Run packed plugin without isolation
+           run: pnpm roam:verify
+
          - name: Run cache eviction pass
            run: scripts/run-isolated.sh pnpm test:evicting
 

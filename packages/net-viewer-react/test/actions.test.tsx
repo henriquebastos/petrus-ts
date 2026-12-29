@@ -528,3 +528,60 @@ test("focused contentEditable elements inside action slots keep all keys, while 
 	press(" ", screen.getByTestId("non-editable-island"));
 	expect(clock.intervals()).toStrictEqual([650]);
 });
+
+test("an embedded viewer leaves the page theme and shortcuts to its host", () => {
+	document.documentElement.setAttribute("data-theme", "host");
+	render(<Viewer embedded recording={recordingOf(5)} layout={layout} timer={idle} feed="live" clock={undefined} />);
+	press("[");
+	expect(position()).toBe("4 / 4");
+	expect(document.documentElement.getAttribute("data-theme")).toBe("host");
+	expect(screen.queryByRole("button", { name: /^Theme:/u })).toBeNull();
+});
+
+test("an embedded viewer offers actions only while following the live frame", () => {
+	const props = {
+		embedded: true,
+		recording: recordingOf(5),
+		layout,
+		timer: idle,
+		clock: undefined,
+		pending: [approveOp],
+		actions: { onDecide: () => undefined, onAbort: () => undefined },
+		railActions: <button type="button">Grant</button>,
+		nodeActions: () => <button type="button">Send</button>,
+	};
+	const { rerender } = render(<Viewer {...props} feed="live" />);
+	fireEvent.click(screen.getByRole("tab", { name: /Pending/u }));
+	const actions = (): string[] =>
+		screen.queryAllByRole("button", { name: /^(Publish|Abort|Grant|Send)$/u }).map((button) => button.textContent);
+	expect(actions()).toStrictEqual(["Grant", "Publish", "Abort"]);
+	fireEvent.click(screen.getByLabelText("Previous frame"));
+	expect(actions()).toStrictEqual([]);
+	fireEvent.click(within(screen.getByRole("tabpanel")).getByRole("button", { name: "produce" }));
+	expect(actions()).toStrictEqual([]);
+	fireEvent.click(screen.getByText("Go live"));
+	expect(actions()).toContain("Send");
+	rerender(<Viewer {...props} feed="offline" />);
+	expect(actions()).toStrictEqual([]);
+});
+
+test("the host can withhold Abort for a single decision without hiding other aborts", () => {
+	render(
+		<Viewer
+			recording={recordingOf(5)}
+			layout={layout}
+			timer={idle}
+			feed="live"
+			clock={undefined}
+			pending={[{ ...approveOp, abortable: false }, agentOp]}
+			actions={{ onDecide: () => undefined, onAbort: () => undefined }}
+		/>,
+	);
+	fireEvent.click(screen.getByRole("tab", { name: /Pending/ }));
+	const items = within(screen.getByRole("list", { name: "Pending operations" })).getAllByRole("listitem");
+	expect(items.map((card) => within(card).queryByRole("button", { name: "Abort" }) !== null)).toStrictEqual([
+		false,
+		true,
+	]);
+	expect(screen.getByRole("button", { name: "Publish" })).toBeDefined();
+});

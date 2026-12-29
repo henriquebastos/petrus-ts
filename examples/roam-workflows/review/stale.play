@@ -1,0 +1,19 @@
+play stale "A new commit invalidates the approval before handoff"
+net "workflow.pnet"
+reserve [probe]
+complete [probe] found
+reserve [qa.review]
+complete [qa.review] clean
+reserve [ci.check]
+complete [ci.check] pass
+reserve [code.review]
+complete [code.review] clean
+fire [join]
+reserve [choose]
+complete [choose] approve
+expect (manual) empty
+reserve [compare]
+complete [compare] changed
+expect (manual) empty
+expect (stale) == "approve"
+expect quiescent

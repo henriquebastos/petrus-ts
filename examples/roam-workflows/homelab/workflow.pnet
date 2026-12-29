@@ -1,0 +1,4 @@
+net maintenance "Homelab maintenance"
+use inspection = "./inspection.pnet"
+use window = "./window.pnet"
+fuse inspection.checked = window.checked

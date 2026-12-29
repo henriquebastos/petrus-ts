@@ -24,6 +24,24 @@ describe("gates that skip fixtures/, run on a sandbox copy of the real config", 
 		expect(rules).toStrictEqual(new Set(["MD001", "MD012", "MD022"]));
 	});
 
+	test("uncovered Pi worker logic fails coverage even outside src", async () => {
+		const root = sandbox({
+			"vitest.config.ts": "vitest.config.ts",
+			"test/test-scope.ts": "test/test-scope.ts",
+			"test/test-scope-setup.ts": "test/test-scope-setup.ts",
+			"packages/pi-roam/worker/branch.ts": "fixtures/coverage/branch.ts",
+			"packages/pi-roam/test/branch.test.ts": "fixtures/coverage/worker.test.ts",
+		});
+		const run = await runTool("vitest", ["run", "--coverage", "--no-cache"], root);
+		expect(run.exitCode).toBe(1);
+		const failures = (run.stdout + run.stderr)
+			.split("\n")
+			.filter((line) => line.includes('"packages/pi-roam/{web,worker}/**" threshold'));
+		expect(
+			failures.map((line) => line.replace(/.*Coverage for (\w+) .*threshold \((\d+%)\).*/, "$1 $2")).sort(),
+		).toEqual(["branches 85%", "functions 90%", "lines 90%", "statements 90%"]);
+	});
+
 	test("each coverage threshold fails when a branch and a function have no test", async () => {
 		const root = sandbox({
 			"vitest.config.ts": "vitest.config.ts",

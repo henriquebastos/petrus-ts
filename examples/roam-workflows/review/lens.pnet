@@ -1,0 +1,18 @@
+net lens "Triage each report as it arrives"
+use target = "./target.pnet"
+colour Clear = true | false
+place (clear): Clear
+
+marking initial (ready) <- ()
+(ready) -> [review]
+(target.revision) -revision->? [review]
+handler [review]
+  variant clean: -true-> (clear)
+  variant finding: -> (finding)
+  variant blocked: -false-> (clear)
+
+(finding) -> [triage]
+(target.revision) -revision->? [triage]
+handler [triage]
+  variant dismiss: -true-> (clear)
+  variant keep: -false-> (clear)

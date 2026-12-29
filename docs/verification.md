@@ -103,3 +103,28 @@ By default, the harness removes its temporary directory even on failure.
 With `--keep-temp`, find the retained path after `[E2E] Keeping temporary directory:` in the startup output.
 Remove only that run's retained directory and screenshots after inspection. Rerun the same command for fresh state.
 The full run also replaces the ignored Control Panel build in the checkout.
+
+## Native Pi Roam plugin
+
+Run `pnpm roam:verify` separately from the commands above. This check uses Node's test runner,
+Pi Roam's public test server and Chrome or Chromium. Set `CHROMIUM_BIN` to the executable if Pi cannot find it.
+It does not need `agent-browser`, a live Pi installation, model credentials or GitHub access.
+
+The script packs a new plugin directory, runs Pi's plugin check, then runs the packed tests with a temporary
+home. It checks tool permissions, recovery, the live pane in Chromium, the review and homelab examples,
+and replacement of the plugin's facets. Require exit code zero, no plugin findings and no skipped tests.
+The [plugin guide](../packages/pi-roam/README.md) describes the supported execution modes.
+
+## Local plugin development
+
+Run `pnpm roam:demo` for an interactive draft. Only the demo needs a visible window. Use `pnpm roam:verify` for headless tests.
+The upgrade test loads two execution versions in one session and leaves a decision open across a worker restart.
+
+1. Run `pnpm roam:deploy` to verify the candidate and move that build to `~/.local/share/petrus/current`.
+2. On first use, choose **Plugins**, **Add plugin**, enter the printed folder and enable **Petrus**.
+3. After later deployments, check all pending changes. Wait for active calls to finish. Choose **Apply**.
+4. Check the Plugins page for errors. Open **Petrus** from the session add menu and try the draft in the plugin guide.
+5. To restore the last build, run `pnpm roam:rollback` and apply again. Data stays in Pi. Older runs can resume if their execution version matches.
+
+Do not edit deployed files or apply during a swap. If a process stops between renames, inspect `~/.local/share/petrus/.deploy`
+before trying again. Its `old` folder can hold the last working build.

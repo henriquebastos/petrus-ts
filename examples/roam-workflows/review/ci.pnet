@@ -1,0 +1,18 @@
+net ci "Investigate a failed check once, without retrying it"
+use target = "./target.pnet"
+colour Passed = true | false
+place (passed): Passed
+
+marking initial (ready) <- ()
+(ready) -> [check]
+(target.revision) -revision->? [check]
+handler [check]
+  variant pass: -true-> (passed)
+  variant fail: -> (failure)
+  variant blocked: -false-> (passed)
+
+(failure) -> [investigate]
+(target.revision) -revision->? [investigate]
+handler [investigate]
+  variant finding: -false-> (passed)
+  variant blocked: -false-> (passed)

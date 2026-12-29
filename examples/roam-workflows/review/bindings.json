@@ -1,0 +1,67 @@
+{
+	"probe": { "driver": "repository", "config": {} },
+	"code.review": {
+		"driver": "agent",
+		"config": {
+			"conversationId": "1",
+			"prompt": "Review the code at {{revision}} without edits. Include a reading map and a control flow diagram in the report. Return a summary and an artifact reference. Report blocked if you cannot inspect this revision.",
+			"timeoutVariant": "blocked",
+			"abortVariant": "blocked"
+		}
+	},
+	"qa.review": {
+		"driver": "agent",
+		"config": {
+			"conversationId": "2",
+			"prompt": "Review test coverage at {{revision}} without edits. Return a summary and a reference to the QA evidence. Report blocked for missing evidence.",
+			"timeoutVariant": "blocked",
+			"abortVariant": "blocked"
+		}
+	},
+	"code.triage": {
+		"driver": "human",
+		"config": {
+			"prompt": "Read the code report for {{revision}}. Keep the finding to block approval, or dismiss it."
+		}
+	},
+	"qa.triage": {
+		"driver": "human",
+		"config": {
+			"prompt": "Read the QA evidence for {{revision}}. Keep the finding to block approval, or dismiss it."
+		}
+	},
+	"ci.check": {
+		"driver": "agent",
+		"config": {
+			"conversationId": "3",
+			"prompt": "Read the supplied CI results for {{revision}}. Do not start jobs. Report pass only for all green checks. Report fail on failure or blocked if the results are unavailable.",
+			"timeoutVariant": "blocked",
+			"abortVariant": "blocked"
+		}
+	},
+	"ci.investigate": {
+		"driver": "agent",
+		"config": {
+			"conversationId": "3",
+			"prompt": "Inspect the failing CI log at {{revision}} once. Do not retry or edit. Return a finding with a summary and an artifact reference, or report blocked.",
+			"timeoutVariant": "blocked",
+			"abortVariant": "blocked"
+		}
+	},
+	"choose": {
+		"driver": "human",
+		"config": { "prompt": "All checks passed for {{revision}}. Choose a manual action. Nothing will be sent." }
+	},
+	"respond": {
+		"driver": "human",
+		"config": {
+			"prompt": "Approval is blocked for {{revision}}. Read the reports and choose a manual response. Nothing will be sent."
+		}
+	},
+	"compare": {
+		"driver": "human",
+		"config": {
+			"prompt": "Before you {{action}}, compare the destination head with {{revision}}. Choose same only for an exact match. Choose changed if different or unknown."
+		}
+	}
+}

@@ -1,5 +1,5 @@
 import type { Context } from "@earendil-works/chord/context";
-import { processLock } from "@earendil-works/chord/workers/child";
+import { processLock } from "@earendil-works/chord/workers";
 
 /** Default maximum authored transition starts per workflow instance. */
 export const DEFAULT_START_LIMIT = 500;

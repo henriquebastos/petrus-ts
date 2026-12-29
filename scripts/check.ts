@@ -22,7 +22,7 @@ const eslintConfigTrigger = /(?:^|\/)(?:eslint\.config\.js|tsconfig[^/]*\.json|p
 const docsTsTrigger = /(?:\.md$|(?:^|\/)tsconfig[^/]*\.json$)/;
 const browserSmokeTrigger =
 	/^(?:(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig[^/]*\.json|scripts\/check-browser-smoke\.ts)$|packages\/(?:petri-net|net-analysis|net-text|net-play|net-check|runtime|drivers|net-view-model|net-layout|runtime-replay|net-viewer-react)\/(?:src\/|package\.json$|tsconfig[^/]*\.json$))/;
-const eslintTarget = /\.(ts|tsx|js|cjs|mjs)$/;
+const eslintTarget = /\.(ts|tsx|mts|js|cjs|mjs)$/;
 
 type Step = { readonly name: string; readonly command: string; readonly args: readonly string[] };
 type StepResult = { readonly name: string; readonly code: number; readonly seconds: number; readonly output: string };

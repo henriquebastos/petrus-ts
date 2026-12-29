@@ -1,0 +1,51 @@
+net review "Prepare a manual pull request review for one commit"
+use code = "./lens.pnet"
+use qa = "./lens.pnet"
+use ci = "./ci.pnet"
+fuse code.target.revision = qa.target.revision
+fuse code.target.revision = ci.target.revision
+marking initial (code.target.revision) <- "c49de04e4583aabb814e92210ae3a8a28417a293"
+
+colour Result = true | false
+colour Action = "comment" | "change" | "approve" | "request_changes"
+place (repository): Result
+place (eligible): Result
+place (proposal): Action
+place (manual): Action
+place (stale): Action
+
+marking initial (folder) <- ()
+(folder) -> [probe]
+handler [probe]
+  variant found: -true-> (repository)
+  variant undetected: -false-> (repository)
+
+(repository) -found-> [join]
+(code.clear) -reviewed-> [join]
+(qa.clear) -tested-> [join]
+(ci.passed) -passed-> [join] -`found && reviewed && tested && passed`-> (eligible)
+
+(eligible) -true-> [choose]
+(code.target.revision) -revision->? [choose]
+handler [choose]
+  variant approve: -"approve"-> (proposal)
+  variant comment: -"comment"-> (proposal)
+  variant change: -"change"-> (proposal)
+  variant request_changes: -"request_changes"-> (proposal)
+
+(eligible) -false-> [respond]
+(code.target.revision) -revision->? [respond]
+handler [respond]
+  variant comment: -"comment"-> (proposal)
+  variant change: -"change"-> (proposal)
+  variant request_changes: -"request_changes"-> (proposal)
+
+(proposal) -action-> [compare]
+(code.target.revision) -revision-> [compare]
+handler [compare]
+  variant same: -action-> (manual)
+  variant changed: -action-> (stale)
+
+final (manual), (stale)
+invariant "one revision until handoff" (code.target.revision) + [compare] + (manual) + (stale) = 1
+invariant "one CI result per decision" (ci.ready) + [ci.check] + (ci.failure) + [ci.investigate] + (ci.passed) + [join] + (eligible) + [choose] + [respond] + (proposal) + [compare] + (manual) + (stale) = 1

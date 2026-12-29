@@ -139,6 +139,13 @@ type RailProps = {
 	readonly nodeActions: ((context: NodeActionContext) => ReactNode) | undefined;
 };
 
+type HostActions = Pick<RailProps, "actions" | "railActions" | "nodeActions">;
+
+function visibleActions(embedded: boolean, feed: Feed, following: boolean, controls: HostActions): HostActions {
+	if (!embedded || (feed === "live" && following)) return controls;
+	return { actions: undefined, railActions: undefined, nodeActions: undefined };
+}
+
 function TabPanel({ tab, ...props }: RailProps & { readonly tab: RailTab }): ReactElement {
 	if (tab === "history")
 		return (
@@ -318,6 +325,7 @@ function reservedArcIds(frame: Extract<ViewFrame, { kind: "reserve" }>): readonl
  * function between renders.
  */
 export function Viewer({
+	embedded = false,
 	recording,
 	layout,
 	timer,
@@ -332,6 +340,8 @@ export function Viewer({
 }: {
 	readonly recording: Recording;
 	readonly layout: NetLayout;
+	/** Leave document shortcuts and theme to the host. Offer actions only while following a live feed. */
+	readonly embedded?: boolean;
 	readonly timer: PlayTimer;
 	readonly toolbar?: ReactNode;
 	// `Feed`, spelled out: the API report prints the type of a prop, and `Feed` is not a public name.
@@ -351,12 +361,12 @@ export function Viewer({
 	// The id of the selected node; the empty string while none is selected.
 	const [selected, setSelected] = useState("");
 	const [tab, setTab] = useState<RailTab>("history");
-	const [theme, nextTheme] = useTheme();
+	const [theme, nextTheme] = useTheme(embedded);
 	const frame = frames[cursor] ?? noFrame;
 	// The way back to the last frame of a live run is a jump to it: a reader who arrives there follows it.
 	const goLive = liveJumpOf(canFollow, following, last, go);
 	const keyMap = keyActions(navigation, canFollow, goLive);
-	useKeys((action) => keyMap[action]);
+	useKeys((action) => keyMap[action], embedded);
 	function select(id: string): void {
 		setSelected(id);
 		setTab("node");
@@ -370,7 +380,7 @@ export function Viewer({
 		<main className="viewer">
 			<Header title={recording.title} chip={chipOf(feed, following, last - cursor)}>
 				{toolbar}
-				<ThemeToggle theme={theme} onNext={nextTheme} />
+				{!embedded && <ThemeToggle theme={theme} onNext={nextTheme} />}
 			</Header>
 			<div className="workspace">
 				<section className="canvas" aria-label="Net canvas">
@@ -399,9 +409,7 @@ export function Viewer({
 					tab={tab}
 					onTab={setTab}
 					pending={pending}
-					actions={actions}
-					railActions={railActions}
-					nodeActions={nodeActions}
+					{...visibleActions(embedded, feed, following, { actions, railActions, nodeActions })}
 				/>
 			</div>
 			<Tape frames={frames} cursor={cursor} onJump={go} />

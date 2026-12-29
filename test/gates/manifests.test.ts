@@ -774,6 +774,7 @@ type RequiredStepIndices = {
 	readonly install: number;
 	readonly fallowBase: number;
 	readonly verify: number;
+	readonly roam: number;
 	readonly evicting: number;
 	readonly prMutate: number;
 };
@@ -786,6 +787,7 @@ function locateRequiredSteps(steps: readonly CiStep[]): RequiredStepIndices {
 		install: steps.findIndex((step) => isUnconditionalRun(step, "pnpm install --frozen-lockfile")),
 		fallowBase: steps.findIndex(isValidFallowBaseStep),
 		verify: steps.findIndex((step) => isUnconditionalRun(step, "scripts/run-isolated.sh pnpm verify")),
+		roam: steps.findIndex((step) => isUnconditionalRun(step, "scripts/run-isolated.sh pnpm roam:verify")),
 		evicting: steps.findIndex((step) => isUnconditionalRun(step, "scripts/run-isolated.sh pnpm test:evicting")),
 		prMutate: steps.findIndex(isValidPrMutateStep),
 	};
@@ -799,6 +801,7 @@ function checkRequiredStepPresence(indices: RequiredStepIndices, errors: string[
 		{ ok: indices.install !== -1, message: "missing pnpm install --frozen-lockfile" },
 		{ ok: indices.fallowBase !== -1, message: "missing FALLOW_AUDIT_BASE commit-existence step" },
 		{ ok: indices.verify !== -1, message: "missing scripts/run-isolated.sh pnpm verify" },
+		{ ok: indices.roam !== -1, message: "missing scripts/run-isolated.sh pnpm roam:verify" },
 		{ ok: indices.evicting !== -1, message: "missing scripts/run-isolated.sh pnpm test:evicting" },
 		{ ok: indices.prMutate !== -1, message: "missing PR-only pnpm mutate:changed step with env SHAs" },
 	];
@@ -822,6 +825,7 @@ function checkRequiredStepOrder(indices: RequiredStepIndices, errors: string[]):
 		{ before: indices.checkout, after: indices.fallowBase, label: "checkout must precede FALLOW_AUDIT_BASE" },
 		{ before: indices.install, after: indices.verify, label: "install must precede verify" },
 		{ before: indices.fallowBase, after: indices.verify, label: "FALLOW_AUDIT_BASE must precede verify" },
+		{ before: indices.install, after: indices.roam, label: "install must precede roam:verify" },
 		{ before: indices.install, after: indices.evicting, label: "install must precede test:evicting" },
 		{ before: indices.install, after: indices.prMutate, label: "install must precede mutate:changed" },
 	];
@@ -1010,7 +1014,10 @@ function appendStep(workflowText: string, name: string, runBody: string): string
 
 function assertShellBypassCases(realCi: string): void {
 	const cases: readonly { readonly snippet: string; readonly expected: readonly string[] }[] = [
-		{ snippet: "(pnpm nonexistent:script)", expected: ['unknown pnpm command "nonexistent:script"'] },
+		{
+			snippet: "(pnpm nonexistent:script)",
+			expected: ['unknown pnpm command "nonexistent:script"'],
+		},
 		{ snippet: "$(pnpm periodic)", expected: ['CI must not run manual/deferred script "pnpm periodic"'] },
 		{ snippet: "`pnpm periodic`", expected: ['CI must not run manual/deferred script "pnpm periodic"'] },
 		{
@@ -1244,7 +1251,7 @@ function verifyFallowBaseStepBehavior(realCi: string): void {
 	).toBe(`FALLOW_AUDIT_BASE=${secondSha}`);
 }
 
-test(".github/workflows/ci.yml runs isolated verify, isolated test:evicting, and PR-only mutate:changed on ubuntu-latest with SHA-pinned actions and valid pnpm scripts, and rejects planted or bypassed workflows", () => {
+test(".github/workflows/ci.yml runs isolated verify, roam:verify, test:evicting, and PR-only mutate:changed on ubuntu-latest with SHA-pinned actions and valid pnpm scripts, and rejects planted or bypassed workflows", () => {
 	expect(readFileSync(join(repoRoot, ".node-version"), "utf8").trim()).toBe("26.15.1");
 	expect(rootPackage.packageManager).toMatch(/^pnpm@\d+\.\d+\.\d+$/);
 
@@ -1252,7 +1259,10 @@ test(".github/workflows/ci.yml runs isolated verify, isolated test:evicting, and
 	expect(validateCiWorkflow(realCi, rootScriptSet)).toStrictEqual([]);
 
 	const plantedCi = readFileSync(join(repoRoot, "fixtures", "manifests", "ci-bad-script.yml"), "utf8");
-	expect(validateCiWorkflow(plantedCi, rootScriptSet)).toStrictEqual(['unknown pnpm command "nonexistent:script"']);
+	expect(validateCiWorkflow(plantedCi, rootScriptSet)).toStrictEqual([
+		'unknown pnpm command "nonexistent:script"',
+		"missing scripts/run-isolated.sh pnpm roam:verify",
+	]);
 
 	assertShellBypassCases(realCi);
 	assertWorkflowOverrideRejections(realCi);

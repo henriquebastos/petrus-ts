@@ -15,12 +15,13 @@ function chosenTheme(): ViewerTheme {
 }
 
 /** The reader's theme and a function that moves to the next one: system, Mocha, Latte. */
-export function useTheme(): readonly [ViewerTheme, () => void] {
-	const [theme, setTheme] = useState(chosenTheme);
+export function useTheme(embedded: boolean): readonly [ViewerTheme, () => void] {
+	const [theme, setTheme] = useState<ViewerTheme>(embedded ? "system" : chosenTheme);
 	useEffect(() => {
+		if (embedded) return;
 		if (theme === "system") document.documentElement.removeAttribute("data-theme");
 		else document.documentElement.setAttribute("data-theme", theme);
-	}, [theme]);
+	}, [embedded, theme]);
 	return [
 		theme,
 		() => {

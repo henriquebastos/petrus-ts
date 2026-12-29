@@ -1,0 +1,8 @@
+play maintenance "One inspection releases one maintenance window"
+net "workflow.pnet"
+expect quiescent
+expect not enabled [window.record]
+fire [inspection.report]
+fire [window.record]
+expect (window.scheduled) count 1
+expect quiescent

@@ -8,7 +8,7 @@ including webhooks, server-sent events and UI assets. Use `createPetrusClient` t
 
 Pass `sqlitePath` for a single-writer SQLite database with write-ahead logging and a five-second busy timeout.
 Use a fresh database. The host does not migrate older execution models. Supply the clock, timer and nonce source.
-The host, runtime and drivers share one copy of Pi Durable 1.11.0.
+The host, runtime and drivers share one copy of Pi Durable 1.12.0.
 
 `deploy` stores an immutable version. Identical content reuses the version. A change creates a new version
 without changing running instances. `start` combines the net's initial marking with any `initialTokens`,

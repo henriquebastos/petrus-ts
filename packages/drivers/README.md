@@ -2,7 +2,7 @@
 
 A driver binds external work to a consuming `handler [t]` in a `.pnet` file. It builds a native Pi Durable
 worker task. The runtime schedules the firing and publishes the result on the net. The host, runtime and
-drivers share one copy of Pi Durable 1.11.0.
+drivers share one copy of Pi Durable 1.12.0.
 
 ## 1 Bind a net
 

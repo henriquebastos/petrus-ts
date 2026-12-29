@@ -38,6 +38,17 @@
 			"entry": ["test/**/*.test.{ts,tsx}", "viewer/main.tsx"],
 			"ignoreBinaries": ["agent-browser"],
 			"project": ["src/**/*.ts", "test/**/*.{ts,tsx}", "viewer/**/*.{ts,tsx}"]
+		},
+		"packages/pi-roam": {
+			"entry": [
+				"server.ts",
+				"worker.ts",
+				"web.tsx",
+				"test/demo.mts",
+				"test/**/*.test.{ts,tsx,mts}",
+				"test/control/**/*.ts"
+			],
+			"project": ["**/*.{ts,tsx,mts}"]
 		}
 	}
 }

@@ -1,0 +1,7 @@
+{
+	"name": "local.control",
+	"version": "0.1.0",
+	"title": "Capability control",
+	"description": "Exercise nested calls in a scripted test session.",
+	"requires": ["pi.harness"]
+}

@@ -10,7 +10,7 @@ result and its outputs. Even an ordinary route or sink follows this sequence.
 
 ## Run a standalone instance
 
-Install `@earendil-works/pi-durable` and `@earendil-works/chord` at 1.11.0 as peer dependencies.
+Install `@earendil-works/pi-durable` and `@earendil-works/chord` at 1.12.0 as peer dependencies.
 Use the same clock for the runtime and the Harness. Install the runtime extension and any native child tasks
 before resuming work. Give each runtime object a fresh `nonce`, including after restart.
 
